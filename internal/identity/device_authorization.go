@@ -43,7 +43,7 @@ func newUserCode() (string, error) {
 	if _, err := rand.Read(value); err != nil {
 		return "", fmt.Errorf("generate device user code: %w", err)
 	}
-	encoded := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(value)
+	encoded := base32.NewEncoding("0123456789ABCDEFGHJKMNPQRSTVWXYZ").WithPadding(base32.NoPadding).EncodeToString(value)
 	return encoded[:4] + "-" + encoded[4:], nil
 }
 
