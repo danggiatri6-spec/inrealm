@@ -177,7 +177,7 @@ func TestDeviceOAuthCallbackApprovesWithoutReturningTokens(t *testing.T) {
 func TestDeviceTokenEndpointReturnsPendingErrorWithoutCaching(t *testing.T) {
 	store := &fakeDeviceAuthorizationStore{pollError: "authorization_pending", pollInterval: 5}
 	mux := http.NewServeMux()
-	(DeviceAuthorizationHandler{Store: store, PublicBaseURL: "https://inrealm.example.test"}).Register(mux)
+	(DeviceAuthorizationHandler{Store: store, ClientID: "sl-hybrid-viewer", PublicBaseURL: "https://inrealm.example.test"}).Register(mux)
 	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": {"opaque-device-code"}, "client_id": {"sl-hybrid-viewer"}}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/device/token", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
