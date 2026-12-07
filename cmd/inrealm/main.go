@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -41,6 +43,7 @@ func main() {
 	})
 	oidcIssuer := os.Getenv("INREALM_OIDC_ISSUER")
 	oidcClientID := os.Getenv("INREALM_OIDC_CLIENT_ID")
+	oidcProvidersJSON := os.Getenv("INREALM_OIDC_PROVIDERS")
 	devAuth := os.Getenv("INREALM_DEV_AUTH") == "true"
 	if (oidcIssuer != "" || oidcClientID != "") && db == nil {
 		log.Fatal("OIDC authentication requires DATABASE_URL")
@@ -50,14 +53,29 @@ func main() {
 	}
 	if db != nil {
 		var resolver identity.Resolver
-		var oidcLinkResolver *identity.OIDCResolver
+		var oidcLinkRegistry *identity.OIDCProviderRegistry
 		if oidcIssuer != "" || oidcClientID != "" {
 			oidcCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			oidcResolver, err := identity.NewOIDCResolver(oidcCtx, oidcIssuer, oidcClientID, identity.SQLIdentityStore{DB: db})
 			cancel()
 			if err != nil { log.Fatalf("OIDC authentication configuration failed: %v", err) }
 			resolver = oidcResolver
-			oidcLinkResolver = oidcResolver
+			providerConfigs := []identity.OIDCProviderConfig{{Key: "primary", Issuer: oidcIssuer, ClientID: oidcClientID}}
+			if strings.TrimSpace(oidcProvidersJSON) != "" {
+				if err := json.Unmarshal([]byte(oidcProvidersJSON), &providerConfigs); err != nil {
+					log.Fatalf("INREALM_OIDC_PROVIDERS must be a JSON array: %v", err)
+				}
+				hasPrimary := false
+				for _, config := range providerConfigs {
+					if config.Issuer == oidcIssuer && config.ClientID == oidcClientID { hasPrimary = true; break }
+				}
+				if !hasPrimary { providerConfigs = append(providerConfigs, identity.OIDCProviderConfig{Key:"primary", Issuer:oidcIssuer, ClientID:oidcClientID}) }
+			}
+			registryCtx, registryCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			registry, registryErr := identity.NewOIDCProviderRegistry(registryCtx, providerConfigs)
+			registryCancel()
+			if registryErr != nil { log.Fatalf("OIDC provider registry configuration failed: %v", registryErr) }
+			oidcLinkRegistry = registry
 			log.Printf("OIDC authentication configured for issuer %s", oidcIssuer)
 		} else if devAuth {
 			resolver = identity.DevHeaderResolver{}
@@ -66,8 +84,7 @@ func main() {
 		auth := identity.Authenticator{Resolver: resolver}
 		if oidcLinkResolver != nil {
 			identity.IdentityLinkHandler{
-				Provider: oidcLinkResolver.Provider,
-				Verifier: oidcLinkResolver.Verifier,
+				Registry: oidcLinkRegistry,
 				Store: oidcLinkResolver.Store,
 			}.Register(mux, auth)
 		}
