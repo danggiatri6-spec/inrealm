@@ -6,7 +6,7 @@ It is intentionally separate from the Second Life viewer and from the reusable U
 
 ## Project status
 
-The Go backend includes PostgreSQL persistence and migrations, health/readiness endpoints, an authenticated World Catalog API, OIDC discovery and signed ID-token verification. A first-party opaque-session persistence layer is now present: tokens are generated with cryptographic randomness, only SHA-256 digests are stored, and expired/revoked sessions are rejected. The browser authorization-code flow and public session endpoints are not yet wired.
+The Go backend includes PostgreSQL persistence and migrations, health/readiness endpoints, an authenticated World Catalog API, OIDC discovery and signed ID-token verification. A first-party opaque-session persistence layer is now present: tokens are generated with cryptographic randomness, only SHA-256 digests are stored, and expired/revoked sessions are rejected. The browser authorization-code flow and public session endpoints are not yet wired. Identity linking supports multiple explicitly configured OIDC issuers through a server-side provider registry.
 
 The architecture starts as a modular monolith and allows selected modules to become independent services when scale and operational evidence justify it.
 
@@ -36,7 +36,7 @@ export INREALM_DEV_AUTH=true
 go run ./cmd/inrealm
 ```
 
-For local API requests, provide a pre-existing users.id value in the X-InRealm-Dev-User-ID header. This development resolver trusts that header and is not authentication. Never enable it on a public or shared network. For production, configure both `INREALM_OIDC_ISSUER` (HTTPS issuer URL) and `INREALM_OIDC_CLIENT_ID`; current resource-server clients send the provider-signed ID token as `Authorization: Bearer <id_token>`. The backend discovers provider metadata and verifies signature, issuer, audience and expiry before resolving the `(issuer, subject)` identity. New accounts require a verified email; matching email addresses never merge accounts. The intended next step is to exchange the provider login result for a first-party InRealm session; do not treat provider ID tokens as the final long-lived client session.
+For local API requests, provide a pre-existing users.id value in the X-InRealm-Dev-User-ID header. This development resolver trusts that header and is not authentication. Never enable it on a public or shared network. For production, configure both `INREALM_OIDC_ISSUER` (HTTPS issuer URL) and `INREALM_OIDC_CLIENT_ID`; current resource-server clients send the provider-signed ID token as `Authorization: Bearer <id_token>`. The backend discovers provider metadata and verifies signature, issuer, audience and expiry before resolving the `(issuer, subject)` identity. New accounts require a verified email; matching email addresses never merge accounts. To allow linking an additional provider, set `INREALM_OIDC_PROVIDERS` to a JSON array of `{ "key": "work", "issuer": "https://login.example.com", "client_id": "inrealm-link-client" }` entries. The primary issuer is included automatically if absent. `POST /api/v1/identity/links` accepts `{ "provider": "work", "id_token": "..." }`; provider keys are allowlisted server-side and the client cannot supply an issuer URL. The intended next step is to exchange the provider login result for a first-party InRealm session; do not treat provider ID tokens as the final long-lived client session.
 
 - GET /healthz — process health.
 - GET /readyz — checks PostgreSQL connectivity.
