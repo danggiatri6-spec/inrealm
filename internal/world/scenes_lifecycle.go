@@ -2,7 +2,6 @@ package world
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 )
@@ -52,4 +51,3 @@ func (s SQLStore) SetScenePackageStatus(ctx context.Context, ownerID, worldID, p
 	return ErrNotFound
 }
 
-var _ = sql.ErrNoRows
