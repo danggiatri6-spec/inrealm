@@ -6,7 +6,7 @@ It is intentionally separate from the Second Life viewer and from the reusable U
 
 ## Project status
 
-The Go backend now includes PostgreSQL persistence and migrations, health/readiness endpoints, and an initial authenticated World Catalog API. Production OIDC discovery and ID-token verification are available when configured; the included header resolver remains explicitly for isolated local development only.
+The Go backend includes PostgreSQL persistence and migrations, health/readiness endpoints, an authenticated World Catalog API, OIDC discovery and signed ID-token verification. A first-party opaque-session persistence layer is now present: tokens are generated with cryptographic randomness, only SHA-256 digests are stored, and expired/revoked sessions are rejected. The browser authorization-code flow and public session endpoints are not yet wired.
 
 The architecture starts as a modular monolith and allows selected modules to become independent services when scale and operational evidence justify it.
 
@@ -36,7 +36,7 @@ export INREALM_DEV_AUTH=true
 go run ./cmd/inrealm
 ```
 
-For local API requests, provide a pre-existing users.id value in the X-InRealm-Dev-User-ID header. This development resolver trusts that header and is not authentication. Never enable it on a public or shared network. For production, configure both `INREALM_OIDC_ISSUER` (HTTPS issuer URL) and `INREALM_OIDC_CLIENT_ID`; clients send the provider-signed ID token as `Authorization: Bearer <id_token>`. The backend discovers provider metadata and verifies signature, issuer, audience and expiry before resolving the `(issuer, subject)` identity. New accounts require a verified email; matching email addresses never merge accounts.
+For local API requests, provide a pre-existing users.id value in the X-InRealm-Dev-User-ID header. This development resolver trusts that header and is not authentication. Never enable it on a public or shared network. For production, configure both `INREALM_OIDC_ISSUER` (HTTPS issuer URL) and `INREALM_OIDC_CLIENT_ID`; current resource-server clients send the provider-signed ID token as `Authorization: Bearer <id_token>`. The backend discovers provider metadata and verifies signature, issuer, audience and expiry before resolving the `(issuer, subject)` identity. New accounts require a verified email; matching email addresses never merge accounts. The intended next step is to exchange the provider login result for a first-party InRealm session; do not treat provider ID tokens as the final long-lived client session.
 
 - GET /healthz — process health.
 - GET /readyz — checks PostgreSQL connectivity.
@@ -80,8 +80,8 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 
 ## Not implemented yet
 
-- OAuth authorization-code login/callback, refresh-token/session lifecycle, logout/revocation and user-facing account linking
-- Full authorization policy engine, invitations, audit trail and administrative workflows
+- OAuth authorization-code login/callback, State/Nonce persistence, first-party session issuance endpoints, refresh rotation, logout/revocation API and user-facing account recovery/unlinking
+- Full authorization policy enforcement across every API/runtime operation, invitations and audit trail
 - Resident/Commercial entitlement enforcement
 - World runtime, simulation and realtime replication
 - Assets, economy, marketplace and payments
