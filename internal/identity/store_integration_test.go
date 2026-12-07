@@ -47,4 +47,11 @@ func TestSQLIdentityStoreExplicitLinkingAndVerifiedRegistration(t *testing.T) {
 	if err := store.Link(ctx, userID, ExternalIdentity{Provider:"oidc-secondary", Subject:"secondary-"+suffix}); err != nil {
 		t.Fatalf("link additional identity to authenticated user: %v", err)
 	}
+
+	if _, err := db.ExecContext(ctx, "UPDATE users SET status='suspended' WHERE id=$1", userID); err != nil {
+		t.Fatalf("suspend test user: %v", err)
+	}
+	if _, err := store.FindUserID(ctx, identity.Provider, identity.Subject); err != ErrIdentityInactive {
+		t.Fatalf("suspended identity must not authenticate, got %v", err)
+	}
 }
