@@ -1,0 +1,185 @@
+openapi: 3.1.0
+info:
+  title: InRealm Control Plane API
+  version: 1.0.0
+  description: Initial World Catalog contract. Production authentication must be provided by a verified identity integration.
+servers:
+  - url: http://localhost:8080
+paths:
+  /healthz:
+    get:
+      summary: Process health
+      responses:
+        "200":
+          description: Process is running
+  /readyz:
+    get:
+      summary: Dependency readiness
+      responses:
+        "200":
+          description: PostgreSQL is ready
+        "503":
+          description: PostgreSQL is unavailable or not configured
+  /api/v1/worlds:
+    post:
+      summary: Create a world owned by the authenticated principal
+      security:
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWorld"
+      responses:
+        "201":
+          description: World created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/World"
+        "400":
+          description: Invalid request
+        "401":
+          description: Authentication required
+        "409":
+          description: Slug already exists
+    get:
+      summary: List worlds visible to the authenticated principal
+      security:
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Visible worlds
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/World"
+        "401":
+          description: Authentication required
+  /api/v1/worlds/{worldID}:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Get a world visible to the authenticated principal
+      security:
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: World
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/World"
+        "400":
+          description: Invalid world ID
+        "404":
+          description: World not found or not visible
+    patch:
+      summary: Update world metadata or lifecycle state (owner only)
+      security:
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWorld"
+      responses:
+        "200":
+          description: Updated world
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/World"
+        "400":
+          description: Invalid request
+        "403":
+          description: Caller is not the owner
+        "404":
+          description: World not found
+components:
+  securitySchemes:
+    developmentUserHeader:
+      type: apiKey
+      in: header
+      name: X-InRealm-Dev-User-ID
+      description: Local development only. Replace with verified OIDC/OAuth identity before public deployment.
+  schemas:
+    CreateWorld:
+      type: object
+      additionalProperties: false
+      required: [slug, name, type]
+      properties:
+        slug:
+          type: string
+          pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+          maxLength: 80
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 2000
+        type:
+          type: string
+          enum: [resident, commercial, public]
+        template_key:
+          type: string
+    UpdateWorld:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 2000
+        state:
+          type: string
+          enum: [draft, active, suspended, archived]
+    World:
+      type: object
+      required: [id, slug, name, description, type, state, owner_user_id, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        type:
+          type: string
+          enum: [resident, commercial, public]
+        state:
+          type: string
+          enum: [draft, active, suspended, archived]
+        owner_user_id:
+          type: string
+          format: uuid
+        template_key:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
