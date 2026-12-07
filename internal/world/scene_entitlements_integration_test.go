@@ -75,30 +75,32 @@ func TestSQLStoreSceneEntitlementsAndSubscriptionStatus(t *testing.T) {
 	}
 
 	periodStart, periodEnd := time.Now().UTC().Add(-time.Hour), time.Now().UTC().Add(48*time.Hour)
-	var subscriptionID string
-	err = db.QueryRowContext(ctx, `
-		INSERT INTO world_subscriptions
-			(user_id, world_id, provider, provider_subscription_id, plan_code, status, current_period_start, current_period_end)
-		VALUES ($1, $2, 'test-provider', $3, 'resident_plus', 'active', $4, $5)
-		RETURNING id::text
-	`, residentID, world.ID, "sub-"+suffix, periodStart, periodEnd).Scan(&subscriptionID)
-	if err != nil { t.Fatalf("create active subscription: %v", err) }
-	_, err = db.ExecContext(ctx, `
-		INSERT INTO world_scene_entitlements
-			(user_id, scene_package_id, source_type, source_reference, subscription_id, starts_at, expires_at)
-		VALUES ($1, $2, 'subscription', $3, $4, $5, $6)
-	`, residentID, pkg.ID, "sub-"+suffix, subscriptionID, periodStart, periodEnd)
-	if err != nil { t.Fatalf("create subscription entitlement: %v", err) }
+	subscriptionInput := WorldSubscriptionInput{
+		UserID: residentID, WorldID: world.ID, Provider: "test-provider",
+		ProviderSubscriptionID: "sub-" + suffix, PlanCode: "resident_plus",
+		Status: "active", CurrentPeriodStart: periodStart, CurrentPeriodEnd: periodEnd,
+	}
+	subscription, err := store.UpsertWorldSubscription(ctx, subscriptionInput)
+	if err != nil { t.Fatalf("upsert active subscription: %v", err) }
+	if err := store.GrantSubscriptionScenePackage(ctx, subscription.ID, pkg.ID); err != nil {
+		t.Fatalf("grant subscription entitlement: %v", err)
+	}
 	residentAccess, err = store.GetScenePackageAccess(ctx, residentID, world.ID, pkg.ID)
 	if err != nil || !residentAccess.Allowed || residentAccess.ExpiresAt == nil {
 		t.Fatalf("active subscription should grant access until period end: %#v, %v", residentAccess, err)
 	}
-	if _, err := db.ExecContext(ctx, "UPDATE world_subscriptions SET status='canceled', updated_at=now() WHERE id=$1", subscriptionID); err != nil {
-		t.Fatalf("cancel subscription: %v", err)
+	subscriptionInput.Status = "canceled"
+	if _, err := store.UpsertWorldSubscription(ctx, subscriptionInput); err != nil {
+		t.Fatalf("cancel subscription through trusted store: %v", err)
 	}
 	residentAccess, err = store.GetScenePackageAccess(ctx, residentID, world.ID, pkg.ID)
 	if err != nil || residentAccess.Allowed {
 		t.Fatalf("canceled subscription must revoke access: %#v, %v", residentAccess, err)
+	}
+	conflictingInput := subscriptionInput
+	conflictingInput.UserID = ownerID
+	if _, err := store.UpsertWorldSubscription(ctx, conflictingInput); err != ErrSubscriptionIdentityConflict {
+		t.Fatalf("provider subscription reassignment must be rejected, got %v", err)
 	}
 	if err := store.SetScenePackageStatus(ctx, ownerID, world.ID, pkg.ID, "disabled"); err != nil {
 		t.Fatalf("disable package: %v", err)
