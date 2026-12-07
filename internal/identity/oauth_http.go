@@ -60,11 +60,18 @@ func (h OAuthLoginHandler) start(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h OAuthLoginHandler) callback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	if h.Registry == nil || h.States == nil || h.Identities == nil || h.Sessions == nil {
 		writeIdentityError(w, http.StatusServiceUnavailable, "oauth_login_unavailable")
 		return
 	}
 	stateValue := strings.TrimSpace(r.URL.Query().Get("state"))
+	if len(stateValue) < 40 || len(stateValue) > 128 {
+		writeIdentityError(w, http.StatusBadRequest, "invalid_or_expired_oauth_state")
+		return
+	}
 	cookie, cookieErr := r.Cookie(oauthStateCookieName(stateValue))
 	if cookieErr != nil || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(stateValue)) != 1 {
 		writeIdentityError(w, http.StatusBadRequest, "oauth_browser_state_mismatch")
@@ -121,9 +128,6 @@ func (h OAuthLoginHandler) callback(w http.ResponseWriter, r *http.Request) {
 		writeIdentityError(w, http.StatusInternalServerError, "session_creation_failed")
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Pragma", "no-cache")
-	w.Header().Set("Referrer-Policy", "no-referrer")
 	writeIdentityJSON(w, http.StatusOK, map[string]any{
 		"access_token": sessionToken,
 		"token_type": "Bearer",
