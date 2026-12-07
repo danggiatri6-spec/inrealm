@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -19,6 +20,7 @@ type DeviceAuthorizationStore interface {
 	Create(context.Context, string, string, time.Time, int) (string, error)
 	LookupUserCode(context.Context, string) (string, error)
 	Approve(context.Context, string, string) error
+	Deny(context.Context, string) error
 	AllowVerificationAttempt(context.Context, string, time.Time) (bool, error)
 	Poll(context.Context, string, time.Time, time.Duration, time.Duration) (TokenPair, string, int, error)
 }
@@ -105,6 +107,24 @@ func (s SQLDeviceAuthorizationStore) Approve(ctx context.Context, id, userID str
 	return nil
 }
 
+func (s SQLDeviceAuthorizationStore) Deny(ctx context.Context, id string) error {
+	result, err := s.DB.ExecContext(ctx, `
+		UPDATE device_authorizations SET status='denied'
+		WHERE id=$1::uuid AND status='pending' AND expires_at > now()
+	`, id)
+	if err != nil {
+		return fmt.Errorf("deny device authorization: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check device authorization denial: %w", err)
+	}
+	if rows == 0 {
+		return ErrDeviceAuthorizationNotFound
+	}
+	return nil
+}
+
 func (s SQLDeviceAuthorizationStore) AllowVerificationAttempt(ctx context.Context, peer string, now time.Time) (bool, error) {
 	host, _, err := net.SplitHostPort(peer)
 	if err == nil {
@@ -168,7 +188,7 @@ func (s SQLDeviceAuthorizationStore) Poll(ctx context.Context, rawDeviceCode str
 	if err != nil {
 		return TokenPair{}, "", 0, fmt.Errorf("lock device authorization: %w", err)
 	}
-	if status == "consumed" || status == "denied" || status == "expired" {
+	if status == "consumed" || status == "expired" {
 		return TokenPair{}, "invalid_grant", interval, ErrDeviceAuthorizationConsumed
 	}
 	if !expiry.After(now) {
@@ -319,7 +339,7 @@ func (h DeviceAuthorizationHandler) token(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var extra any
-	if err := dec.Decode(&extra); err == nil {
+	if err := dec.Decode(&extra); err != io.EOF {
 		writeDeviceOAuthError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
