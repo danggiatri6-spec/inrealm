@@ -44,6 +44,8 @@ func main() {
 	oidcIssuer := os.Getenv("INREALM_OIDC_ISSUER")
 	oidcClientID := os.Getenv("INREALM_OIDC_CLIENT_ID")
 	oidcProvidersJSON := os.Getenv("INREALM_OIDC_PROVIDERS")
+	oidcClientSecret := os.Getenv("INREALM_OIDC_CLIENT_SECRET")
+	oidcRedirectURL := os.Getenv("INREALM_OIDC_REDIRECT_URL")
 	devAuth := os.Getenv("INREALM_DEV_AUTH") == "true"
 	if strings.TrimSpace(oidcProvidersJSON) != "" && (strings.TrimSpace(oidcIssuer) == "" || strings.TrimSpace(oidcClientID) == "") {
 		log.Fatal("INREALM_OIDC_PROVIDERS requires the primary INREALM_OIDC_ISSUER and INREALM_OIDC_CLIENT_ID")
@@ -58,6 +60,7 @@ func main() {
 		var resolver identity.Resolver
 		var oidcLinkRegistry *identity.OIDCProviderRegistry
 		var oidcIdentityStore identity.IdentityStore
+		var sessionStore identity.SessionStore
 		if oidcIssuer != "" || oidcClientID != "" {
 			oidcCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			oidcResolver, err := identity.NewOIDCResolver(oidcCtx, oidcIssuer, oidcClientID, identity.SQLIdentityStore{DB: db})
@@ -65,16 +68,17 @@ func main() {
 			if err != nil { log.Fatalf("OIDC authentication configuration failed: %v", err) }
 			resolver = oidcResolver
 			oidcIdentityStore = identity.SQLIdentityStore{DB: db}
-			providerConfigs := []identity.OIDCProviderConfig{{Key: "primary", Issuer: oidcIssuer, ClientID: oidcClientID}}
+			sessionStore = identity.SQLSessionStore{DB: db}
+			providerConfigs := []identity.OIDCProviderConfig{{Key: "primary", Issuer: oidcIssuer, ClientID: oidcClientID, ClientSecret: oidcClientSecret, RedirectURL: oidcRedirectURL}}
 			if strings.TrimSpace(oidcProvidersJSON) != "" {
 				if err := json.Unmarshal([]byte(oidcProvidersJSON), &providerConfigs); err != nil {
 					log.Fatalf("INREALM_OIDC_PROVIDERS must be a JSON array: %v", err)
 				}
 				hasPrimary := false
 				for _, config := range providerConfigs {
-					if config.Issuer == oidcIssuer && config.ClientID == oidcClientID { hasPrimary = true; break }
+					if config.Issuer == oidcIssuer && config.ClientID == oidcClientID {\n\t\t\t\t\t\tif strings.TrimSpace(config.ClientSecret) == "" { config.ClientSecret = oidcClientSecret }\n\t\t\t\t\t\tif strings.TrimSpace(config.RedirectURL) == "" { config.RedirectURL = oidcRedirectURL }\n\t\t\t\t\t\thasPrimary = true\n\t\t\t\t\t}
 				}
-				if !hasPrimary { providerConfigs = append(providerConfigs, identity.OIDCProviderConfig{Key:"primary", Issuer:oidcIssuer, ClientID:oidcClientID}) }
+				if !hasPrimary { providerConfigs = append(providerConfigs, identity.OIDCProviderConfig{Key:"primary", Issuer:oidcIssuer, ClientID:oidcClientID, ClientSecret:oidcClientSecret, RedirectURL:oidcRedirectURL}) }
 			}
 			registryCtx, registryCancel := context.WithTimeout(context.Background(), 30*time.Second)
 			registry, registryErr := identity.NewOIDCProviderRegistry(registryCtx, providerConfigs)
@@ -86,12 +90,17 @@ func main() {
 			resolver = identity.DevHeaderResolver{}
 			log.Printf("WARNING: development header authentication is enabled; do not expose this server publicly")
 		}
-		auth := identity.Authenticator{Resolver: resolver}
+		authResolver := identity.MultiResolver{Resolvers: []identity.Resolver{identity.SessionResolver{Store: sessionStore}, resolver}}
+		auth := identity.Authenticator{Resolver: authResolver}
 		if oidcLinkRegistry != nil {
 			identity.IdentityLinkHandler{
 				Registry: oidcLinkRegistry,
 				Store: oidcIdentityStore,
 			}.Register(mux, auth)
+			identity.OAuthLoginHandler{Registry: oidcLinkRegistry, States: identity.SQLOAuthLoginStateStore{DB: db}, Identities: oidcIdentityStore, Sessions: sessionStore}.Register(mux)
+		}
+		if sessionStore != nil {
+			identity.SessionLogoutHandler{Sessions: sessionStore}.Register(mux, identity.Authenticator{Resolver: identity.SessionResolver{Store: sessionStore}})
 		}
 		store := world.SQLStore{DB: db}
 		world.Handler{Store: store}.Register(mux, auth)
