@@ -6,28 +6,9 @@ It is intentionally separate from the Second Life viewer and from the reusable U
 
 ## Project status
 
-Early backend foundation. The repository now contains a Go HTTP process, health/readiness endpoints, PostgreSQL connection and embedded migration support, and the first identity/world-catalog schema. Domain APIs and production authentication are not implemented yet.
+The Go backend now includes PostgreSQL persistence and migrations, health/readiness endpoints, and an initial authenticated World Catalog API. Production identity-provider integration is not yet implemented; the included header resolver is explicitly for isolated local development only.
 
 The architecture starts as a modular monolith and allows selected modules to become independent services when scale and operational evidence justify it.
-
-## Architectural boundaries
-
-- **InRealm platform:** accounts, authorization, worlds, land/space ownership, sessions, presence, social, economy, creator and asset workflows.
-- **World runtime:** authoritative simulation for a world instance, entities, interactions, physics integration and state replication.
-- **Viewer/client:** renders and sends user intent; it does not own authoritative shared-world state.
-- **UVW:** reusable engine/runtime technology. InRealm may consume UVW interfaces, but platform policy and business rules do not belong in UVW.
-- **Second Life compatibility:** an adapter boundary, not a dependency of the InRealm backend.
-
-## Development principles
-
-1. Server-authoritative shared state.
-2. World and instance isolation.
-3. Explicit permissions and ownership.
-4. Versioned APIs and protocol messages.
-5. Persistence separated from transient realtime state.
-6. Interest management: replicate only relevant entities to each client.
-7. Modular monolith first; split services only for a demonstrated reason.
-8. No dependency on SL services for native InRealm operation.
 
 ## Local development
 
@@ -43,6 +24,7 @@ PowerShell:
 
 ```powershell
 $env:DATABASE_URL = "postgres://inrealm:inrealm-local@localhost:5432/inrealm?sslmode=disable"
+$env:INREALM_DEV_AUTH = "true"
 go run ./cmd/inrealm
 ```
 
@@ -50,15 +32,39 @@ Bash:
 
 ```sh
 export DATABASE_URL='postgres://inrealm:inrealm-local@localhost:5432/inrealm?sslmode=disable'
+export INREALM_DEV_AUTH=true
 go run ./cmd/inrealm
 ```
 
-The server listens on `:8080` by default. Set `INREALM_HTTP_ADDR` to change it.
+For local API requests, provide a pre-existing users.id value in the X-InRealm-Dev-User-ID header. This development resolver trusts that header and is not authentication. Never enable it on a public or shared network.
 
-- `GET /healthz` — process health; does not imply database readiness.
-- `GET /readyz` — checks PostgreSQL connectivity. Returns HTTP 503 when `DATABASE_URL` is missing or the database is unavailable.
+- GET /healthz — process health.
+- GET /readyz — checks PostgreSQL connectivity.
+- POST /api/v1/worlds — create a world; authenticated principal becomes owner.
+- GET /api/v1/worlds — list worlds visible to the authenticated user.
+- GET /api/v1/worlds/{worldID} — read a visible world.
+- PATCH /api/v1/worlds/{worldID} — owner-only update of name, description or lifecycle state.
 
-Migrations are embedded in the binary and applied at startup. The initial migration creates users, worlds, memberships and capability grants. Do not use the sample database password outside local development.
+Example create request:
+
+```json
+{
+  "slug": "my-private-garden",
+  "name": "My Private Garden",
+  "description": "A personal place to live and invite friends.",
+  "type": "resident"
+}
+```
+
+Migrations are embedded in the binary and applied at startup. Do not use the sample database password outside local development.
+
+## Architectural boundaries
+
+- **InRealm platform:** accounts, authorization, worlds, land/space ownership, sessions, presence, social, economy, creator and asset workflows.
+- **World runtime:** authoritative simulation for a world instance, entities, interactions, physics integration and state replication.
+- **Viewer/client:** renders and sends user intent; it does not own authoritative shared-world state.
+- **UVW:** reusable engine/runtime technology. InRealm may consume UVW interfaces, but platform policy and business rules do not belong in UVW.
+- **Second Life compatibility:** an adapter boundary, not a dependency of the InRealm backend.
 
 ## Documentation
 
@@ -69,9 +75,9 @@ Migrations are embedded in the binary and applied at startup. The initial migrat
 
 ## Not implemented yet
 
-- Production authentication, account verification and recovery
-- Public identity/world management APIs
-- Full authorization policy enforcement
-- World simulation, physics and realtime replication
+- Production OIDC/OAuth authentication and account linking
+- Full authorization policy engine and administrative workflows
+- Resident/Commercial entitlement enforcement
+- World runtime, simulation and realtime replication
 - Assets, economy, marketplace and payments
 - Production deployment and multi-region operations
