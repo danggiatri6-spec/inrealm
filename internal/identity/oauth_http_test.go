@@ -117,7 +117,7 @@ func TestOAuthCallbackRequiresBrowserBoundStateCookie(t *testing.T) {
 		PKCEVerifier: "verifier", ExpiresAt: time.Now().Add(time.Minute),
 	})
 	mux := http.NewServeMux()
-	(OAuthLoginHandler{Registry: &fakeOAuthFlow{}, States: states}).Register(mux)
+	(OAuthLoginHandler{Registry: &fakeOAuthFlow{}, States: states, Identities: &fakeOAuthIdentityStore{}, Sessions: &fakeOAuthSessions{}}).Register(mux)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/work/callback?state="+stateValue+"&code=auth-code", nil)
 	mux.ServeHTTP(rec, req)
