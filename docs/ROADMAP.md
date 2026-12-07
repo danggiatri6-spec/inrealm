@@ -14,12 +14,13 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] Initial PostgreSQL schema for users, external identity subjects, worlds, memberships and resource-scoped grants.
 - [x] Separate Resident/Commercial world type from private/public/invite-only visibility with a forward migration.
 - [x] World catalog create, list, read and owner-update API routes.
+- [x] World member roster, add and remove API routes with owner/admin enforcement and protected owner membership.
 - [x] Owner membership is created transactionally with each world.
 - [x] Visibility rules: owners/members can see private worlds; active public worlds are discoverable.
 - [x] Server derives world ownership from the authenticated principal, never request JSON.
 - [x] Input validation and HTTP handler tests.
 - [x] PostgreSQL integration tests for migrations, ownership and public/private visibility.
-- [x] OpenAPI contract for health and world catalog routes.
+- [x] OpenAPI contract for health, world catalog and world member management routes.
 - [x] External identity table and repository: verified-email registration, multiple linked providers, explicit linking, unique subject protection and no automatic email-based account merging.
 - [ ] Production OIDC/OAuth token validation, account lifecycle, unlink/recovery and user-facing linking API.
 - [x] Versioned Resident/Commercial capability profile evaluator with deny-by-default tests.
