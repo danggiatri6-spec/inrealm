@@ -48,8 +48,13 @@ func (h Handler) create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_description", "description must be at most 2000 characters")
 		return
 	}
-	if in.Type != TypeResident && in.Type != TypeCommercial && in.Type != TypePublic {
-		writeError(w, http.StatusBadRequest, "invalid_type", "type must be resident, commercial or public")
+	if in.Type != TypeResident && in.Type != TypeCommercial {
+		writeError(w, http.StatusBadRequest, "invalid_type", "type must be resident or commercial")
+		return
+	}
+	if in.Visibility == "" { in.Visibility = VisibilityPrivate }
+	if in.Visibility != VisibilityPrivate && in.Visibility != VisibilityPublic && in.Visibility != VisibilityInviteOnly {
+		writeError(w, http.StatusBadRequest, "invalid_visibility", "visibility must be private, public or invite_only")
 		return
 	}
 	principal, _ := identity.FromContext(r.Context())
@@ -108,7 +113,7 @@ func (h Handler) update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	if in.Name == nil && in.Description == nil && in.State == nil {
+	if in.Name == nil && in.Description == nil && in.Visibility == nil && in.State == nil {
 		writeError(w, http.StatusBadRequest, "empty_update", "at least one mutable field is required")
 		return
 	}
@@ -122,6 +127,10 @@ func (h Handler) update(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Description != nil && len(*in.Description) > 2000 {
 		writeError(w, http.StatusBadRequest, "invalid_description", "description must be at most 2000 characters")
+		return
+	}
+	if in.Visibility != nil && *in.Visibility != VisibilityPrivate && *in.Visibility != VisibilityPublic && *in.Visibility != VisibilityInviteOnly {
+		writeError(w, http.StatusBadRequest, "invalid_visibility", "visibility must be private, public or invite_only")
 		return
 	}
 	if in.State != nil && *in.State != StateDraft && *in.State != StateActive &&
