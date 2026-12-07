@@ -7,7 +7,7 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] HTTP process, health and PostgreSQL readiness endpoints.
 - [x] PostgreSQL connection and embedded, transactional migration runner.
 - [x] Local PostgreSQL Docker Compose environment.
-- [x] GitHub Actions validation: gofmt, race-enabled tests, PostgreSQL integration tests, go vet and build (run #60 passed, including the initial capability policy tests).
+- [x] GitHub Actions validation: gofmt, race-enabled tests, PostgreSQL integration tests, go vet and build (run #70 passed, including PostgreSQL identity-linking and authorization integration tests).
 - [ ] Production smoke test and deployment configuration.
 
 ## M1 — Identity and world catalog
