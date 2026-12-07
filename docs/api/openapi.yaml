@@ -149,6 +149,72 @@ paths:
           description: Session is invalid or already revoked
         "503":
           description: Session store unavailable
+  /api/v1/auth/sessions:
+    get:
+      summary: List the authenticated user's active first-party sessions
+      description: Requires an opaque InRealm access session. The response never exposes token digests or raw tokens and marks the calling session as current.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Active sessions for the authenticated account
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, created_at, expires_at, current]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        created_at:
+                          type: string
+                          format: date-time
+                        expires_at:
+                          type: string
+                          format: date-time
+                        last_seen_at:
+                          type: string
+                          format: date-time
+                        current:
+                          type: boolean
+        "401":
+          description: First-party session is invalid
+  /api/v1/auth/sessions/{sessionID}:
+    parameters:
+      - in: path
+        name: sessionID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      summary: Revoke one session belonging to the authenticated account
+      security:
+        - bearerAuth: []
+      responses:
+        "204":
+          description: Session and its refresh-token family revoked
+        "401":
+          description: First-party session is invalid
+        "404":
+          description: Session does not exist or belongs to another account
+  /api/v1/auth/sessions/revoke-others:
+    post:
+      summary: Revoke all other sessions while preserving the current session
+      security:
+        - bearerAuth: []
+      responses:
+        "204":
+          description: Other sessions and their refresh-token families revoked
+        "401":
+          description: Current first-party session is invalid
   /api/v1/identity/links:
     post:
       summary: Link another subject from an allowlisted OIDC issuer to the authenticated account
@@ -375,8 +441,7 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      bearerFormat: JWT
-      description: Either a verified provider-signed OIDC ID token or an opaque InRealm first-party session token. Both are validated server-side.
+      description: Verified provider-signed OIDC ID token or opaque InRealm access session. Session-management endpoints accept only first-party sessions.
     developmentUserHeader:
       type: apiKey
       in: header
