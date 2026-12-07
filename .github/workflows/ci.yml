@@ -12,6 +12,22 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: inrealm_test
+          POSTGRES_USER: inrealm
+          POSTGRES_PASSWORD: inrealm-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U inrealm -d inrealm_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://inrealm:inrealm-test@localhost:5432/inrealm_test?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -21,7 +37,7 @@ jobs:
       - name: Format check
         run: |
           test -z "$(gofmt -l ./cmd ./internal)"
-      - name: Test
-        run: go test ./...
+      - name: Unit and PostgreSQL integration tests
+        run: go test -race ./...
       - name: Build
         run: go build ./...
