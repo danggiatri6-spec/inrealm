@@ -135,7 +135,11 @@ components:
           maxLength: 2000
         type:
           type: string
-          enum: [resident, commercial, public]
+          enum: [resident, commercial]
+        visibility:
+          type: string
+          enum: [private, public, invite_only]
+          default: private
         template_key:
           type: string
     UpdateWorld:
@@ -150,12 +154,15 @@ components:
         description:
           type: string
           maxLength: 2000
+        visibility:
+          type: string
+          enum: [private, public, invite_only]
         state:
           type: string
           enum: [draft, active, suspended, archived]
     World:
       type: object
-      required: [id, slug, name, description, type, state, owner_user_id, created_at, updated_at]
+      required: [id, slug, name, description, type, visibility, state, owner_user_id, created_at, updated_at]
       properties:
         id:
           type: string
@@ -168,7 +175,10 @@ components:
           type: string
         type:
           type: string
-          enum: [resident, commercial, public]
+          enum: [resident, commercial]
+        visibility:
+          type: string
+          enum: [private, public, invite_only]
         state:
           type: string
           enum: [draft, active, suspended, archived]
