@@ -6,13 +6,48 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"net"
+	"strconv"
 	"regexp"
 	"strings"
 	"time"
 )
 
 var sceneIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,95}$`)
-var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}package world
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"net"
+	"strconv"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var sceneIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,95}$`)
+)
+var dnsHostPattern = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*package world
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"net"
+	"strconv"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var sceneIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,95}$`)
+)
 
 type ScenePackage struct {
 	ID string `json:"id"`
@@ -57,8 +92,19 @@ func validateScenePackageInput(in PublishScenePackageInput) error {
 	if len(in.Description) > 1000 { return errors.New("description must be at most 1000 characters") }
 	if !sha256Pattern.MatchString(in.ManifestSHA256) { return errors.New("manifest_sha256 must be 64 lowercase hexadecimal characters") }
 	u, err := url.Parse(in.ManifestURL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
-		return errors.New("manifest_url must be an absolute HTTPS URL without credentials or fragment")
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
+		u.Fragment != "" || strings.ContainsAny(in.ManifestURL, "\\\\ \\t\\r\\n") {
+		return errors.New("manifest_url must be an absolute HTTPS URL without credentials, whitespace or fragment")
+	}
+	hostname := u.Hostname()
+	if net.ParseIP(hostname) == nil && !dnsHostPattern.MatchString(hostname) {
+		return errors.New("manifest_url must contain a valid DNS hostname or IP address")
+	}
+	if port := u.Port(); port != "" {
+		portNumber, parseErr := strconv.Atoi(port)
+		if parseErr != nil || portNumber < 1 || portNumber > 65535 {
+			return errors.New("manifest_url contains an invalid port")
+		}
 	}
 	return nil
 }
