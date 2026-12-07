@@ -85,6 +85,13 @@ func (r *OIDCResolver) Resolve(req *http.Request) (Principal, error) {
 		Provider:r.Provider, Subject:token.Subject, Email:email,
 		EmailVerified:true, DisplayName:displayName,
 	})
+	if errors.Is(err, ErrIdentityConflict) {
+		// Concurrent first login with the same issuer/subject may have won the insert.
+		// Re-resolve by subject; never use email as a fallback linking key.
+		if resolvedID, resolveErr := r.Store.FindUserID(req.Context(), r.Provider, token.Subject); resolveErr == nil {
+			return Principal{UserID:resolvedID}, nil
+		}
+	}
 	if err != nil { return Principal{}, fmt.Errorf("register OIDC identity: %w", err) }
 	return Principal{UserID:userID}, nil
 }
