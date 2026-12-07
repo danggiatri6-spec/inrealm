@@ -9,6 +9,9 @@ import (
 )
 
 type IdentityLinkHandler struct {
+	// Registry is the production multi-issuer allowlist. Provider/Verifier are
+	// retained only for single-provider compatibility in focused tests.
+	Registry IDTokenProviderRegistry
 	Provider string
 	Verifier IDTokenVerifier
 	Store IdentityStore
@@ -19,7 +22,7 @@ func (h IdentityLinkHandler) Register(mux *http.ServeMux, auth Authenticator) {
 }
 
 func (h IdentityLinkHandler) link(w http.ResponseWriter, r *http.Request) {
-	if h.Verifier == nil || h.Store == nil || strings.TrimSpace(h.Provider) == "" {
+	if h.Store == nil || (h.Registry == nil && (h.Verifier == nil || strings.TrimSpace(h.Provider) == "")) {
 		writeIdentityError(w, http.StatusServiceUnavailable, "identity_link_unavailable")
 		return
 	}
@@ -32,6 +35,7 @@ func (h IdentityLinkHandler) link(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	var in struct {
+		Provider string `json:"provider"`
 		IDToken string `json:"id_token"`
 	}
 	if err := decoder.Decode(&in); err != nil {
@@ -43,25 +47,37 @@ func (h IdentityLinkHandler) link(w http.ResponseWriter, r *http.Request) {
 		writeIdentityError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
+	in.Provider = strings.TrimSpace(in.Provider)
 	in.IDToken = strings.TrimSpace(in.IDToken)
-	if in.IDToken == "" {
-		writeIdentityError(w, http.StatusBadRequest, "id_token_required")
+	if in.IDToken == "" || (h.Registry != nil && in.Provider == "") {
+		writeIdentityError(w, http.StatusBadRequest, "provider_and_id_token_required")
 		return
 	}
-	verified, err := h.Verifier.Verify(r.Context(), in.IDToken)
+
+	var issuer string
+	var verified *VerifiedIDToken
+	var err error
+	if h.Registry != nil {
+		issuer, verified, err = h.Registry.Verify(r.Context(), in.Provider, in.IDToken)
+	} else {
+		issuer = h.Provider
+		verified, err = h.Verifier.Verify(r.Context(), in.IDToken)
+	}
 	if err != nil || verified == nil || strings.TrimSpace(verified.Subject) == "" {
 		writeIdentityError(w, http.StatusUnauthorized, "invalid_external_identity_token")
 		return
 	}
 	err = h.Store.Link(r.Context(), principal.UserID, ExternalIdentity{
-		Provider: h.Provider,
+		Provider: issuer,
 		Subject: verified.Subject,
 		Email: strings.TrimSpace(verified.Email),
 		EmailVerified: verified.EmailVerified,
 	})
 	switch {
 	case err == nil:
-		writeIdentityJSON(w, http.StatusCreated, map[string]any{"linked": true, "provider": h.Provider})
+		responseProvider := in.Provider
+		if h.Registry == nil { responseProvider = issuer }
+		writeIdentityJSON(w, http.StatusCreated, map[string]any{"linked": true, "provider": responseProvider})
 	case errors.Is(err, ErrIdentityConflict):
 		writeIdentityError(w, http.StatusConflict, "identity_already_linked")
 	case errors.Is(err, ErrIdentityInactive):
