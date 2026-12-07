@@ -14,6 +14,7 @@ var (
 	ErrIdentityNotFound = errors.New("external identity not found")
 	ErrIdentityConflict = errors.New("external identity or email already linked")
 	ErrUnverifiedEmail  = errors.New("verified email is required for account creation")
+	ErrIdentityInactive = errors.New("identity belongs to an inactive user")
 )
 
 type ExternalIdentity struct {
@@ -35,16 +36,21 @@ type SQLIdentityStore struct {
 }
 
 func (s SQLIdentityStore) FindUserID(ctx context.Context, provider, subject string) (string, error) {
-	var userID string
+	var userID, status string
 	err := s.DB.QueryRowContext(ctx, `
-		SELECT user_id::text FROM external_identities
-		WHERE provider = $1 AND provider_subject = $2
-	`, strings.TrimSpace(provider), strings.TrimSpace(subject)).Scan(&userID)
+		SELECT ei.user_id::text, u.status
+		FROM external_identities ei
+		JOIN users u ON u.id = ei.user_id
+		WHERE ei.provider = $1 AND ei.provider_subject = $2
+	`, strings.TrimSpace(provider), strings.TrimSpace(subject)).Scan(&userID, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrIdentityNotFound
 	}
 	if err != nil {
 		return "", fmt.Errorf("find external identity: %w", err)
+	}
+	if status != "active" {
+		return "", ErrIdentityInactive
 	}
 	return userID, nil
 }
