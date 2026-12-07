@@ -8,7 +8,6 @@ import (
 	"encoding/base32"
 	"errors"
 	"fmt"
-	"net"
 	"mime"
 	"net"
 	"net/http"
