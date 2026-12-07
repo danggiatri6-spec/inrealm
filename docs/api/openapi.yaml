@@ -38,6 +38,7 @@ paths:
   /api/v1/auth/oidc/{provider}/callback:
     get:
       summary: Complete OIDC authorization-code login and issue a first-party session
+      description: The callback requires the browser-bound HttpOnly, Secure, SameSite=Lax state cookie created by the start endpoint. State is one-time and expires after ten minutes; the authorization code is exchanged with PKCE, and the verified ID token nonce must match the stored nonce hash.
       parameters:
         - in: path
           name: provider
@@ -88,6 +89,7 @@ paths:
   /api/v1/auth/logout:
     post:
       summary: Revoke the current first-party session
+      description: Requires an InRealm first-party session token; provider ID tokens are not accepted for logout.
       security:
         - bearerAuth: []
       responses:
