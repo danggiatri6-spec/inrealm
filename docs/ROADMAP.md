@@ -11,6 +11,7 @@ A milestone is complete only when implementation, tests and documentation agree.
 
 ## M1 — Identity and world catalog
 - [x] Initial PostgreSQL schema for users, external identity subjects, worlds, memberships and resource-scoped grants.
+- [x] Separate Resident/Commercial world type from private/public/invite-only visibility with a forward migration.
 - [x] World catalog create, list, read and owner-update API routes.
 - [x] Owner membership is created transactionally with each world.
 - [x] Visibility rules: owners/members can see private worlds; active public worlds are discoverable.
