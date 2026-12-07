@@ -109,6 +109,94 @@ paths:
           description: Caller is not the owner
         "404":
           description: World not found
+  /api/v1/worlds/{worldID}/members:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: List world members (owner or admin only)
+      security:
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: World members
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WorldMember"
+        "403":
+          description: Caller cannot manage members
+        "404":
+          description: World not found
+    post:
+      summary: Add an existing active user to a world (owner or admin only)
+      security:
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id, role]
+              properties:
+                user_id:
+                  type: string
+                  format: uuid
+                role:
+                  type: string
+                  enum: [admin, editor, resident, visitor]
+      responses:
+        "201":
+          description: Member added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorldMember"
+        "400":
+          description: Invalid request
+        "403":
+          description: Caller cannot manage members
+        "404":
+          description: World or target user not found
+        "409":
+          description: User is already a member
+  /api/v1/worlds/{worldID}/members/{userID}:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: userID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      summary: Remove a world member; owner membership is protected (owner or admin only)
+      security:
+        - developmentUserHeader: []
+      responses:
+        "204":
+          description: Member removed
+        "403":
+          description: Caller cannot manage members
+        "404":
+          description: World or removable member not found
 components:
   securitySchemes:
     developmentUserHeader:
@@ -160,6 +248,19 @@ components:
         state:
           type: string
           enum: [draft, active, suspended, archived]
+    WorldMember:
+      type: object
+      required: [user_id, role, joined_at]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [owner, admin, editor, resident, visitor]
+        joined_at:
+          type: string
+          format: date-time
     World:
       type: object
       required: [id, slug, name, description, type, visibility, state, owner_user_id, created_at, updated_at]
