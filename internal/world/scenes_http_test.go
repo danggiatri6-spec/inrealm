@@ -91,6 +91,9 @@ func TestPublishScenePackageRejectsNonHTTPSAndInvalidDigest(t *testing.T) {
 	cases := []struct{name string; mutate func(*PublishScenePackageInput)}{
 		{"http URL", func(in *PublishScenePackageInput){ in.ManifestURL = "http://assets.example.test/manifest.json" }},
 		{"URL credentials", func(in *PublishScenePackageInput){ in.ManifestURL = "https://user:pass@assets.example.test/manifest.json" }},
+		{"invalid hostname", func(in *PublishScenePackageInput){ in.ManifestURL = "https://.example.test/manifest.json" }},
+		{"invalid port", func(in *PublishScenePackageInput){ in.ManifestURL = "https://assets.example.test:99999/manifest.json" }},
+		{"backslash URL", func(in *PublishScenePackageInput){ in.ManifestURL = "https://assets.example.test\\\\@evil.test/manifest.json" }},
 		{"digest", func(in *PublishScenePackageInput){ in.ManifestSHA256 = "not-a-digest" }},
 		{"scene id", func(in *PublishScenePackageInput){ in.SceneID = "../escape" }},
 	}
@@ -98,6 +101,13 @@ func TestPublishScenePackageRejectsNonHTTPSAndInvalidDigest(t *testing.T) {
 		in := base; tc.mutate(&in)
 		if err := validateScenePackageInput(in); err == nil { t.Fatal("expected validation error") }
 	}) }
+}
+
+func TestPublishScenePackageAcceptsSignedHTTPSURL(t *testing.T) {
+	in := PublishScenePackageInput{SceneID:"forest", Version:"1.0", Name:"Forest",
+		ManifestURL:"https://assets.example.test/manifest.json?token=short-lived",
+		ManifestSHA256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	if err := validateScenePackageInput(in); err != nil { t.Fatalf("valid signed HTTPS URL rejected: %v", err) }
 }
 
 func TestPublishScenePackageMapsOwnerAuthorizationFailure(t *testing.T) {
