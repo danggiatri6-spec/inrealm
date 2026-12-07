@@ -33,8 +33,14 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [id_token]
+              required: [provider, id_token]
               properties:
+                provider:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                  pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
+                  description: Server-configured provider key; not an issuer URL.
                 id_token:
                   type: string
                   minLength: 1
