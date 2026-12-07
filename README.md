@@ -40,7 +40,7 @@ For local API requests, provide a pre-existing users.id value in the X-InRealm-D
 
 - GET /healthz — process health.
 - GET /readyz — checks PostgreSQL connectivity.
-- POST /api/v1/worlds — create a world; authenticated principal becomes owner.
+- POST /api/v1/worlds — create a Resident or Commercial world; authenticated principal becomes owner. Visibility is a separate private/public/invite_only setting.
 - GET /api/v1/worlds — list worlds visible to the authenticated user.
 - GET /api/v1/worlds/{worldID} — read a visible world.
 - PATCH /api/v1/worlds/{worldID} — owner-only update of name, description or lifecycle state.
@@ -52,7 +52,8 @@ Example create request:
   "slug": "my-private-garden",
   "name": "My Private Garden",
   "description": "A personal place to live and invite friends.",
-  "type": "resident"
+  "type": "resident",
+  "visibility": "private"
 }
 ```
 
