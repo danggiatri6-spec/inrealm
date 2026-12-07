@@ -54,7 +54,7 @@ For local API requests, provide a pre-existing users.id value in the X-InRealm-D
 - POST /api/v1/worlds/{worldID}/members — owner/admin adds an existing active user with a non-owner role.
 - DELETE /api/v1/worlds/{worldID}/members/{userID} — owner/admin removes a member; owner membership is protected.
 - GET /api/v1/worlds/{worldID}/scenes — list published scene packages when the caller can view the world.
-- POST /api/v1/worlds/{worldID}/scenes — world owner registers a scene package version and its HTTPS manifest URL/SHA-256.
+- POST /api/v1/worlds/{worldID}/scenes — world owner registers a scene package version, its HTTPS manifest URL/SHA-256, and an optional `world_access` or `entitlement` access policy.
 - PATCH /api/v1/worlds/{worldID}/scenes/{packageID} — world owner disables or republishes an immutable scene version.
 - GET /api/v1/worlds/{worldID}/scenes/{packageID}/access — evaluate whether the authenticated user may access a published package.
 - POST /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements — world owner grants or renews an administrative user entitlement.
