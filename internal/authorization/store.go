@@ -75,11 +75,7 @@ func (a SQLAuthorizer) Allows(ctx context.Context, userID, worldID string, capab
 }
 
 func supportsCapability(worldType string, capability Capability) bool {
-	for _, candidate := range CapabilitiesFor(worldType, RoleOwner) {
-		if candidate == capability {
-			return true
-		}
-	}
-	return false
+	_, ok := profileFor(worldType)[capability]
+	return ok
 }
 
