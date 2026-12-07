@@ -20,6 +20,37 @@ paths:
           description: PostgreSQL is ready
         "503":
           description: PostgreSQL is unavailable or not configured
+  /api/v1/identity/links:
+    post:
+      summary: Link another subject from the configured OIDC issuer to the authenticated account
+      description: The server verifies the submitted provider-signed ID token and derives issuer and subject from verified claims. The target user always comes from the authenticated bearer token; email equality never links accounts. This endpoint currently supports the configured issuer only.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id_token]
+              properties:
+                id_token:
+                  type: string
+                  minLength: 1
+      responses:
+        "201":
+          description: External identity linked
+        "400":
+          description: Invalid request
+        "401":
+          description: Authentication or external ID token verification failed
+        "403":
+          description: Target account is inactive
+        "409":
+          description: External identity is already linked
+        "503":
+          description: Identity linking is not configured
   /api/v1/worlds:
     post:
       summary: Create a world owned by the authenticated principal
