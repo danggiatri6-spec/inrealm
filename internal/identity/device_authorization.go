@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"mime"
 	"net/url"
 	"strings"
 	"time"
@@ -31,6 +32,23 @@ var (
 	ErrDeviceAuthorizationExpired  = errors.New("device authorization expired")
 	ErrDeviceAuthorizationConsumed = errors.New("device authorization already consumed")
 )
+
+func parseDeviceForm(w http.ResponseWriter, r *http.Request, maxBytes int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/x-www-form-urlencoded" || r.URL.RawQuery != "" {
+		return false
+	}
+	return r.ParseForm() == nil
+}
+
+func singleFormValue(r *http.Request, key string) (string, bool) {
+	values := r.PostForm[key]
+	if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
+		return "", false
+	}
+	return values[0], true
+}
 
 func normalizeUserCode(value string) string {
 	value = strings.ToUpper(strings.TrimSpace(value))
@@ -298,8 +316,12 @@ func (h DeviceAuthorizationHandler) create(w http.ResponseWriter, r *http.Reques
 		writeIdentityError(w, http.StatusServiceUnavailable, "device_authorization_unavailable")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if r.URL.RawQuery != "" || r.ParseForm() != nil || r.FormValue("client_id") != h.ClientID {
+	if !parseDeviceForm(w, r, 4096) || len(r.PostForm) != 1 {
+		writeDeviceOAuthError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	clientID, ok := singleFormValue(r, "client_id")
+	if !ok || clientID != h.ClientID {
 		writeDeviceOAuthError(w, http.StatusBadRequest, "invalid_client")
 		return
 	}
@@ -341,20 +363,22 @@ func (h DeviceAuthorizationHandler) token(w http.ResponseWriter, r *http.Request
 		writeDeviceOAuthError(w, http.StatusServiceUnavailable, "server_error")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if r.URL.RawQuery != "" || r.ParseForm() != nil {
+	if !parseDeviceForm(w, r, 4096) || len(r.PostForm) != 3 {
 		writeDeviceOAuthError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	if strings.TrimSpace(h.ClientID) == "" || r.FormValue("client_id") != h.ClientID {
+	clientID, clientOK := singleFormValue(r, "client_id")
+	grantType, grantOK := singleFormValue(r, "grant_type")
+	deviceCode, deviceOK := singleFormValue(r, "device_code")
+	if !clientOK || clientID != h.ClientID {
 		writeDeviceOAuthError(w, http.StatusBadRequest, "invalid_client")
 		return
 	}
-	if r.FormValue("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" || strings.TrimSpace(r.FormValue("device_code")) == "" {
+	if !grantOK || grantType != "urn:ietf:params:oauth:grant-type:device_code" || !deviceOK {
 		writeDeviceOAuthError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	pair, oauthError, interval, err := h.Store.Poll(r.Context(), r.FormValue("device_code"), h.ClientID, time.Now(), DefaultAccessTokenTTL, DefaultRefreshTokenTTL)
+	pair, oauthError, interval, err := h.Store.Poll(r.Context(), deviceCode, h.ClientID, time.Now(), DefaultAccessTokenTTL, DefaultRefreshTokenTTL)
 	if err != nil && oauthError == "" {
 		writeDeviceOAuthError(w, http.StatusInternalServerError, "server_error")
 		return
