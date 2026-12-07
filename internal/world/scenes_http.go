@@ -189,8 +189,10 @@ func (h ScenePackagesHandler) grantAccess(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusNotFound, "not_found", "world, published scene package or active target user not found")
 	case errors.Is(err, ErrSceneEntitlementForbidden):
 		writeError(w, http.StatusForbidden, "forbidden", "only the world owner can grant scene access")
-	case err != nil:
+	case errors.Is(err, ErrInvalidSceneEntitlement):
 		writeError(w, http.StatusBadRequest, "invalid_entitlement", err.Error())
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not grant scene entitlement")
 	default:
 		writeJSON(w, http.StatusCreated, item)
 	}
