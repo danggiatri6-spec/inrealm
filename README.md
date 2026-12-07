@@ -69,6 +69,7 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
+- [Product backend requirements (migrated from Viewer planning)](docs/PRODUCT_BACKEND_REQUIREMENTS.md)
 - [Development roadmap](docs/ROADMAP.md)
 - [ADR 0001: Modular monolith](docs/decisions/0001-modular-monolith.md)
 - [ADR 0002: PostgreSQL system of record](docs/decisions/0002-postgresql-system-of-record.md)
