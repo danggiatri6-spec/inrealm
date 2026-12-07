@@ -74,7 +74,7 @@ func sceneCatalogTestHandler(worlds Store, packages ScenePackageStore) http.Hand
 }
 
 func TestListScenePackagesRequiresVisibleWorld(t *testing.T) {
-	packages := &sceneCatalogPackageStore{listed: []ScenePackage{{SceneID:"forest", Version:"1.0.0"}}}
+	packages := &sceneCatalogPackageStore{listed: []ScenePackage{{SceneID:"forest", Version:"1.0.0", ManifestURL:"https://private-origin.example.test/manifest.json"}}}
 	handler := sceneCatalogTestHandler(sceneCatalogWorldStore{visible:false}, packages)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/worlds/"+sceneTestWorldID+"/scenes", nil)
 	rec := httptest.NewRecorder()
