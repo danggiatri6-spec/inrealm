@@ -3,6 +3,7 @@ package world
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -10,7 +11,34 @@ import (
 	"github.com/danggiatri6-spec/inrealm/internal/identity"
 )
 
-var slugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+var slugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*package world
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+
+	"github.com/danggiatri6-spec/inrealm/internal/identity"
+)
+
+)
+var uuidPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}package world
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+
+	"github.com/danggiatri6-spec/inrealm/internal/identity"
+)
+
+)
 
 type Handler struct { Store Store }
 
@@ -45,6 +73,7 @@ func (h Handler) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) get(w http.ResponseWriter, r *http.Request) {
+	if !uuidPattern.MatchString(r.PathValue("worldID")) { writeError(w, 400, "invalid_world_id", "worldID must be a UUID"); return }
 	p, _ := identity.FromContext(r.Context())
 	item, err := h.Store.Get(r.Context(), p.UserID, r.PathValue("worldID"))
 	if errors.Is(err, ErrNotFound) { writeError(w, 404, "not_found", "world not found"); return }
@@ -59,6 +88,7 @@ func (h Handler) update(w http.ResponseWriter, r *http.Request) {
 	if in.Name != nil { v := strings.TrimSpace(*in.Name); if v == "" || len(v) > 120 { writeError(w, 400, "invalid_name", "name must be 1 to 120 characters"); return }; in.Name = &v }
 	if in.Description != nil && len(*in.Description) > 2000 { writeError(w, 400, "invalid_description", "description must be at most 2000 characters"); return }
 	if in.State != nil && *in.State != StateDraft && *in.State != StateActive && *in.State != StateSuspended && *in.State != StateArchived { writeError(w, 400, "invalid_state", "unsupported lifecycle state"); return }
+	if !uuidPattern.MatchString(r.PathValue("worldID")) { writeError(w, 400, "invalid_world_id", "worldID must be a UUID"); return }
 	p, _ := identity.FromContext(r.Context())
 	item, err := h.Store.Update(r.Context(), p.UserID, r.PathValue("worldID"), in)
 	if errors.Is(err, ErrNotFound) { writeError(w, 404, "not_found", "world not found"); return }
@@ -72,7 +102,8 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil { return err }
-	if dec.More() { return errors.New("request must contain a single JSON object") }
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF { return errors.New("request must contain exactly one JSON value") }
 	return nil
 }
 
