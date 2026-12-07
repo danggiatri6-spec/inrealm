@@ -50,7 +50,7 @@ func TestOAuthLoginStartUsesStateNonceAndPKCE(t *testing.T) {
 	if rec.Code!=http.StatusFound { t.Fatalf("status=%d body=%s",rec.Code,rec.Body.String()) }
 	location,err:=url.Parse(rec.Header().Get("Location"))
 	if err!=nil { t.Fatal(err) }
-	if location.Query().Get("0123456789abcdefghijklmnopqrstuvwxyzABCDEFG")!=states.value || flow.nonce=="" || flow.verifier=="" { t.Fatal("OAuth state, nonce or PKCE verifier missing") }
+	if location.Query().Get("state")!=states.value || flow.nonce=="" || flow.verifier=="" { t.Fatal("OAuth state, nonce or PKCE verifier missing") }
 	if len(states.login.NonceHash)!=32 || states.login.ProviderKey!="work" || states.login.PKCEVerifier!=flow.verifier { t.Fatal("login state not persisted correctly") }
 	if location.Query().Get("code_challenge")=="" { t.Fatal("PKCE challenge missing") }
 	cookies:=rec.Result().Cookies()
