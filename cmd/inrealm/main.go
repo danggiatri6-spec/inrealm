@@ -62,6 +62,7 @@ func main() {
 	if (oidcIssuer != "" || oidcClientID != "") && devAuth {
 		log.Fatal("INREALM_DEV_AUTH cannot be enabled together with production OIDC authentication")
 	}
+	var oauthStateCipher *identity.OAuthStateCipher
 	if db != nil {
 		var resolver identity.Resolver
 		var oidcLinkRegistry *identity.OIDCProviderRegistry
@@ -91,6 +92,20 @@ func main() {
 				}
 				if !hasPrimary { providerConfigs = append(providerConfigs, identity.OIDCProviderConfig{Key:"primary", Issuer:oidcIssuer, ClientID:oidcClientID, ClientSecret:oidcClientSecret, RedirectURL:oidcRedirectURL}) }
 			}
+			oauthCodeFlowEnabled := false
+			for _, config := range providerConfigs {
+				if strings.TrimSpace(config.ClientSecret) != "" && strings.TrimSpace(config.RedirectURL) != "" {
+					oauthCodeFlowEnabled = true
+					break
+				}
+			}
+			if oauthCodeFlowEnabled {
+				var cipherErr error
+				oauthStateCipher, cipherErr = identity.NewOAuthStateCipherFromBase64(os.Getenv("INREALM_OAUTH_STATE_ENCRYPTION_KEY"))
+				if cipherErr != nil {
+					log.Fatalf("OAuth authorization-code flow requires a valid INREALM_OAUTH_STATE_ENCRYPTION_KEY: %v", cipherErr)
+				}
+			}
 			registryCtx, registryCancel := context.WithTimeout(context.Background(), 30*time.Second)
 			registry, registryErr := identity.NewOIDCProviderRegistry(registryCtx, providerConfigs)
 			registryCancel()
@@ -108,7 +123,7 @@ func main() {
 				Registry: oidcLinkRegistry,
 				Store: oidcIdentityStore,
 			}.Register(mux, auth)
-			identity.OAuthLoginHandler{Registry: oidcLinkRegistry, States: identity.SQLOAuthLoginStateStore{DB: db}, Identities: oidcIdentityStore, Sessions: sessionStore}.Register(mux)
+			identity.OAuthLoginHandler{Registry: oidcLinkRegistry, States: identity.SQLOAuthLoginStateStore{DB: db, Cipher: oauthStateCipher}, Identities: oidcIdentityStore, Sessions: sessionStore}.Register(mux)
 		}
 		if sessionStore != nil {
 			sessionAuth := identity.Authenticator{Resolver: identity.SessionResolver{Store: sessionStore}}
