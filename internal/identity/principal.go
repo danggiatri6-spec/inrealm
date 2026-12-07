@@ -49,3 +49,16 @@ func (a Authenticator) Middleware(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
 	})
 }
+
+type MultiResolver struct { Resolvers []Resolver }
+
+func (m MultiResolver) Resolve(r *http.Request) (Principal, error) {
+	var lastErr error = ErrUnauthenticated
+	for _, resolver := range m.Resolvers {
+		if resolver == nil { continue }
+		principal, err := resolver.Resolve(r)
+		if err == nil && principal.UserID != "" { return principal, nil }
+		if err != nil { lastErr = err }
+	}
+	return Principal{}, lastErr
+}
