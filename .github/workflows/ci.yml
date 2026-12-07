@@ -34,8 +34,8 @@ jobs:
         with:
           go-version: '1.23'
           cache: true
-      - name: Format Go sources
-        run: gofmt -w ./cmd ./internal
+      - name: Verify Go formatting
+        run: test -z "$(gofmt -l ./cmd ./internal)"
       - name: Unit and PostgreSQL integration tests
         run: go test -race ./...
       - name: Static analysis
