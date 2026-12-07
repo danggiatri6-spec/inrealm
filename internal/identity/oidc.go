@@ -21,6 +21,7 @@ type VerifiedIDToken struct {
 	EmailVerified bool
 	Name string
 	PreferredUsername string
+	Nonce string
 }
 
 type IDTokenVerifier interface {
@@ -39,12 +40,13 @@ func (v goOIDCTokenVerifier) Verify(ctx context.Context, rawIDToken string) (*Ve
 		EmailVerified bool `json:"email_verified"`
 		Name string `json:"name"`
 		PreferredUsername string `json:"preferred_username"`
+		Nonce string `json:"nonce"`
 	}
 	if err := token.Claims(&claims); err != nil { return nil, err }
 	if strings.TrimSpace(token.Subject) == "" { return nil, ErrInvalidBearerToken }
 	return &VerifiedIDToken{
 		Subject:token.Subject, Email:claims.Email, EmailVerified:claims.EmailVerified,
-		Name:claims.Name, PreferredUsername:claims.PreferredUsername,
+		Name:claims.Name, PreferredUsername:claims.PreferredUsername, Nonce:claims.Nonce,
 	}, nil
 }
 
