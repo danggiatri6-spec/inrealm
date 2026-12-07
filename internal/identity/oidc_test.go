@@ -79,3 +79,15 @@ func TestOIDCResolverRejectsInvalidToken(t *testing.T) {
 	req:=httptest.NewRequest(http.MethodGet,"/",nil); req.Header.Set("Authorization","Bearer forged")
 	if _,err:=resolver.Resolve(req); !errors.Is(err,ErrInvalidBearerToken) { t.Fatalf("expected invalid token, got %v",err) }
 }
+
+func TestNewOIDCResolverRequiresHTTPSIssuer(t *testing.T) {
+	if _, err := NewOIDCResolver(context.Background(), "http://issuer.example.test", "client", &fakeIdentityStore{}); err == nil {
+		t.Fatal("expected non-HTTPS issuer to be rejected")
+	}
+	if _, err := NewOIDCResolver(context.Background(), "https://issuer.example.test", "", &fakeIdentityStore{}); err == nil {
+		t.Fatal("expected missing client ID to be rejected")
+	}
+	if _, err := NewOIDCResolver(context.Background(), "https://issuer.example.test", "client", nil); err == nil {
+		t.Fatal("expected missing identity store to be rejected")
+	}
+}
