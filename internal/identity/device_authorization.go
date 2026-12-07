@@ -214,8 +214,14 @@ func (s SQLDeviceAuthorizationStore) Poll(ctx context.Context, rawDeviceCode, cl
 	if storedClientID != clientID || strings.TrimSpace(clientID) == "" {
 		return TokenPair{}, "invalid_grant", interval, ErrDeviceAuthorizationNotFound
 	}
-	if status == "consumed" || status == "expired" {
+	if status == "consumed" {
 		return TokenPair{}, "invalid_grant", interval, ErrDeviceAuthorizationConsumed
+	}
+	if status == "expired" {
+		return TokenPair{}, "expired_token", interval, ErrDeviceAuthorizationExpired
+	}
+	if status == "denied" {
+		return TokenPair{}, "access_denied", interval, nil
 	}
 	if !expiry.After(now) {
 		if _, err := tx.ExecContext(ctx, `UPDATE device_authorizations SET status='expired' WHERE id=$1::uuid`, id); err != nil {
@@ -237,9 +243,6 @@ func (s SQLDeviceAuthorizationStore) Poll(ctx context.Context, rawDeviceCode, cl
 			return TokenPair{}, "", interval, fmt.Errorf("commit slow-down response: %w", err)
 		}
 		return TokenPair{}, "slow_down", interval, nil
-	}
-	if status == "denied" {
-		return TokenPair{}, "access_denied", interval, nil
 	}
 	if status == "pending" {
 		if _, err := tx.ExecContext(ctx, `UPDATE device_authorizations SET last_polled_at=$2 WHERE id=$1::uuid`, id, now.UTC()); err != nil {
