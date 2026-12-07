@@ -95,7 +95,18 @@ paths:
   /api/v1/auth/device/code:
     post:
       summary: Create a native Viewer device authorization
-      description: Returns one-time device and user codes. Raw codes are never stored; the response is no-store. Enabled only when an HTTPS public base URL and OIDC authorization-code provider are configured.
+      description: RFC 8628 device authorization request. Raw codes are never stored; the response is no-store. Enabled only when an HTTPS public base URL, registered Viewer client ID and OIDC authorization-code provider are configured.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [client_id]
+              properties:
+                client_id:
+                  type: string
       responses:
         "200":
           description: Device authorization created
@@ -130,15 +141,20 @@ paths:
       requestBody:
         required: true
         content:
-          application/json:
+          application/x-www-form-urlencoded:
             schema:
               type: object
               additionalProperties: false
-              required: [device_code]
+              required: [grant_type, device_code, client_id]
               properties:
+                grant_type:
+                  type: string
+                  enum: [urn:ietf:params:oauth:grant-type:device_code]
                 device_code:
                   type: string
                   minLength: 1
+                client_id:
+                  type: string
       responses:
         "200":
           description: Opaque InRealm access and rotating refresh tokens
