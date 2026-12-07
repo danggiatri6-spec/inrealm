@@ -3,11 +3,10 @@ package authorization
 import (
 	"testing"
 
-	"github.com/danggiatri6-spec/inrealm/internal/world"
 )
 
 func TestResidentOwnerCannotEditTerrainOrManageCommerce(t *testing.T) {
-	if !Allows(world.TypeResident, RoleOwner, ScenePlaceObject) {
+	if !Allows(WorldTypeResident, RoleOwner, ScenePlaceObject) {
 		t.Fatal("resident owner should be able to furnish their space")
 	}
 	if Allows(world.TypeResident, RoleOwner, TerrainEdit) {
@@ -20,7 +19,7 @@ func TestResidentOwnerCannotEditTerrainOrManageCommerce(t *testing.T) {
 
 func TestCommercialOwnerReceivesAuthoringCapabilities(t *testing.T) {
 	for _, capability := range []Capability{TerrainEdit, EnvironmentEdit, SceneEditAnyObject, StaffManage, EventManage, CommerceManage} {
-		if !Allows(world.TypeCommercial, RoleOwner, capability) {
+		if !Allows(WorldTypeCommercial, RoleOwner, capability) {
 			t.Errorf("commercial owner should receive %q", capability)
 		}
 	}
@@ -42,7 +41,7 @@ func TestRoleCapabilitiesAreScoped(t *testing.T) {
 }
 
 func TestUnknownWorldTypeAndRoleDenyByDefault(t *testing.T) {
-	if Allows(world.Type("unknown"), RoleOwner, WorldView) {
+	if Allows("unknown", RoleOwner, WorldView) {
 		t.Fatal("unknown world type must deny by default")
 	}
 	if Allows(world.TypeCommercial, Role("unknown"), WorldView) {
