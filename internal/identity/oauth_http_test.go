@@ -59,7 +59,7 @@ func TestOAuthLoginCallbackCreatesUserAndFirstPartySession(t *testing.T) {
 	states:=&fakeOAuthStates{}
 	nonce:="fresh-nonce"
 	_ = states.Create(context.Background(),"one-time-state",OAuthLoginState{ProviderKey:"work",NonceHash:OAuthValueHash(nonce),PKCEVerifier:"pkce-verifier",ExpiresAt:time.Now().Add(time.Minute)})
-	flow:=&fakeOAuthFlow{issuer:"https://issuer.example.test",token:&VerifiedIDToken{Subject:"subject-1",Email:"user@example.test",EmailVerified:true,Name:"Example User",Nonce:nonce}}
+	flow:=&fakeOAuthFlow{verifier:"pkce-verifier",issuer:"https://issuer.example.test",token:&VerifiedIDToken{Subject:"subject-1",Email:"user@example.test",EmailVerified:true,Name:"Example User",Nonce:nonce}}
 	identities:=&fakeOAuthIdentityStore{findErr:ErrIdentityNotFound}
 	sessions:=&fakeOAuthSessions{token:"opaque-first-party-session"}
 	mux:=http.NewServeMux()
@@ -75,7 +75,7 @@ func TestOAuthLoginCallbackCreatesUserAndFirstPartySession(t *testing.T) {
 func TestOAuthLoginCallbackRejectsNonceMismatchAndReplayedState(t *testing.T) {
 	states:=&fakeOAuthStates{}
 	_ = states.Create(context.Background(),"one-time-state",OAuthLoginState{ProviderKey:"work",NonceHash:OAuthValueHash("expected"),PKCEVerifier:"verifier",ExpiresAt:time.Now().Add(time.Minute)})
-	flow:=&fakeOAuthFlow{issuer:"https://issuer.example.test",token:&VerifiedIDToken{Subject:"subject",Nonce:"wrong"}}
+	flow:=&fakeOAuthFlow{verifier:"verifier",issuer:"https://issuer.example.test",token:&VerifiedIDToken{Subject:"subject",Nonce:"wrong"}}
 	sessions:=&fakeOAuthSessions{token:"should-not-issue"}
 	mux:=http.NewServeMux()
 	(OAuthLoginHandler{Registry:flow,States:states,Identities:&fakeOAuthIdentityStore{userID:"existing"},Sessions:sessions}).Register(mux)
@@ -90,7 +90,7 @@ func TestOAuthLoginCallbackRejectsNonceMismatchAndReplayedState(t *testing.T) {
 func TestOAuthLoginCallbackRequiresVerifiedEmailForNewAccount(t *testing.T) {
 	states:=&fakeOAuthStates{}
 	_ = states.Create(context.Background(),"state",OAuthLoginState{ProviderKey:"work",NonceHash:OAuthValueHash("n"),PKCEVerifier:"v",ExpiresAt:time.Now().Add(time.Minute)})
-	flow:=&fakeOAuthFlow{issuer:"https://issuer.example.test",token:&VerifiedIDToken{Subject:"subject",Email:"user@example.test",Nonce:"n"}}
+	flow:=&fakeOAuthFlow{verifier:"v",issuer:"https://issuer.example.test",token:&VerifiedIDToken{Subject:"subject",Email:"user@example.test",Nonce:"n"}}
 	sessions:=&fakeOAuthSessions{token:"not-issued"}
 	mux:=http.NewServeMux()
 	(OAuthLoginHandler{Registry:flow,States:states,Identities:&fakeOAuthIdentityStore{findErr:ErrIdentityNotFound},Sessions:sessions}).Register(mux)
