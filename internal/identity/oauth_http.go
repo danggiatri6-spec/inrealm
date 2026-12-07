@@ -55,6 +55,7 @@ func (h OAuthLoginHandler) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	http.SetCookie(w, &http.Cookie{Name: oauthStateCookieName(state), Value: state, Path: "/api/v1/auth/oidc/" + provider + "/callback", MaxAge: 600, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 	http.Redirect(w, r, target, http.StatusFound)
 }
 
@@ -64,7 +65,13 @@ func (h OAuthLoginHandler) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stateValue := strings.TrimSpace(r.URL.Query().Get("state"))
+	cookie, cookieErr := r.Cookie(oauthStateCookieName(stateValue))
+	if cookieErr != nil || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(stateValue)) != 1 {
+		writeIdentityError(w, http.StatusBadRequest, "oauth_browser_state_mismatch")
+		return
+	}
 	state, err := h.States.Consume(r.Context(), stateValue)
+	http.SetCookie(w, &http.Cookie{Name: oauthStateCookieName(stateValue), Value: "", Path: "/api/v1/auth/oidc/" + strings.TrimSpace(r.PathValue("provider")) + "/callback", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 	if err != nil || state.ProviderKey != strings.TrimSpace(r.PathValue("provider")) {
 		writeIdentityError(w, http.StatusBadRequest, "invalid_or_expired_oauth_state")
 		return
@@ -116,6 +123,7 @@ func (h OAuthLoginHandler) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	writeIdentityJSON(w, http.StatusOK, map[string]any{
 		"access_token": sessionToken,
 		"token_type": "Bearer",
@@ -144,3 +152,7 @@ func (h SessionLogoutHandler) logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+
+func oauthStateCookieName(state string) string {
+	return "inrealm_oauth_state_" + state
+}
