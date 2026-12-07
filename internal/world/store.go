@@ -5,7 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -21,11 +22,28 @@ type Store interface {
 	Update(ctx context.Context, userID, worldID string, input UpdateInput) (World, error)
 }
 
-type SQLStore struct { DB *sql.DB }
+type SQLStore struct {
+	DB *sql.DB
+}
+
+func classifyWriteError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "23505":
+			return ErrConflict
+		case "23503":
+			return ErrForbidden
+		}
+	}
+	return err
+}
 
 func (s SQLStore) Create(ctx context.Context, ownerID string, in CreateInput) (World, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil { return World{}, err }
+	if err != nil {
+		return World{}, fmt.Errorf("begin world creation: %w", err)
+	}
 	defer tx.Rollback()
 
 	var w World
@@ -39,15 +57,18 @@ func (s SQLStore) Create(ctx context.Context, ownerID string, in CreateInput) (W
 		&w.OwnerUserID, &w.TemplateKey, &w.CreatedAt, &w.UpdatedAt,
 	)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "duplicate key") { return World{}, ErrConflict }
-		if strings.Contains(strings.ToLower(err.Error()), "foreign key") { return World{}, ErrForbidden }
-		return World{}, fmt.Errorf("insert world: %w", err)
+		return World{}, fmt.Errorf("insert world: %w", classifyWriteError(err))
 	}
+
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO world_memberships (world_id, user_id, membership_role)
 		VALUES ($1, $2, 'owner')
-	`, w.ID, ownerID); err != nil { return World{}, fmt.Errorf("create owner membership: %w", err) }
-	if err := tx.Commit(); err != nil { return World{}, fmt.Errorf("commit world creation: %w", err) }
+	`, w.ID, ownerID); err != nil {
+		return World{}, fmt.Errorf("create owner membership: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return World{}, fmt.Errorf("commit world creation: %w", err)
+	}
 	return w, nil
 }
 
@@ -65,8 +86,12 @@ func (s SQLStore) Get(ctx context.Context, userID, worldID string) (World, error
 		)
 	`, worldID, userID).Scan(&w.ID, &w.Slug, &w.Name, &w.Description, &w.Type,
 		&w.State, &w.OwnerUserID, &w.TemplateKey, &w.CreatedAt, &w.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) { return World{}, ErrNotFound }
-	if err != nil { return World{}, fmt.Errorf("get world: %w", err) }
+	if errors.Is(err, sql.ErrNoRows) {
+		return World{}, ErrNotFound
+	}
+	if err != nil {
+		return World{}, fmt.Errorf("get world: %w", err)
+	}
 	return w, nil
 }
 
@@ -81,18 +106,23 @@ func (s SQLStore) List(ctx context.Context, userID string) ([]World, error) {
 		      (w.world_type = 'public' AND w.lifecycle_state = 'active')
 		ORDER BY w.created_at DESC
 	`, userID)
-	if err != nil { return nil, fmt.Errorf("list worlds: %w", err) }
+	if err != nil {
+		return nil, fmt.Errorf("list worlds: %w", err)
+	}
 	defer rows.Close()
+
 	result := make([]World, 0)
 	for rows.Next() {
 		var w World
 		if err := rows.Scan(&w.ID, &w.Slug, &w.Name, &w.Description, &w.Type,
 			&w.State, &w.OwnerUserID, &w.TemplateKey, &w.CreatedAt, &w.UpdatedAt); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan world: %w", err)
 		}
 		result = append(result, w)
 	}
-	if err := rows.Err(); err != nil { return nil, err }
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate worlds: %w", err)
+	}
 	return result, nil
 }
 
@@ -112,10 +142,17 @@ func (s SQLStore) Update(ctx context.Context, userID, worldID string, in UpdateI
 		&w.OwnerUserID, &w.TemplateKey, &w.CreatedAt, &w.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists bool
-		if checkErr := s.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM worlds WHERE id = $1)", worldID).Scan(&exists); checkErr != nil { return World{}, checkErr }
-		if exists { return World{}, ErrForbidden }
+		if checkErr := s.DB.QueryRowContext(ctx,
+			"SELECT EXISTS(SELECT 1 FROM worlds WHERE id = $1)", worldID).Scan(&exists); checkErr != nil {
+			return World{}, fmt.Errorf("check world existence: %w", checkErr)
+		}
+		if exists {
+			return World{}, ErrForbidden
+		}
 		return World{}, ErrNotFound
 	}
-	if err != nil { return World{}, fmt.Errorf("update world: %w", err) }
+	if err != nil {
+		return World{}, fmt.Errorf("update world: %w", err)
+	}
 	return w, nil
 }
