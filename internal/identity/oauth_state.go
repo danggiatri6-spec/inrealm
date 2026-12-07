@@ -51,7 +51,7 @@ func (s SQLOAuthLoginStateStore) Create(ctx context.Context, rawState string, lo
 	if _, err := s.DB.ExecContext(ctx, `DELETE FROM oauth_login_states WHERE expires_at <= now()`); err != nil {
 		return fmt.Errorf("prune expired OAuth login states: %w", err)
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	_, err = s.DB.ExecContext(ctx, `
 		INSERT INTO oauth_login_states(state_hash, provider_key, nonce_hash, pkce_verifier_encrypted, expires_at)
 		VALUES ($1, $2, $3, $4, $5)
 	`, OAuthValueHash(rawState), login.ProviderKey, login.NonceHash, encryptedVerifier, login.ExpiresAt.UTC())
