@@ -59,4 +59,13 @@ func TestSQLAuthorizerEnforcesMembershipVisibilityAndGrants(t *testing.T) {
 		VALUES ($1,'world',$2,$3,$4)
 	`, memberID, privateWorldID, string(TerrainEdit), ownerID); err != nil { t.Fatalf("insert scoped grant: %v", err) }
 	check(memberID, privateWorldID, TerrainEdit, false) // Resident worlds do not support terrain editing.
+
+	if _, err := db.ExecContext(ctx, "UPDATE users SET status='suspended' WHERE id=$1", memberID); err != nil {
+		t.Fatalf("suspend member account: %v", err)
+	}
+	check(memberID, privateWorldID, WorldView, false)
+	if _, err := db.ExecContext(ctx, "UPDATE users SET status='suspended' WHERE id=$1", strangerID); err != nil {
+		t.Fatalf("suspend visitor account: %v", err)
+	}
+	check(strangerID, publicWorldID, WorldView, false)
 }
