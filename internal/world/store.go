@@ -84,7 +84,8 @@ func (s SQLStore) Get(ctx context.Context, userID, worldID string) (World, error
 		FROM worlds w
 		WHERE w.id = $1 AND (
 			w.owner_user_id = $2 OR
-			EXISTS (SELECT 1 FROM world_memberships m WHERE m.world_id = w.id AND m.user_id = $2) OR
+			EXISTS (SELECT 1 FROM world_memberships m WHERE m.world_id = w.id AND m.user_id = $2
+				AND (w.lifecycle_state = 'active' OR m.membership_role IN ('owner', 'admin'))) OR
 			(w.visibility = 'public' AND w.lifecycle_state = 'active')
 		)
 	`
@@ -105,7 +106,8 @@ func (s SQLStore) List(ctx context.Context, userID string) ([]World, error) {
 		       w.created_at, w.updated_at
 		FROM worlds w
 		LEFT JOIN world_memberships m ON m.world_id = w.id AND m.user_id = $1
-		WHERE w.owner_user_id = $1 OR m.user_id = $1 OR
+		WHERE w.owner_user_id = $1 OR
+		      (m.user_id = $1 AND (w.lifecycle_state = 'active' OR m.membership_role IN ('owner', 'admin'))) OR
 		      (w.visibility = 'public' AND w.lifecycle_state = 'active')
 		ORDER BY w.created_at DESC
 	`, userID)
