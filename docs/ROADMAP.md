@@ -41,7 +41,8 @@ A milestone is complete only when implementation, tests and documentation agree.
 ## M2 — Sessions and presence
 - [x] First-party opaque session storage foundation: cryptographically random bearer token, SHA-256 digest at rest, expiry checks, revoked-session rejection and active-user check.
 - [x] Connect OAuth authorization-code callback to first-party session issuance and expose authenticated session creation.
-- [x] Logout/revocation endpoint.\n- [ ] Refresh-token rotation and session listing/management.
+- [x] Logout/revocation endpoint.
+- [ ] Refresh-token rotation and session listing/management.
 - [ ] Enter/leave world workflow.
 - [ ] Presence leases and disconnect cleanup.
 - [ ] World-instance membership and reconnect rules.
