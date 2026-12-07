@@ -201,7 +201,18 @@ Initial defaults:
 
 These are implementation defaults, not irreversible commitments. Benchmark and validate before adding infrastructure.
 
-## 12. First milestone
+## 12. Cross-repository boundaries
+
+The backend/product requirements migrated from the SL Hybrid Viewer planning documents are now maintained in [Product Backend Requirements](PRODUCT_BACKEND_REQUIREMENTS.md).
+
+- **InRealm** is the canonical home for product identity, world catalog, ownership, authorization, sessions, presence, social, economy, assets, moderation, authoritative world state and realtime protocol.
+- **SL-Miniature-Viewer / sl-hybrid-viewer** own Viewer-side integration, SL compatibility, input routing, render filtering, Avatar presentation and client build concerns. They may consume InRealm APIs but must not become the source of truth for product data or world simulation.
+- **UVW** owns reusable engine/runtime technology and stable technical interfaces. It must not absorb InRealm-specific pricing, account, subscription or entitlement policy.
+- Cross-repository communication uses versioned API/protocol contracts. Do not copy backend domain logic into the Viewer or put Viewer-specific C++ implementation in this repository.
+
+The backend requirements document is the canonical destination for product-level requirements formerly mixed into Viewer planning, including Resident/Commercial product rules, social/invitation flows, creator/asset policy, economy and compliance.
+
+## 13. First milestone
 
 The first milestone is deliberately small:
 - repository structure and build conventions;
