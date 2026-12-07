@@ -45,7 +45,10 @@ func main() {
 			resolver = identity.DevHeaderResolver{}
 			log.Printf("WARNING: development header authentication is enabled; do not expose this server publicly")
 		}
-		world.Handler{Store: world.SQLStore{DB: db}}.Register(mux, identity.Authenticator{Resolver: resolver})
+		auth := identity.Authenticator{Resolver: resolver}
+		store := world.SQLStore{DB: db}
+		world.Handler{Store: store}.Register(mux, auth)
+		world.MembersHandler{Store: store}.Register(mux, auth)
 	}
 	server := &http.Server{
 		Addr: addr, Handler: mux,
