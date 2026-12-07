@@ -44,11 +44,23 @@ func TestSQLStoreSceneEntitlementsAndSubscriptionStatus(t *testing.T) {
 		t.Fatalf("activate world: %v", err)
 	}
 	pkg, err := store.PublishScenePackage(ctx, ownerID, world.ID, PublishScenePackageInput{
-		SceneID:"paid_garden", Version:"1.0.0", Name:"Paid Garden",
+		SceneID:"paid_garden", Version:"1.0.0", Name:"Paid Garden", AccessPolicy:"entitlement",
 		ManifestURL:"https://assets.example.test/paid/manifest.json",
 		ManifestSHA256:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 	})
 	if err != nil { t.Fatalf("publish scene package: %v", err) }
+
+	freePackage, err := store.PublishScenePackage(ctx, ownerID, world.ID, PublishScenePackageInput{
+		SceneID:"starter_meadow", Version:"1.0.0", Name:"Starter Meadow",
+		AccessPolicy:"world_access",
+		ManifestURL:"https://assets.example.test/free/manifest.json",
+		ManifestSHA256:"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+	})
+	if err != nil { t.Fatalf("publish world-access package: %v", err) }
+	freeAccess, err := store.GetScenePackageAccess(ctx, residentID, world.ID, freePackage.ID)
+	if err != nil || !freeAccess.Allowed || freeAccess.Reason != "world_access" {
+		t.Fatalf("world-access package should not require a separate grant: %#v, %v", freeAccess, err)
+	}
 
 	ownerAccess, err := store.GetScenePackageAccess(ctx, ownerID, world.ID, pkg.ID)
 	if err != nil || !ownerAccess.Allowed || ownerAccess.Reason != "world_owner" {
