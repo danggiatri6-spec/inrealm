@@ -3,6 +3,7 @@ package authorization
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -19,20 +20,23 @@ type SQLAuthorizer struct {
 // the capabilities supported by that world product; they cannot bypass lifecycle
 // restrictions or transfer ownership.
 func (a SQLAuthorizer) Allows(ctx context.Context, userID, worldID string, capability Capability) (bool, error) {
-	var worldType, lifecycle string
+	var worldType, lifecycle, visibility string
 	var role sql.NullString
 	err := a.DB.QueryRowContext(ctx, `
-		SELECT w.world_type, w.lifecycle_state, m.membership_role
+		SELECT w.world_type, w.lifecycle_state, w.visibility, m.membership_role
 		FROM worlds w
 		LEFT JOIN world_memberships m
 		  ON m.world_id = w.id AND m.user_id = $2
 		WHERE w.id = $1
-	`, worldID, userID).Scan(&worldType, &lifecycle, &role)
-	if errorsIsNoRows(err) {
+	`, worldID, userID).Scan(&worldType, &lifecycle, &visibility, &role)
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("load world authorization context: %w", err)
+	}
+	if !role.Valid && (visibility != "public" || lifecycle != "active") {
+		return false, nil
 	}
 	if lifecycle != "active" && (!role.Valid || (Role(role.String) != RoleOwner && Role(role.String) != RoleAdmin)) {
 		return false, nil
@@ -79,6 +83,3 @@ func supportsCapability(worldType string, capability Capability) bool {
 	return false
 }
 
-func errorsIsNoRows(err error) bool {
-	return err == sql.ErrNoRows
-}
