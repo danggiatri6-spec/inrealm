@@ -10,6 +10,7 @@ import (
 )
 
 var ErrSceneEntitlementForbidden = errors.New("only the world owner can manage scene entitlements")
+var ErrInvalidSceneEntitlement = errors.New("invalid scene entitlement")
 
 var ErrSubscriptionIdentityConflict = errors.New("provider subscription is already bound to a different user or world")
 var ErrSubscriptionUnavailable = errors.New("subscription or scene package is not eligible for entitlement")
@@ -208,7 +209,7 @@ func (s SQLStore) GetScenePackageAccess(ctx context.Context, userID, worldID, pa
 // integrations must use verified provider events and subscription-backed grants.
 func (s SQLStore) GrantScenePackageAccess(ctx context.Context, ownerID, worldID, packageID, userID string, expiresAt *time.Time) (SceneEntitlement, error) {
 	if expiresAt != nil && !expiresAt.After(time.Now()) {
-		return SceneEntitlement{}, errors.New("expires_at must be in the future")
+		return SceneEntitlement{}, fmt.Errorf("%w: expires_at must be in the future", ErrInvalidSceneEntitlement)
 	}
 	const sourceReference = "owner-grant"
 	var item SceneEntitlement
