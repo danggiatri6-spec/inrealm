@@ -55,9 +55,16 @@ func (s SQLSessionStore) RotateRefresh(ctx context.Context,raw string,accessExp,
   if err=tx.Commit();err!=nil{return TokenPair{},fmt.Errorf("commit reuse response: %w",err)};return TokenPair{},ErrRefreshTokenReuse
  }
  if !expiry.After(time.Now()){return TokenPair{},ErrRefreshTokenNotFound}
- var active bool
- err=tx.QueryRowContext(ctx,`SELECT u.status='active' AND s.revoked_at IS NULL AND s.expires_at>now() FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1::uuid FOR UPDATE OF s,u`,sid).Scan(&active)
- if errors.Is(err,sql.ErrNoRows)||err==nil&&!active{return TokenPair{},ErrRefreshTokenNotFound};if err!=nil{return TokenPair{},fmt.Errorf("validate refresh account: %w",err)}
+ var userActive,sessionRevoked,sessionUnexpired bool
+ err=tx.QueryRowContext(ctx,`SELECT u.status='active',s.revoked_at IS NOT NULL,s.expires_at>now() FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1::uuid FOR UPDATE OF s,u`,sid).Scan(&userActive,&sessionRevoked,&sessionUnexpired)
+ if errors.Is(err,sql.ErrNoRows){return TokenPair{},ErrRefreshTokenNotFound};if err!=nil{return TokenPair{},fmt.Errorf("validate refresh account: %w",err)}
+ if !userActive {
+  if _,err=tx.ExecContext(ctx,`UPDATE session_refresh_tokens SET revoked_at=COALESCE(revoked_at,now()) WHERE family_id=$1::uuid`,family);err!=nil{return TokenPair{},fmt.Errorf("revoke inactive account refresh family: %w",err)}
+  if _,err=tx.ExecContext(ctx,`UPDATE user_sessions SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1::uuid`,sid);err!=nil{return TokenPair{},fmt.Errorf("revoke inactive account session: %w",err)}
+  if err=tx.Commit();err!=nil{return TokenPair{},fmt.Errorf("commit inactive account revocation: %w",err)}
+  return TokenPair{},ErrRefreshTokenNotFound
+ }
+ if sessionRevoked||!sessionUnexpired{return TokenPair{},ErrRefreshTokenNotFound}
  if _,err=tx.ExecContext(ctx,`UPDATE user_sessions SET token_hash=$2,expires_at=$3,created_at=now(),last_seen_at=NULL WHERE id=$1::uuid`,sid,ah,accessExp.UTC());err!=nil{return TokenPair{},fmt.Errorf("rotate access session: %w",err)}
  if _,err=tx.ExecContext(ctx,`INSERT INTO session_refresh_tokens(session_id,family_id,token_hash,expires_at) VALUES ($1::uuid,$2::uuid,$3,$4)`,sid,family,rh,refreshExp.UTC());err!=nil{return TokenPair{},fmt.Errorf("insert rotated refresh token: %w",err)}
  if _,err=tx.ExecContext(ctx,`UPDATE session_refresh_tokens SET revoked_at=now(),replaced_by_hash=$2 WHERE id=$1::uuid`,id,rh);err!=nil{return TokenPair{},fmt.Errorf("retire previous refresh token: %w",err)}
