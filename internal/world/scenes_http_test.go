@@ -83,13 +83,14 @@ func TestListScenePackagesRequiresVisibleWorld(t *testing.T) {
 }
 
 func TestListScenePackagesReturnsPublishedCatalog(t *testing.T) {
-	packages := &sceneCatalogPackageStore{listed: []ScenePackage{{SceneID:"forest", Version:"1.0.0"}}}
+	packages := &sceneCatalogPackageStore{listed: []ScenePackage{{SceneID:"forest", Version:"1.0.0", ManifestURL:"https://private-origin.example.test/manifest.json"}}}
 	handler := sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/worlds/"+sceneTestWorldID+"/scenes", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK { t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String()) }
 	if !strings.Contains(rec.Body.String(), "\"scene_id\":\"forest\"") { t.Fatalf("catalog item missing: %s", rec.Body.String()) }
+	if strings.Contains(rec.Body.String(), "manifest_url") || strings.Contains(rec.Body.String(), "private-origin.example.test") { t.Fatalf("catalog leaked private manifest origin: %s", rec.Body.String()) }
 }
 
 func TestPublishScenePackageUsesAuthenticatedPrincipal(t *testing.T) {
