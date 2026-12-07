@@ -85,7 +85,7 @@ func TestIdentityLinkHandlerRejectsInvalidTokenAndConflicts(t *testing.T) {
 
 func TestIdentityLinkHandlerRequiresAuthenticationAndStrictBody(t *testing.T) {
 	mux:=http.NewServeMux()
-	IdentityLinkHandler{Provider:"https://issuer.example.test",Verifier:&linkTestVerifier{token:&VerifiedIDToken{Subject:"sub"}},Store:&linkTestStore{}}.Register(mux,Authenticator{})
+	IdentityLinkHandler{Provider:"https://issuer.example.test",Verifier:&linkTestVerifier{token:&VerifiedIDToken{Subject:"sub"}},Store:&linkTestStore{}}.Register(mux,Authenticator{Resolver:DevHeaderResolver{}})
 	cases:=[]struct{header,body string; want int}{
 		{header:"",body:`{"id_token":"token"}`,want:http.StatusUnauthorized},
 		{header:"user",body:`{"id_token":"token","user_id":"victim"}`,want:http.StatusBadRequest},
@@ -93,6 +93,7 @@ func TestIdentityLinkHandlerRequiresAuthenticationAndStrictBody(t *testing.T) {
 	}
 	for _,tc:=range cases {
 		req:=httptest.NewRequest(http.MethodPost,"/api/v1/identity/links",strings.NewReader(tc.body))
+		if tc.header != "" { req.Header.Set("X-InRealm-Dev-User-ID",tc.header) }
 		rec:=httptest.NewRecorder()
 		mux.ServeHTTP(rec,req)
 		if rec.Code!=tc.want { t.Fatalf("status=%d want=%d body=%s",rec.Code,tc.want,rec.Body.String()) }
