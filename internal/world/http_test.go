@@ -13,7 +13,7 @@ import (
 type fakeStore struct { created CreateInput; owner string }
 func (f *fakeStore) Create(_ context.Context, owner string, in CreateInput) (World, error) {
 	f.created, f.owner = in, owner
-	return World{ID:"123e4567-e89b-42d3-a456-426614174000", Slug:in.Slug, Name:in.Name, Type:in.Type, State:StateDraft, OwnerUserID:owner}, nil
+	return World{ID:"123e4567-e89b-42d3-a456-426614174000", Slug:in.Slug, Name:in.Name, Type:in.Type, Visibility:in.Visibility, State:StateDraft, OwnerUserID:owner}, nil
 }
 func (f *fakeStore) Get(context.Context, string, string) (World, error) { return World{}, ErrNotFound }
 func (f *fakeStore) List(context.Context, string) ([]World, error) { return []World{}, nil }
@@ -60,4 +60,31 @@ func TestGetWorldRejectsMalformedID(t *testing.T) {
 	rec := httptest.NewRecorder()
 	testHandler(&fakeStore{}).ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest { t.Fatalf("expected 400, got %d", rec.Code) }
+}
+
+func TestCreateWorldDefaultsToPrivateVisibility(t *testing.T) {
+	store := &fakeStore{}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/worlds", strings.NewReader(`{"slug":"private-place","name":"Private Place","type":"resident"}`))
+	rec := httptest.NewRecorder()
+	testHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated { t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String()) }
+	if store.created.Visibility != VisibilityPrivate { t.Fatalf("expected private default, got %q", store.created.Visibility) }
+}
+
+func TestCreateWorldRejectsPublicAsWorldType(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/worlds", strings.NewReader(`{"slug":"public-place","name":"Public Place","type":"public"}`))
+	rec := httptest.NewRecorder()
+	testHandler(&fakeStore{}).ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest { t.Fatalf("expected 400, got %d", rec.Code) }
+}
+
+func TestCreateWorldAcceptsCommercialTypeAndPublicVisibility(t *testing.T) {
+	store := &fakeStore{}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/worlds", strings.NewReader(`{"slug":"city-center","name":"City Center","type":"commercial","visibility":"public"}`))
+	rec := httptest.NewRecorder()
+	testHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated { t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String()) }
+	if store.created.Type != TypeCommercial || store.created.Visibility != VisibilityPublic {
+		t.Fatalf("unexpected type/visibility: %q/%q", store.created.Type, store.created.Visibility)
+	}
 }
