@@ -70,6 +70,9 @@ func (s SQLDeviceAuthorizationStore) Create(ctx context.Context, clientID, rawDe
 		!expiresAt.After(time.Now()) || interval < 5 || interval > 30 {
 		return "", errors.New("valid device codes, future expiry and polling interval are required")
 	}
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM device_authorizations WHERE expires_at < now() - interval '1 day' AND status IN ('expired', 'denied', 'consumed')`); err != nil {
+		return "", fmt.Errorf("prune old device authorizations: %w", err)
+	}
 	deviceHash := sha256.Sum256([]byte(rawDeviceCode))
 	userHash := sha256.Sum256([]byte(normalizeUserCode(rawUserCode)))
 	var id string
@@ -168,6 +171,9 @@ func (s SQLDeviceAuthorizationStore) AllowVerificationAttempt(ctx context.Contex
 	`, digest[:], now.UTC()).Scan(&attempts)
 	if err != nil {
 		return false, fmt.Errorf("rate limit device verification: %w", err)
+	}
+	if attempts == 1 {
+		_, _ = s.DB.ExecContext(ctx, `DELETE FROM device_authorization_attempt_limits WHERE window_started_at < $1 - interval '1 day'`, now.UTC())
 	}
 	return attempts <= 10, nil
 }
