@@ -111,9 +111,13 @@ func main() {
 			identity.OAuthLoginHandler{Registry: oidcLinkRegistry, States: identity.SQLOAuthLoginStateStore{DB: db}, Identities: oidcIdentityStore, Sessions: sessionStore}.Register(mux)
 		}
 		if sessionStore != nil {
-			identity.SessionLogoutHandler{Sessions: sessionStore}.Register(mux, identity.Authenticator{Resolver: identity.SessionResolver{Store: sessionStore}})
+			sessionAuth := identity.Authenticator{Resolver: identity.SessionResolver{Store: sessionStore}}
+			identity.SessionLogoutHandler{Sessions: sessionStore}.Register(mux, sessionAuth)
 			if rotating, ok := sessionStore.(identity.RefreshSessionStore); ok {
 				identity.RefreshTokenHandler{Store: rotating}.Register(mux)
+			}
+			if management, ok := sessionStore.(identity.SessionManagementStore); ok {
+				identity.SessionManagementHandler{Store: management}.Register(mux, sessionAuth)
 			}
 		}
 		store := world.SQLStore{DB: db}
