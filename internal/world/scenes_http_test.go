@@ -231,3 +231,19 @@ func TestRevokeScenePackageAccessUsesAuthenticatedOwner(t *testing.T) {
 		t.Fatalf("unexpected revoke arguments: %#v", packages)
 	}
 }
+
+func TestGrantScenePackageAccessMapsValidationAndPersistenceErrors(t *testing.T) {
+	for _, tc := range []struct{name string; err error; want int}{
+		{"invalid expiry", ErrInvalidSceneEntitlement, http.StatusBadRequest},
+		{"database failure", errors.New("database unavailable"), http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			packages := &sceneCatalogPackageStore{grantErr:tc.err}
+			body := `{"user_id":"523e4567-e89b-42d3-a456-426614174000"}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/worlds/"+sceneTestWorldID+"/scenes/323e4567-e89b-42d3-a456-426614174000/entitlements", strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
+			if rec.Code != tc.want { t.Fatalf("expected %d, got %d: %s", tc.want, rec.Code, rec.Body.String()) }
+		})
+	}
+}
