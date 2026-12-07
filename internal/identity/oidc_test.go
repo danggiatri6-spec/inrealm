@@ -2,17 +2,15 @@ package identity
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	"github.com/coreos/go-oidc/v3/oidc"
 )
 
-type fakeTokenVerifier struct { token *oidc.IDToken; err error; got string }
-func (f *fakeTokenVerifier) Verify(_ context.Context, raw string) (*oidc.IDToken, error) {
+type fakeTokenVerifier struct { token *VerifiedIDToken; err error; got string }
+func (f *fakeTokenVerifier) Verify(_ context.Context, raw string) (*VerifiedIDToken, error) {
 	f.got = raw
 	return f.token, f.err
 }
@@ -27,15 +25,12 @@ func (f *fakeIdentityStore) FindUserID(context.Context, string, string) (string,
 func (f *fakeIdentityStore) CreateUser(_ context.Context, in ExternalIdentity) (string,error) { f.created=in; return "new-user",f.createErr }
 func (f *fakeIdentityStore) Link(context.Context, string, ExternalIdentity) error { return nil }
 
-func oidcTestToken(subject string, claims any) *oidc.IDToken {
-	raw,_ := json.Marshal(claims)
-	return &oidc.IDToken{Subject:subject, Claims:raw}
+func oidcTestToken(subject, email, name string, verified bool) *VerifiedIDToken {
+	return &VerifiedIDToken{Subject:subject, Email:email, Name:name, EmailVerified:verified}
 }
 
 func TestOIDCResolverCreatesOnlyVerifiedNewAccounts(t *testing.T) {
-	verifier := &fakeTokenVerifier{token:oidcTestToken("provider-sub", map[string]any{
-		"email":"new@example.test","email_verified":true,"name":"New Person",
-	})}
+	verifier := &fakeTokenVerifier{token:oidcTestToken("provider-sub", "new@example.test", "New Person", true)}
 	store := &fakeIdentityStore{findErr:ErrIdentityNotFound}
 	resolver := &OIDCResolver{Provider:"https://issuer.example.test",Verifier:verifier,Store:store}
 	req:=httptest.NewRequest(http.MethodGet,"/",nil)
@@ -49,7 +44,7 @@ func TestOIDCResolverCreatesOnlyVerifiedNewAccounts(t *testing.T) {
 }
 
 func TestOIDCResolverRejectsUnverifiedEmailForNewAccount(t *testing.T) {
-	verifier:=&fakeTokenVerifier{token:oidcTestToken("provider-sub",map[string]any{"email":"unverified@example.test","email_verified":false})}
+	verifier:=&fakeTokenVerifier{token:oidcTestToken("provider-sub", "unverified@example.test", "", false)}
 	store:=&fakeIdentityStore{findErr:ErrIdentityNotFound}
 	resolver:=&OIDCResolver{Provider:"https://issuer.example.test",Verifier:verifier,Store:store}
 	req:=httptest.NewRequest(http.MethodGet,"/",nil); req.Header.Set("Authorization","Bearer token")
@@ -58,7 +53,7 @@ func TestOIDCResolverRejectsUnverifiedEmailForNewAccount(t *testing.T) {
 }
 
 func TestOIDCResolverAllowsExistingIdentityWithoutEmail(t *testing.T) {
-	verifier:=&fakeTokenVerifier{token:oidcTestToken("known-sub",map[string]any{})}
+	verifier:=&fakeTokenVerifier{token:oidcTestToken("known-sub", "", "", false)}
 	store:=&fakeIdentityStore{userID:"existing-user"}
 	resolver:=&OIDCResolver{Provider:"https://issuer.example.test",Verifier:verifier,Store:store}
 	req:=httptest.NewRequest(http.MethodGet,"/",nil); req.Header.Set("Authorization","Bearer token")
