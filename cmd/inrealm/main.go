@@ -54,12 +54,14 @@ func main() {
 	if db != nil {
 		var resolver identity.Resolver
 		var oidcLinkRegistry *identity.OIDCProviderRegistry
+		var oidcIdentityStore identity.IdentityStore
 		if oidcIssuer != "" || oidcClientID != "" {
 			oidcCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			oidcResolver, err := identity.NewOIDCResolver(oidcCtx, oidcIssuer, oidcClientID, identity.SQLIdentityStore{DB: db})
 			cancel()
 			if err != nil { log.Fatalf("OIDC authentication configuration failed: %v", err) }
 			resolver = oidcResolver
+			oidcIdentityStore = identity.SQLIdentityStore{DB: db}
 			providerConfigs := []identity.OIDCProviderConfig{{Key: "primary", Issuer: oidcIssuer, ClientID: oidcClientID}}
 			if strings.TrimSpace(oidcProvidersJSON) != "" {
 				if err := json.Unmarshal([]byte(oidcProvidersJSON), &providerConfigs); err != nil {
@@ -82,10 +84,10 @@ func main() {
 			log.Printf("WARNING: development header authentication is enabled; do not expose this server publicly")
 		}
 		auth := identity.Authenticator{Resolver: resolver}
-		if oidcLinkResolver != nil {
+		if oidcLinkRegistry != nil {
 			identity.IdentityLinkHandler{
 				Registry: oidcLinkRegistry,
-				Store: oidcLinkResolver.Store,
+				Store: oidcIdentityStore,
 			}.Register(mux, auth)
 		}
 		store := world.SQLStore{DB: db}
