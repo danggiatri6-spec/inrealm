@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"html/template"
 	"net/http"
 	"strings"
 	"time"
@@ -21,20 +22,26 @@ type OAuthLoginHandler struct {
 	States OAuthLoginStateStore
 	Identities IdentityStore
 	Sessions SessionStore
+	DeviceAuthorizations DeviceAuthorizationStore
 	SessionTTL time.Duration
 }
 
 func (h OAuthLoginHandler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/auth/oidc/{provider}/start", h.start)
 	mux.HandleFunc("GET /api/v1/auth/oidc/{provider}/callback", h.callback)
+	mux.HandleFunc("GET /api/v1/auth/device/verify/{provider}", h.deviceVerifyPage)
+	mux.HandleFunc("POST /api/v1/auth/device/verify/{provider}", h.deviceVerifyStart)
 }
 
 func (h OAuthLoginHandler) start(w http.ResponseWriter, r *http.Request) {
-	if h.Registry == nil || h.States == nil {
+	h.beginAuthorization(w, r, strings.TrimSpace(r.PathValue("provider")), "")
+}
+
+func (h OAuthLoginHandler) beginAuthorization(w http.ResponseWriter, r *http.Request, provider, deviceAuthorizationID string) {
+	if h.Registry == nil || h.States == nil || !providerKeyPattern.MatchString(provider) {
 		writeIdentityError(w, http.StatusServiceUnavailable, "oauth_login_unavailable")
 		return
 	}
-	provider := strings.TrimSpace(r.PathValue("provider"))
 	state, err := GenerateOAuthRandomValue(32)
 	if err != nil { writeIdentityError(w, http.StatusInternalServerError, "oauth_start_failed"); return }
 	nonce, err := GenerateOAuthRandomValue(32)
@@ -44,6 +51,7 @@ func (h OAuthLoginHandler) start(w http.ResponseWriter, r *http.Request) {
 	if err := h.States.Create(r.Context(), state, OAuthLoginState{
 		ProviderKey: provider, NonceHash: OAuthValueHash(nonce),
 		PKCEVerifier: pkceVerifier, ExpiresAt: expires,
+		DeviceAuthorizationID: deviceAuthorizationID,
 	}); err != nil {
 		writeIdentityError(w, http.StatusInternalServerError, "oauth_start_failed")
 		return
@@ -57,6 +65,63 @@ func (h OAuthLoginHandler) start(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	http.SetCookie(w, &http.Cookie{Name: oauthStateCookieName(state), Value: state, Path: "/api/v1/auth/oidc/" + provider + "/callback", MaxAge: 600, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 	http.Redirect(w, r, target, http.StatusFound)
+}
+
+func (h OAuthLoginHandler) deviceVerifyPage(w http.ResponseWriter, r *http.Request) {
+	provider := strings.TrimSpace(r.PathValue("provider"))
+	if h.DeviceAuthorizations == nil || h.Registry == nil || h.States == nil || !providerKeyPattern.MatchString(provider) {
+		writeIdentityError(w, http.StatusServiceUnavailable, "device_authorization_unavailable")
+		return
+	}
+	csrf, err := GenerateOAuthRandomValue(32)
+	if err != nil {
+		writeIdentityError(w, http.StatusInternalServerError, "device_verification_unavailable")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	http.SetCookie(w, &http.Cookie{Name: "inrealm_device_csrf", Value: csrf, Path: "/api/v1/auth/device/verify/", MaxAge: 600, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	page := template.Must(template.New("device-verify").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Authorize InRealm Viewer</title></head><body><main><h1>Authorize InRealm Viewer</h1><p>Enter the one-time code shown in your Viewer. You will then sign in with your configured account provider to approve this device.</p><form method="post" action="/api/v1/auth/device/verify/{{.Provider}}"><label for="user_code">Device code</label><input id="user_code" name="user_code" autocomplete="one-time-code" autocapitalize="characters" required maxlength="9"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">Continue and authorize</button></form></main></body></html>`))
+	_ = page.Execute(w, map[string]string{"Provider": provider, "CSRF": csrf})
+}
+
+func (h OAuthLoginHandler) deviceVerifyStart(w http.ResponseWriter, r *http.Request) {
+	provider := strings.TrimSpace(r.PathValue("provider"))
+	if h.DeviceAuthorizations == nil || h.Registry == nil || h.States == nil || !providerKeyPattern.MatchString(provider) {
+		writeIdentityError(w, http.StatusServiceUnavailable, "device_authorization_unavailable")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := r.ParseForm(); err != nil {
+		writeIdentityError(w, http.StatusBadRequest, "invalid_device_verification")
+		return
+	}
+	cookie, err := r.Cookie("inrealm_device_csrf")
+	if err != nil || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(r.FormValue("csrf_token"))) != 1 {
+		writeIdentityError(w, http.StatusBadRequest, "invalid_device_verification")
+		return
+	}
+	allowed, err := h.DeviceAuthorizations.AllowVerificationAttempt(r.Context(), r.RemoteAddr, time.Now())
+	if err != nil {
+		writeIdentityError(w, http.StatusServiceUnavailable, "device_verification_unavailable")
+		return
+	}
+	if !allowed {
+		writeIdentityError(w, http.StatusTooManyRequests, "device_verification_rate_limited")
+		return
+	}
+	deviceID, err := h.DeviceAuthorizations.LookupUserCode(r.Context(), r.FormValue("user_code"))
+	if err != nil {
+		writeIdentityError(w, http.StatusBadRequest, "invalid_or_expired_device_code")
+		return
+	}
+	h.beginAuthorization(w, r, provider, deviceID)
 }
 
 func (h OAuthLoginHandler) callback(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +149,13 @@ func (h OAuthLoginHandler) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("error") != "" {
+		if state.DeviceAuthorizationID != "" && h.DeviceAuthorizations != nil {
+			_ = h.DeviceAuthorizations.Deny(r.Context(), state.DeviceAuthorizationID)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<!doctype html><html><body><h1>Device authorization cancelled</h1><p>You can close this page and return to your Viewer.</p></body></html>"))
+			return
+		}
 		writeIdentityError(w, http.StatusUnauthorized, "oauth_authorization_denied")
 		return
 	}
@@ -118,6 +190,22 @@ func (h OAuthLoginHandler) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil || userID == "" {
 		writeIdentityError(w, http.StatusUnauthorized, "identity_resolution_failed")
+		return
+	}
+	if state.DeviceAuthorizationID != "" {
+		if h.DeviceAuthorizations == nil {
+			writeIdentityError(w, http.StatusServiceUnavailable, "device_authorization_unavailable")
+			return
+		}
+		if err := h.DeviceAuthorizations.Approve(r.Context(), state.DeviceAuthorizationID, userID); err != nil {
+			writeIdentityError(w, http.StatusBadRequest, "device_authorization_expired")
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<!doctype html><html><body><h1>Viewer authorized</h1><p>You can close this page and return to your Viewer.</p></body></html>"))
 		return
 	}
 	ttl := h.SessionTTL
