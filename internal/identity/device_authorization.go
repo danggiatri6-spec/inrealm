@@ -6,10 +6,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base32"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,12 +16,12 @@ import (
 )
 
 type DeviceAuthorizationStore interface {
-	Create(context.Context, string, string, time.Time, int) (string, error)
+	Create(context.Context, string, string, string, time.Time, int) (string, error)
 	LookupUserCode(context.Context, string) (string, error)
 	Approve(context.Context, string, string) error
 	Deny(context.Context, string) error
 	AllowVerificationAttempt(context.Context, string, time.Time) (bool, error)
-	Poll(context.Context, string, time.Time, time.Duration, time.Duration) (TokenPair, string, int, error)
+	Poll(context.Context, string, string, time.Time, time.Duration, time.Duration) (TokenPair, string, int, error)
 }
 
 type SQLDeviceAuthorizationStore struct{ DB *sql.DB }
@@ -49,8 +47,8 @@ func newUserCode() (string, error) {
 	return encoded[:4] + "-" + encoded[4:], nil
 }
 
-func (s SQLDeviceAuthorizationStore) Create(ctx context.Context, rawDeviceCode, rawUserCode string, expiresAt time.Time, interval int) (string, error) {
-	if s.DB == nil || strings.TrimSpace(rawDeviceCode) == "" || normalizeUserCode(rawUserCode) == "" ||
+func (s SQLDeviceAuthorizationStore) Create(ctx context.Context, clientID, rawDeviceCode, rawUserCode string, expiresAt time.Time, interval int) (string, error) {
+	if s.DB == nil || strings.TrimSpace(clientID) == "" || len(clientID) > 128 || strings.TrimSpace(rawDeviceCode) == "" || normalizeUserCode(rawUserCode) == "" ||
 		!expiresAt.After(time.Now()) || interval < 5 || interval > 30 {
 		return "", errors.New("valid device codes, future expiry and polling interval are required")
 	}
@@ -58,10 +56,10 @@ func (s SQLDeviceAuthorizationStore) Create(ctx context.Context, rawDeviceCode, 
 	userHash := sha256.Sum256([]byte(normalizeUserCode(rawUserCode)))
 	var id string
 	err := s.DB.QueryRowContext(ctx, `
-		INSERT INTO device_authorizations(device_code_hash, user_code_hash, expires_at, interval_seconds)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO device_authorizations(client_id, device_code_hash, user_code_hash, expires_at, interval_seconds)
+		VALUES ($1, $2, $3, $4, $5)
 		RETURNING id::text
-	`, deviceHash[:], userHash[:], expiresAt.UTC(), interval).Scan(&id)
+	`, clientID, deviceHash[:], userHash[:], expiresAt.UTC(), interval).Scan(&id)
 	if err != nil {
 		return "", fmt.Errorf("create device authorization: %w", err)
 	}
@@ -156,7 +154,7 @@ func (s SQLDeviceAuthorizationStore) AllowVerificationAttempt(ctx context.Contex
 	return attempts <= 10, nil
 }
 
-func (s SQLDeviceAuthorizationStore) Poll(ctx context.Context, rawDeviceCode string, now time.Time, accessTTL, refreshTTL time.Duration) (TokenPair, string, int, error) {
+func (s SQLDeviceAuthorizationStore) Poll(ctx context.Context, rawDeviceCode, clientID string, now time.Time, accessTTL, refreshTTL time.Duration) (TokenPair, string, int, error) {
 	rawDeviceCode = strings.TrimSpace(rawDeviceCode)
 	if rawDeviceCode == "" || len(rawDeviceCode) > 128 {
 		return TokenPair{}, "invalid_grant", 0, ErrDeviceAuthorizationNotFound
@@ -174,20 +172,23 @@ func (s SQLDeviceAuthorizationStore) Poll(ctx context.Context, rawDeviceCode str
 	}
 	defer tx.Rollback()
 
-	var id, status string
+	var id, status, storedClientID string
 	var userID sql.NullString
 	var interval int
 	var lastPoll sql.NullTime
 	var expiry time.Time
 	err = tx.QueryRowContext(ctx, `
-		SELECT id::text, status, user_id::text, interval_seconds, last_polled_at, expires_at
+		SELECT id::text, status, user_id::text, interval_seconds, last_polled_at, expires_at, client_id
 		FROM device_authorizations WHERE device_code_hash = $1 FOR UPDATE
-	`, digest[:]).Scan(&id, &status, &userID, &interval, &lastPoll, &expiry)
+	`, digest[:]).Scan(&id, &status, &userID, &interval, &lastPoll, &expiry, &storedClientID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TokenPair{}, "invalid_grant", 0, ErrDeviceAuthorizationNotFound
 	}
 	if err != nil {
 		return TokenPair{}, "", 0, fmt.Errorf("lock device authorization: %w", err)
+	}
+	if storedClientID != clientID || strings.TrimSpace(clientID) == "" {
+		return TokenPair{}, "invalid_grant", interval, ErrDeviceAuthorizationNotFound
 	}
 	if status == "consumed" || status == "expired" {
 		return TokenPair{}, "invalid_grant", interval, ErrDeviceAuthorizationConsumed
@@ -275,6 +276,7 @@ func (s SQLDeviceAuthorizationStore) Poll(ctx context.Context, rawDeviceCode str
 
 type DeviceAuthorizationHandler struct {
 	Store DeviceAuthorizationStore
+	ClientID string
 	PublicBaseURL string
 	TTL time.Duration
 	Interval int
@@ -290,9 +292,15 @@ func (h DeviceAuthorizationHandler) create(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Pragma", "no-cache")
 	base := strings.TrimRight(strings.TrimSpace(h.PublicBaseURL), "/")
 	parsedBase, parseErr := url.Parse(base)
-	if h.Store == nil || parseErr != nil || parsedBase == nil || parsedBase.Scheme != "https" ||
+	if h.Store == nil || strings.TrimSpace(h.ClientID) == "" || len(h.ClientID) > 128 ||
+		parseErr != nil || parsedBase == nil || parsedBase.Scheme != "https" ||
 		parsedBase.Host == "" || parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.Fragment != "" {
 		writeIdentityError(w, http.StatusServiceUnavailable, "device_authorization_unavailable")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if r.URL.RawQuery != "" || r.ParseForm() != nil || r.FormValue("client_id") != h.ClientID {
+		writeDeviceOAuthError(w, http.StatusBadRequest, "invalid_client")
 		return
 	}
 	ttl := h.TTL
@@ -313,7 +321,7 @@ func (h DeviceAuthorizationHandler) create(w http.ResponseWriter, r *http.Reques
 		writeIdentityError(w, http.StatusInternalServerError, "device_authorization_failed")
 		return
 	}
-	if _, err := h.Store.Create(r.Context(), deviceCode, userCode, time.Now().Add(ttl), interval); err != nil {
+	if _, err := h.Store.Create(r.Context(), h.ClientID, deviceCode, userCode, time.Now().Add(ttl), interval); err != nil {
 		writeIdentityError(w, http.StatusInternalServerError, "device_authorization_failed")
 		return
 	}
@@ -334,19 +342,19 @@ func (h DeviceAuthorizationHandler) token(w http.ResponseWriter, r *http.Request
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	var input struct { DeviceCode string `json:"device_code"` }
-	if err := dec.Decode(&input); err != nil || strings.TrimSpace(input.DeviceCode) == "" {
+	if r.URL.RawQuery != "" || r.ParseForm() != nil {
 		writeDeviceOAuthError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
+	if strings.TrimSpace(h.ClientID) == "" || r.FormValue("client_id") != h.ClientID {
+		writeDeviceOAuthError(w, http.StatusBadRequest, "invalid_client")
+		return
+	}
+	if r.FormValue("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" || strings.TrimSpace(r.FormValue("device_code")) == "" {
 		writeDeviceOAuthError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	pair, oauthError, interval, err := h.Store.Poll(r.Context(), input.DeviceCode, time.Now(), DefaultAccessTokenTTL, DefaultRefreshTokenTTL)
+	pair, oauthError, interval, err := h.Store.Poll(r.Context(), r.FormValue("device_code"), h.ClientID, time.Now(), DefaultAccessTokenTTL, DefaultRefreshTokenTTL)
 	if err != nil && oauthError == "" {
 		writeDeviceOAuthError(w, http.StatusInternalServerError, "server_error")
 		return
