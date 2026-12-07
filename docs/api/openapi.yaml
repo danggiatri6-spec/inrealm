@@ -67,11 +67,17 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [access_token, token_type, expires_at]
+                required: [access_token, refresh_token, token_type, expires_at, refresh_expires_at]
                 properties:
                   access_token:
                     type: string
                     description: Opaque InRealm session token; store securely and send as a Bearer token.
+                  refresh_token:
+                    type: string
+                    description: Opaque rotating refresh token; store securely and submit once to the refresh endpoint.
+                  refresh_expires_at:
+                    type: string
+                    format: date-time
                   token_type:
                     type: string
                     enum: [Bearer]
@@ -86,6 +92,50 @@ paths:
           description: New account requires a verified email
         "503":
           description: OAuth login is not configured
+  /api/v1/auth/refresh:
+    post:
+      summary: Rotate an opaque refresh token and issue a new access/refresh token pair
+      description: The refresh token is single-use. A successful request revokes it and returns a replacement. Reuse of a previously rotated token revokes the entire token family and its access session. Concurrent refresh requests using the same token are treated as reuse; clients must serialize refresh operations.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [refresh_token]
+              properties:
+                refresh_token:
+                  type: string
+                  minLength: 1
+      responses:
+        "200":
+          description: Rotated token pair; response is no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, refresh_token, token_type, expires_at, refresh_expires_at]
+                properties:
+                  access_token:
+                    type: string
+                  refresh_token:
+                    type: string
+                  token_type:
+                    type: string
+                    enum: [Bearer]
+                  expires_at:
+                    type: string
+                    format: date-time
+                  refresh_expires_at:
+                    type: string
+                    format: date-time
+        "400":
+          description: Invalid request
+        "401":
+          description: Refresh token is unknown, expired, revoked or replayed
+        "503":
+          description: Refresh service unavailable
   /api/v1/auth/logout:
     post:
       summary: Revoke the current first-party session
