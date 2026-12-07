@@ -26,7 +26,7 @@ type OAuthLoginStateStore interface {
 	Consume(ctx context.Context, state string) (OAuthLoginState, error)
 }
 
-type SQLOAuthLoginStateStore struct { DB *sql.DB }
+type SQLOAuthLoginStateStore struct { DB *sql.DB; Cipher *OAuthStateCipher }
 
 func GenerateOAuthRandomValue(size int) (string, error) {
 	if size < 32 || size > 128 { return "", errors.New("OAuth random value size must be between 32 and 128 bytes") }
@@ -43,16 +43,18 @@ func OAuthValueHash(value string) []byte {
 func (s SQLOAuthLoginStateStore) Create(ctx context.Context, rawState string, login OAuthLoginState) error {
 	rawState = strings.TrimSpace(rawState)
 	if rawState == "" || strings.TrimSpace(login.ProviderKey) == "" || len(login.NonceHash) != 32 ||
-		strings.TrimSpace(login.PKCEVerifier) == "" || !login.ExpiresAt.After(time.Now()) {
+		strings.TrimSpace(login.PKCEVerifier) == "" || !login.ExpiresAt.After(time.Now()) || s.Cipher == nil {
 		return errors.New("valid state, provider, nonce hash, PKCE verifier and future expiry are required")
 	}
+	encryptedVerifier, err := s.Cipher.Encrypt(login.PKCEVerifier)
+	if err != nil { return fmt.Errorf("encrypt OAuth PKCE verifier: %w", err) }
 	if _, err := s.DB.ExecContext(ctx, `DELETE FROM oauth_login_states WHERE expires_at <= now()`); err != nil {
 		return fmt.Errorf("prune expired OAuth login states: %w", err)
 	}
 	_, err := s.DB.ExecContext(ctx, `
-		INSERT INTO oauth_login_states(state_hash, provider_key, nonce_hash, pkce_verifier, expires_at)
+		INSERT INTO oauth_login_states(state_hash, provider_key, nonce_hash, pkce_verifier_encrypted, expires_at)
 		VALUES ($1, $2, $3, $4, $5)
-	`, OAuthValueHash(rawState), login.ProviderKey, login.NonceHash, login.PKCEVerifier, login.ExpiresAt.UTC())
+	`, OAuthValueHash(rawState), login.ProviderKey, login.NonceHash, encryptedVerifier, login.ExpiresAt.UTC())
 	if err != nil { return fmt.Errorf("create OAuth login state: %w", err) }
 	return nil
 }
@@ -60,13 +62,17 @@ func (s SQLOAuthLoginStateStore) Create(ctx context.Context, rawState string, lo
 func (s SQLOAuthLoginStateStore) Consume(ctx context.Context, rawState string) (OAuthLoginState, error) {
 	rawState = strings.TrimSpace(rawState)
 	if rawState == "" || len(rawState) > 256 { return OAuthLoginState{}, ErrOAuthStateNotFound }
+	if s.Cipher == nil { return OAuthLoginState{}, errors.New("OAuth state cipher is unavailable") }
 	var login OAuthLoginState
+	var encryptedVerifier []byte
 	err := s.DB.QueryRowContext(ctx, `
 		DELETE FROM oauth_login_states
 		WHERE state_hash = $1 AND expires_at > now()
-		RETURNING provider_key, nonce_hash, pkce_verifier, expires_at
-	`, OAuthValueHash(rawState)).Scan(&login.ProviderKey, &login.NonceHash, &login.PKCEVerifier, &login.ExpiresAt)
+		RETURNING provider_key, nonce_hash, pkce_verifier_encrypted, expires_at
+	`, OAuthValueHash(rawState)).Scan(&login.ProviderKey, &login.NonceHash, &encryptedVerifier, &login.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) { return OAuthLoginState{}, ErrOAuthStateNotFound }
 	if err != nil { return OAuthLoginState{}, fmt.Errorf("consume OAuth login state: %w", err) }
+	login.PKCEVerifier, err = s.Cipher.Decrypt(encryptedVerifier)
+	if err != nil { return OAuthLoginState{}, fmt.Errorf("decrypt OAuth PKCE verifier: %w", err) }
 	return login, nil
 }
