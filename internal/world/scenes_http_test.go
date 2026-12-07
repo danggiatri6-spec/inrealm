@@ -123,6 +123,7 @@ func TestPublishScenePackageRejectsNonHTTPSAndInvalidDigest(t *testing.T) {
 		{"backslash URL", func(in *PublishScenePackageInput){ in.ManifestURL = "https://assets.example.test\\\\@evil.test/manifest.json" }},
 		{"digest", func(in *PublishScenePackageInput){ in.ManifestSHA256 = "not-a-digest" }},
 		{"scene id", func(in *PublishScenePackageInput){ in.SceneID = "../escape" }},
+		{"access policy", func(in *PublishScenePackageInput){ in.AccessPolicy = "publicly_paid" }},
 	}
 	for _, tc := range cases { t.Run(tc.name, func(t *testing.T) {
 		in := base; tc.mutate(&in)
