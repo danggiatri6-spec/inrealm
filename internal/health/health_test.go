@@ -4,11 +4,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"errors"
 )
 
 func TestHealthEndpoints(t *testing.T) {
 	mux := http.NewServeMux()
-	Register(mux)
+	Register(mux, nil)
 
 	for _, path := range []string{"/healthz", "/readyz"} {
 		t.Run(path, func(t *testing.T) {
@@ -23,5 +24,16 @@ func TestHealthEndpoints(t *testing.T) {
 				t.Fatal("expected Content-Type header")
 			}
 		})
+	}
+}
+
+func TestReadinessFailsWhenDependencyIsUnavailable(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux, func() error { return errors.New("database unavailable") })
+
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected status 503, got %d", recorder.Code)
 	}
 }
