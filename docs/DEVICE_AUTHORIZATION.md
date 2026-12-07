@@ -4,13 +4,13 @@ This implements the native desktop Viewer login boundary using OAuth 2.0 Device 
 
 ## Flow
 
-1. Viewer calls `POST /api/v1/auth/device/code` over HTTPS.
+1. Viewer calls `POST /api/v1/auth/device/code` over HTTPS with its configured public `client_id` form parameter.
 2. InRealm returns a high-entropy `device_code`, a short human-readable `user_code`, a configured HTTPS `verification_uri`, `expires_in` and `interval`.
 3. Viewer opens the verification URI in the system browser. The user enters the code and explicitly submits the authorize form.
 4. The browser is redirected through the configured OIDC authorization-code flow (state, nonce, PKCE and browser-bound state cookie).
 5. The OIDC callback binds the pending device authorization to the authenticated InRealm account. It returns a confirmation page, not tokens.
 6. Viewer polls `POST /api/v1/auth/device/token`. Pending, slow-down, denied, expired and consumed states are distinct OAuth errors.
-7. Only the native polling response receives the opaque InRealm access token and rotating refresh token.
+7. Only the native polling response receives the opaque InRealm access token and rotating refresh token. The poll request uses `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `device_code` and `client_id` as form parameters.
 
 ## Security properties
 
