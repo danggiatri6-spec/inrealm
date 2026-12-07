@@ -36,6 +36,8 @@ jobs:
           cache: true
       - name: Format Go sources
         run: gofmt -w ./cmd ./internal
+      - name: Diagnose module tidy diff
+        run: go mod tidy -diff || true
       - name: Unit and PostgreSQL integration tests
         run: go test -race ./...
       - name: Static analysis
