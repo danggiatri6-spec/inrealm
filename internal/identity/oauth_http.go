@@ -157,6 +157,8 @@ func (h OAuthLoginHandler) callback(w http.ResponseWriter, r *http.Request) {
 		if state.DeviceAuthorizationID != "" && h.DeviceAuthorizations != nil {
 			_ = h.DeviceAuthorizations.Deny(r.Context(), state.DeviceAuthorizationID)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("<!doctype html><html><body><h1>Device authorization cancelled</h1><p>You can close this page and return to your Viewer.</p></body></html>"))
 			return
