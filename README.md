@@ -44,6 +44,9 @@ For local API requests, provide a pre-existing users.id value in the X-InRealm-D
 - GET /api/v1/worlds — list worlds visible to the authenticated user.
 - GET /api/v1/worlds/{worldID} — read a visible world.
 - PATCH /api/v1/worlds/{worldID} — owner-only update of name, description or lifecycle state.
+- GET /api/v1/worlds/{worldID}/members — owner/admin member roster.
+- POST /api/v1/worlds/{worldID}/members — owner/admin adds an existing active user with a non-owner role.
+- DELETE /api/v1/worlds/{worldID}/members/{userID} — owner/admin removes a member; owner membership is protected.
 
 Example create request:
 
@@ -78,7 +81,7 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 ## Not implemented yet
 
 - Production OIDC/OAuth authentication and account linking
-- Full authorization policy engine and administrative workflows
+- Full authorization policy engine, invitations, audit trail and administrative workflows
 - Resident/Commercial entitlement enforcement
 - World runtime, simulation and realtime replication
 - Assets, economy, marketplace and payments
