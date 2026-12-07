@@ -474,7 +474,7 @@ paths:
                     type: boolean
                   reason:
                     type: string
-                    enum: [world_owner, entitled, entitlement_required]
+                    enum: [world_owner, world_access, entitled, entitlement_required]
                   expires_at:
                     type: string
                     format: date-time
@@ -680,6 +680,11 @@ components:
         description:
           type: string
           maxLength: 1000
+        access_policy:
+          type: string
+          enum: [world_access, entitlement]
+          default: world_access
+          description: world_access allows users who can view the world; entitlement requires an active grant or subscription-backed entitlement.
         manifest_url:
           type: string
           format: uri
