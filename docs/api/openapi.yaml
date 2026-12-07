@@ -694,7 +694,7 @@ components:
           pattern: "^[0-9a-f]{64}$"
     ScenePackage:
       type: object
-      required: [id, world_id, scene_id, version, name, description, manifest_sha256, created_at, updated_at]
+      required: [id, world_id, scene_id, version, name, description, access_policy, manifest_sha256, created_at, updated_at]
       properties:
         id:
           type: string
