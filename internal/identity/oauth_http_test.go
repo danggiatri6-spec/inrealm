@@ -50,7 +50,7 @@ func TestOAuthLoginStartUsesStateNonceAndPKCE(t *testing.T) {
 	if rec.Code!=http.StatusFound { t.Fatalf("status=%d body=%s",rec.Code,rec.Body.String()) }
 	location,err:=url.Parse(rec.Header().Get("Location"))
 	if err!=nil { t.Fatal(err) }
-	if location.Query().Get("state")!=states.value || flow.nonce=="" || flow.verifier=="" { t.Fatal("OAuth state, nonce or PKCE verifier missing") }
+	if location.Query().Get("0123456789abcdefghijklmnopqrstuvwxyzABCDEFG")!=states.value || flow.nonce=="" || flow.verifier=="" { t.Fatal("OAuth state, nonce or PKCE verifier missing") }
 	if len(states.login.NonceHash)!=32 || states.login.ProviderKey!="work" || states.login.PKCEVerifier!=flow.verifier { t.Fatal("login state not persisted correctly") }
 	if location.Query().Get("code_challenge")=="" { t.Fatal("PKCE challenge missing") }
 	cookies:=rec.Result().Cookies()
@@ -60,15 +60,15 @@ func TestOAuthLoginStartUsesStateNonceAndPKCE(t *testing.T) {
 func TestOAuthLoginCallbackCreatesUserAndFirstPartySession(t *testing.T) {
 	states:=&fakeOAuthStates{}
 	nonce:="fresh-nonce"
-	_ = states.Create(context.Background(),"one-time-state",OAuthLoginState{ProviderKey:"work",NonceHash:OAuthValueHash(nonce),PKCEVerifier:"pkce-verifier",ExpiresAt:time.Now().Add(time.Minute)})
+	_ = states.Create(context.Background(),"0123456789abcdefghijklmnopqrstuvwxyzABCDEFG",OAuthLoginState{ProviderKey:"work",NonceHash:OAuthValueHash(nonce),PKCEVerifier:"pkce-verifier",ExpiresAt:time.Now().Add(time.Minute)})
 	flow:=&fakeOAuthFlow{verifier:"pkce-verifier",issuer:"https://issuer.example.test",token:&VerifiedIDToken{Subject:"subject-1",Email:"user@example.test",EmailVerified:true,Name:"Example User",Nonce:nonce}}
 	identities:=&fakeOAuthIdentityStore{findErr:ErrIdentityNotFound}
 	sessions:=&fakeOAuthSessions{token:"opaque-first-party-session"}
 	mux:=http.NewServeMux()
 	(OAuthLoginHandler{Registry:flow,States:states,Identities:identities,Sessions:sessions}).Register(mux)
 	rec:=httptest.NewRecorder()
-	req:=httptest.NewRequest(http.MethodGet,"/api/v1/auth/oidc/work/callback?state=one-time-state&code=auth-code",nil)
-	req.AddCookie(&http.Cookie{Name:oauthStateCookieName("one-time-state"),Value:"one-time-state"})
+	req:=httptest.NewRequest(http.MethodGet,"/api/v1/auth/oidc/work/callback?state=0123456789abcdefghijklmnopqrstuvwxyzABCDEFG&code=auth-code",nil)
+	req.AddCookie(&http.Cookie{Name:oauthStateCookieName("0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"),Value:"0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"})
 	mux.ServeHTTP(rec,req)
 	if rec.Code!=http.StatusOK { t.Fatalf("status=%d body=%s",rec.Code,rec.Body.String()) }
 	if sessions.userID!="created-user" || identities.identity.Provider!="https://issuer.example.test" || identities.identity.Subject!="subject-1" { t.Fatalf("identity/session mismatch: %#v %#v",identities.identity,sessions) }
@@ -78,33 +78,33 @@ func TestOAuthLoginCallbackCreatesUserAndFirstPartySession(t *testing.T) {
 
 func TestOAuthLoginCallbackRejectsNonceMismatchAndReplayedState(t *testing.T) {
 	states:=&fakeOAuthStates{}
-	_ = states.Create(context.Background(),"one-time-state",OAuthLoginState{ProviderKey:"work",NonceHash:OAuthValueHash("expected"),PKCEVerifier:"verifier",ExpiresAt:time.Now().Add(time.Minute)})
+	_ = states.Create(context.Background(),"0123456789abcdefghijklmnopqrstuvwxyzABCDEFG",OAuthLoginState{ProviderKey:"work",NonceHash:OAuthValueHash("expected"),PKCEVerifier:"verifier",ExpiresAt:time.Now().Add(time.Minute)})
 	flow:=&fakeOAuthFlow{verifier:"verifier",issuer:"https://issuer.example.test",token:&VerifiedIDToken{Subject:"subject",Nonce:"wrong"}}
 	sessions:=&fakeOAuthSessions{token:"should-not-issue"}
 	mux:=http.NewServeMux()
 	(OAuthLoginHandler{Registry:flow,States:states,Identities:&fakeOAuthIdentityStore{userID:"existing"},Sessions:sessions}).Register(mux)
 	rec:=httptest.NewRecorder()
-	req:=httptest.NewRequest(http.MethodGet,"/api/v1/auth/oidc/work/callback?state=one-time-state&code=auth-code",nil)
-	req.AddCookie(&http.Cookie{Name:oauthStateCookieName("one-time-state"),Value:"one-time-state"})
+	req:=httptest.NewRequest(http.MethodGet,"/api/v1/auth/oidc/work/callback?state=0123456789abcdefghijklmnopqrstuvwxyzABCDEFG&code=auth-code",nil)
+	req.AddCookie(&http.Cookie{Name:oauthStateCookieName("0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"),Value:"0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"})
 	mux.ServeHTTP(rec,req)
 	if rec.Code!=http.StatusUnauthorized || sessions.userID!="" { t.Fatalf("nonce mismatch must not issue session: status=%d user=%q",rec.Code,sessions.userID) }
 	rec=httptest.NewRecorder()
-	req=httptest.NewRequest(http.MethodGet,"/api/v1/auth/oidc/work/callback?state=one-time-state&code=auth-code",nil)
-	req.AddCookie(&http.Cookie{Name:oauthStateCookieName("one-time-state"),Value:"one-time-state"})
+	req=httptest.NewRequest(http.MethodGet,"/api/v1/auth/oidc/work/callback?state=0123456789abcdefghijklmnopqrstuvwxyzABCDEFG&code=auth-code",nil)
+	req.AddCookie(&http.Cookie{Name:oauthStateCookieName("0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"),Value:"0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"})
 	mux.ServeHTTP(rec,req)
 	if rec.Code!=http.StatusBadRequest { t.Fatalf("replayed state status=%d",rec.Code) }
 }
 
 func TestOAuthLoginCallbackRequiresVerifiedEmailForNewAccount(t *testing.T) {
 	states:=&fakeOAuthStates{}
-	_ = states.Create(context.Background(),"state",OAuthLoginState{ProviderKey:"work",NonceHash:OAuthValueHash("n"),PKCEVerifier:"v",ExpiresAt:time.Now().Add(time.Minute)})
+	_ = states.Create(context.Background(),"0123456789abcdefghijklmnopqrstuvwxyzABCDEFG",OAuthLoginState{ProviderKey:"work",NonceHash:OAuthValueHash("n"),PKCEVerifier:"v",ExpiresAt:time.Now().Add(time.Minute)})
 	flow:=&fakeOAuthFlow{verifier:"v",issuer:"https://issuer.example.test",token:&VerifiedIDToken{Subject:"subject",Email:"user@example.test",Nonce:"n"}}
 	sessions:=&fakeOAuthSessions{token:"not-issued"}
 	mux:=http.NewServeMux()
 	(OAuthLoginHandler{Registry:flow,States:states,Identities:&fakeOAuthIdentityStore{findErr:ErrIdentityNotFound},Sessions:sessions}).Register(mux)
 	rec:=httptest.NewRecorder()
-	req:=httptest.NewRequest(http.MethodGet,"/api/v1/auth/oidc/work/callback?state=state&code=auth-code",nil)
-	req.AddCookie(&http.Cookie{Name:oauthStateCookieName("state"),Value:"state"})
+	req:=httptest.NewRequest(http.MethodGet,"/api/v1/auth/oidc/work/callback?state=0123456789abcdefghijklmnopqrstuvwxyzABCDEFG&code=auth-code",nil)
+	req.AddCookie(&http.Cookie{Name:oauthStateCookieName("0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"),Value:"0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"})
 	mux.ServeHTTP(rec,req)
 	if rec.Code!=http.StatusForbidden || sessions.userID!="" { t.Fatalf("unverified email must not issue session: status=%d",rec.Code) }
 }
