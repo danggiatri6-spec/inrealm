@@ -76,7 +76,11 @@ func main() {
 				}
 				hasPrimary := false
 				for _, config := range providerConfigs {
-					if config.Issuer == oidcIssuer && config.ClientID == oidcClientID {\n\t\t\t\t\t\tif strings.TrimSpace(config.ClientSecret) == "" { config.ClientSecret = oidcClientSecret }\n\t\t\t\t\t\tif strings.TrimSpace(config.RedirectURL) == "" { config.RedirectURL = oidcRedirectURL }\n\t\t\t\t\t\thasPrimary = true\n\t\t\t\t\t}
+					if config.Issuer == oidcIssuer && config.ClientID == oidcClientID {
+						if strings.TrimSpace(config.ClientSecret) == "" { config.ClientSecret = oidcClientSecret }
+						if strings.TrimSpace(config.RedirectURL) == "" { config.RedirectURL = oidcRedirectURL }
+						hasPrimary = true
+					}
 				}
 				if !hasPrimary { providerConfigs = append(providerConfigs, identity.OIDCProviderConfig{Key:"primary", Issuer:oidcIssuer, ClientID:oidcClientID, ClientSecret:oidcClientSecret, RedirectURL:oidcRedirectURL}) }
 			}
