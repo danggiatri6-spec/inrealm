@@ -52,3 +52,20 @@ func TestRefreshTokenConcurrentUseRevokesFamily(t *testing.T){
  for e:=range errs{if e==nil{success++}else if errors.Is(e,ErrRefreshTokenReuse){reuse++}else{t.Fatalf("unexpected concurrent refresh error: %v",e)}}
  if success!=1||reuse!=1{t.Fatalf("expected one rotation and one replay detection; success=%d reuse=%d",success,reuse)}
 }
+
+func TestRefreshTokenCannotBeUsedBySuspendedAccount(t *testing.T){
+ ctx,store,userID:=refreshTestStore(t)
+ pair,err:=store.CreateWithRefresh(ctx,userID,time.Now().Add(15*time.Minute),time.Now().Add(30*24*time.Hour));if err!=nil{t.Fatal(err)}
+ if _,err:=store.DB.ExecContext(ctx,"UPDATE users SET status='suspended' WHERE id=$1",userID);err!=nil{t.Fatal(err)}
+ if _,err:=store.RotateRefresh(ctx,pair.RefreshToken,time.Now().Add(15*time.Minute),time.Now().Add(30*24*time.Hour));!errors.Is(err,ErrRefreshTokenNotFound){t.Fatalf("suspended account refresh must fail: %v",err)}
+ var revoked bool
+ if err:=store.DB.QueryRowContext(ctx,"SELECT revoked_at IS NOT NULL FROM session_refresh_tokens WHERE session_id=(SELECT id FROM user_sessions WHERE user_id=$1 LIMIT 1)",userID).Scan(&revoked);err!=nil{t.Fatal(err)}
+ if !revoked{t.Fatal("refresh family must be revoked when account is suspended")}
+}
+
+func TestLogoutRevokesRefreshFamily(t *testing.T){
+ ctx,store,userID:=refreshTestStore(t)
+ pair,err:=store.CreateWithRefresh(ctx,userID,time.Now().Add(15*time.Minute),time.Now().Add(30*24*time.Hour));if err!=nil{t.Fatal(err)}
+ if err:=store.Revoke(ctx,pair.AccessToken);err!=nil{t.Fatalf("logout: %v",err)}
+ if _,err:=store.RotateRefresh(ctx,pair.RefreshToken,time.Now().Add(15*time.Minute),time.Now().Add(30*24*time.Hour));!errors.Is(err,ErrRefreshTokenNotFound){t.Fatalf("logout must revoke refresh token: %v",err)}
+}
