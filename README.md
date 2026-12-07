@@ -40,6 +40,9 @@ For local API requests, provide a pre-existing users.id value in the X-InRealm-D
 
 - POST /api/v1/auth/refresh — rotate a one-time refresh token and receive a new access/refresh pair.
 - POST /api/v1/auth/logout — revoke the current access session and refresh-token family.
+- GET /api/v1/auth/sessions — list active first-party sessions for the current account.
+- DELETE /api/v1/auth/sessions/{sessionID} — revoke one owned session and its refresh-token family.
+- POST /api/v1/auth/sessions/revoke-others — revoke every other device session while preserving the current one.
 - GET /healthz — process health.
 - GET /readyz — checks PostgreSQL connectivity.
 - POST /api/v1/worlds — create a Resident or Commercial world; authenticated principal becomes owner. Visibility is a separate private/public/invite_only setting.
@@ -82,7 +85,7 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 
 ## Not implemented yet
 
-- Session listing/management, account recovery and unlinking
+- Account recovery and identity unlinking
 - Full authorization policy enforcement across every API/runtime operation, invitations and audit trail
 - Resident/Commercial entitlement enforcement
 - World runtime, simulation and realtime replication
