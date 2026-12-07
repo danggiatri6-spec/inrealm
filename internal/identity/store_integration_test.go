@@ -54,4 +54,10 @@ func TestSQLIdentityStoreExplicitLinkingAndVerifiedRegistration(t *testing.T) {
 	if _, err := store.FindUserID(ctx, identity.Provider, identity.Subject); err != ErrIdentityInactive {
 		t.Fatalf("suspended identity must not authenticate, got %v", err)
 	}
+	if err := store.Link(ctx, userID, ExternalIdentity{Provider:"oidc-new-provider", Subject:"linked-to-suspended-"+suffix}); err != ErrIdentityInactive {
+		t.Fatalf("suspended users must not receive additional identities, got %v", err)
+	}
+	if _, err := store.Link(ctx, "00000000-0000-4000-8000-000000000000", ExternalIdentity{Provider:"oidc-new-provider", Subject:"missing-user-"+suffix}); err != ErrIdentityNotFound {
+		t.Fatalf("identity must not be linked to a missing user, got %v", err)
+	}
 }
