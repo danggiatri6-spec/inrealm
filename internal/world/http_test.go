@@ -2,7 +2,6 @@ package world
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -54,7 +53,6 @@ func TestCreateWorldRejectsUnknownFields(t *testing.T) {
 	rec := httptest.NewRecorder()
 	testHandler(store).ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest { t.Fatalf("expected 400, got %d", rec.Code) }
-	if !errors.Is(errors.New("unused"), errors.New("unused")) { t.Fatal("unreachable") }
 }
 
 func TestGetWorldRejectsMalformedID(t *testing.T) {
