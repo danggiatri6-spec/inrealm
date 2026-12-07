@@ -8,15 +8,31 @@ import (
 	"io/fs"
 	"sort"
 	"strings"
+	"time"
 )
 
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
 // Migrate applies embedded SQL migrations in lexical order. Each migration and
-// its version record are committed atomically.
+// its version record are committed atomically. A PostgreSQL advisory lock serializes
+// concurrent startup and integration-test migration attempts across connections.
 func Migrate(ctx context.Context, db *sql.DB) error {
-	if _, err := db.ExecContext(ctx, `
+	conn, err := db.Conn(ctx)
+	if err != nil { return fmt.Errorf("acquire migration connection: %w", err) }
+	defer conn.Close()
+
+	const migrationLockKey int64 = 0x494e5245414c4d
+	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", migrationLockKey); err != nil {
+		return fmt.Errorf("acquire migration lock: %w", err)
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", migrationLockKey)
+	}()
+
+	if _, err := conn.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version TEXT PRIMARY KEY,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -38,7 +54,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 
 	for _, name := range names {
 		var exists bool
-		if err := db.QueryRowContext(ctx,
+		if err := conn.QueryRowContext(ctx,
 			"SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)", name,
 		).Scan(&exists); err != nil {
 			return fmt.Errorf("check migration %s: %w", name, err)
@@ -51,7 +67,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", name, err)
 		}
-		tx, err := db.BeginTx(ctx, nil)
+		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("begin migration %s: %w", name, err)
 		}
