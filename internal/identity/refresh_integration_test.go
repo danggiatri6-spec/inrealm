@@ -2,6 +2,7 @@ package identity
 
 import (
  "context"
+ "crypto/sha256"
  "errors"
  "fmt"
  "os"
@@ -29,7 +30,8 @@ func TestRefreshTokenRotationAndReuseRevokesFamily(t *testing.T){
  now:=time.Now()
  first,err:=store.CreateWithRefresh(ctx,userID,now.Add(15*time.Minute),now.Add(30*24*time.Hour));if err!=nil{t.Fatal(err)}
  var rawStored bool
- if err:=store.DB.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM session_refresh_tokens WHERE token_hash=$1)",[]byte(first.RefreshToken)).Scan(&rawStored);err!=nil{t.Fatal(err)}
+ digest:=sha256.Sum256([]byte(first.RefreshToken))
+ if err:=store.DB.QueryRowContext(ctx,"SELECT EXISTS(SELECT 1 FROM session_refresh_tokens WHERE token_hash=$1)",digest[:]).Scan(&rawStored);err!=nil{t.Fatal(err)}
  if rawStored{t.Fatal("raw refresh token was stored instead of its digest")}
  second,err:=store.RotateRefresh(ctx,first.RefreshToken,time.Now().Add(15*time.Minute),time.Now().Add(30*24*time.Hour));if err!=nil{t.Fatalf("rotate: %v",err)}
  if second.RefreshToken==first.RefreshToken||second.AccessToken==first.AccessToken{t.Fatal("rotation must issue new opaque access and refresh tokens")}
