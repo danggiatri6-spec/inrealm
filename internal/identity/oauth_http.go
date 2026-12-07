@@ -97,13 +97,18 @@ func (h OAuthLoginHandler) deviceVerifyStart(w http.ResponseWriter, r *http.Requ
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if err := r.ParseForm(); err != nil {
+	if !parseDeviceForm(w, r, 4096) || len(r.PostForm) != 2 {
+		writeIdentityError(w, http.StatusBadRequest, "invalid_device_verification")
+		return
+	}
+	userCode, userCodeOK := singleFormValue(r, "user_code")
+	csrfToken, csrfTokenOK := singleFormValue(r, "csrf_token")
+	if !userCodeOK || !csrfTokenOK {
 		writeIdentityError(w, http.StatusBadRequest, "invalid_device_verification")
 		return
 	}
 	cookie, err := r.Cookie("inrealm_device_csrf")
-	if err != nil || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(r.FormValue("csrf_token"))) != 1 {
+	if err != nil || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(csrfToken)) != 1 {
 		writeIdentityError(w, http.StatusBadRequest, "invalid_device_verification")
 		return
 	}
@@ -116,7 +121,7 @@ func (h OAuthLoginHandler) deviceVerifyStart(w http.ResponseWriter, r *http.Requ
 		writeIdentityError(w, http.StatusTooManyRequests, "device_verification_rate_limited")
 		return
 	}
-	deviceID, err := h.DeviceAuthorizations.LookupUserCode(r.Context(), r.FormValue("user_code"))
+	deviceID, err := h.DeviceAuthorizations.LookupUserCode(r.Context(), userCode)
 	if err != nil {
 		writeIdentityError(w, http.StatusBadRequest, "invalid_or_expired_device_code")
 		return
