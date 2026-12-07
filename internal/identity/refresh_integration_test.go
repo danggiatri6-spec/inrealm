@@ -69,3 +69,32 @@ func TestLogoutRevokesRefreshFamily(t *testing.T){
  if err:=store.Revoke(ctx,pair.AccessToken);err!=nil{t.Fatalf("logout: %v",err)}
  if _,err:=store.RotateRefresh(ctx,pair.RefreshToken,time.Now().Add(15*time.Minute),time.Now().Add(30*24*time.Hour));!errors.Is(err,ErrRefreshTokenNotFound){t.Fatalf("logout must revoke refresh token: %v",err)}
 }
+
+func TestSessionManagementListsCurrentAndRevokesOtherDevices(t *testing.T){
+ ctx,store,userID:=refreshTestStore(t)
+ first,err:=store.CreateWithRefresh(ctx,userID,time.Now().Add(15*time.Minute),time.Now().Add(30*24*time.Hour));if err!=nil{t.Fatal(err)}
+ second,err:=store.CreateWithRefresh(ctx,userID,time.Now().Add(15*time.Minute),time.Now().Add(30*24*time.Hour));if err!=nil{t.Fatal(err)}
+ items,err:=store.ListSessions(ctx,userID,second.AccessToken);if err!=nil{t.Fatal(err)}
+ if len(items)!=2{t.Fatalf("expected two sessions, got %d",len(items))}
+ current:=0;for _,item:=range items{if item.Current{current++;if item.ID==""{t.Fatal("current session ID missing")}}}
+ if current!=1{t.Fatalf("expected exactly one current session, got %d",current)}
+ if err:=store.RevokeOtherSessions(ctx,userID,second.AccessToken);err!=nil{t.Fatalf("revoke other sessions: %v",err)}
+ if _,err:=store.Resolve(ctx,first.AccessToken);!errors.Is(err,ErrSessionNotFound){t.Fatalf("other access session must be revoked: %v",err)}
+ if _,err:=store.RotateRefresh(ctx,first.RefreshToken,time.Now().Add(15*time.Minute),time.Now().Add(30*24*time.Hour));!errors.Is(err,ErrRefreshTokenNotFound){t.Fatalf("other refresh family must be revoked: %v",err)}
+ if _,err:=store.Resolve(ctx,second.AccessToken);err!=nil{t.Fatalf("current session must remain active: %v",err)}
+ items,err=store.ListSessions(ctx,userID,second.AccessToken);if err!=nil{t.Fatal(err)}
+ if len(items)!=1||!items[0].Current{t.Fatalf("expected only current session after revocation, got %#v",items)}
+}
+
+func TestSessionManagementRevokesOnlyOwnedSession(t *testing.T){
+ ctx,store,userID:=refreshTestStore(t)
+ pair,err:=store.CreateWithRefresh(ctx,userID,time.Now().Add(15*time.Minute),time.Now().Add(30*24*time.Hour));if err!=nil{t.Fatal(err)}
+ var otherUserID string
+ if err:=store.DB.QueryRowContext(ctx,"INSERT INTO users(email,display_name) VALUES ($1,$2) RETURNING id::text",fmt.Sprintf("other-%d@example.test",time.Now().UnixNano()),"Other User").Scan(&otherUserID);err!=nil{t.Fatal(err)}
+ items,err:=store.ListSessions(ctx,userID,pair.AccessToken);if err!=nil{t.Fatal(err)}
+ if len(items)!=1{t.Fatalf("expected one session, got %d",len(items))}
+ if err:=store.RevokeSession(ctx,otherUserID,items[0].ID);!errors.Is(err,ErrSessionNotFound){t.Fatalf("cross-account session revoke must fail: %v",err)}
+ if err:=store.RevokeSession(ctx,userID,items[0].ID);err!=nil{t.Fatalf("revoke owned session: %v",err)}
+ if _,err:=store.Resolve(ctx,pair.AccessToken);!errors.Is(err,ErrSessionNotFound){t.Fatalf("revoked access token must fail: %v",err)}
+ if _,err:=store.RotateRefresh(ctx,pair.RefreshToken,time.Now().Add(15*time.Minute),time.Now().Add(30*24*time.Hour));!errors.Is(err,ErrRefreshTokenNotFound){t.Fatalf("revoked session refresh must fail: %v",err)}
+}
