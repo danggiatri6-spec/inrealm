@@ -5,10 +5,120 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
 var ErrSceneEntitlementForbidden = errors.New("only the world owner can manage scene entitlements")
+
+var ErrSubscriptionIdentityConflict = errors.New("provider subscription is already bound to a different user or world")
+
+type WorldSubscriptionInput struct {
+	UserID string
+	WorldID string
+	Provider string
+	ProviderSubscriptionID string
+	PlanCode string
+	Status string
+	CurrentPeriodStart time.Time
+	CurrentPeriodEnd time.Time
+	CancelAtPeriodEnd bool
+}
+
+type WorldSubscription struct {
+	ID string `json:"id"`
+	UserID string `json:"user_id"`
+	WorldID string `json:"world_id"`
+	Provider string `json:"provider"`
+	ProviderSubscriptionID string `json:"provider_subscription_id"`
+	PlanCode string `json:"plan_code"`
+	Status string `json:"status"`
+	CurrentPeriodStart time.Time `json:"current_period_start"`
+	CurrentPeriodEnd time.Time `json:"current_period_end"`
+	CancelAtPeriodEnd bool `json:"cancel_at_period_end"`
+}
+
+type WorldSubscriptionStore interface {
+	UpsertWorldSubscription(ctx context.Context, in WorldSubscriptionInput) (WorldSubscription, error)
+	GrantSubscriptionScenePackage(ctx context.Context, subscriptionID, packageID string) error
+}
+
+// UpsertWorldSubscription is an internal persistence boundary for a verified
+// billing-provider adapter. Never call it with client-submitted payment state.
+func (s SQLStore) UpsertWorldSubscription(ctx context.Context, in WorldSubscriptionInput) (WorldSubscription, error) {
+	in.Provider = strings.TrimSpace(in.Provider)
+	in.ProviderSubscriptionID = strings.TrimSpace(in.ProviderSubscriptionID)
+	in.PlanCode = strings.TrimSpace(in.PlanCode)
+	if in.Provider == "" || len(in.Provider) > 40 || in.ProviderSubscriptionID == "" || len(in.ProviderSubscriptionID) > 200 {
+		return WorldSubscription{}, errors.New("provider and provider subscription ID are required and must fit their limits")
+	}
+	if !sceneIDPattern.MatchString(in.PlanCode) || len(in.PlanCode) > 64 {
+		return WorldSubscription{}, errors.New("plan code must be lowercase letters, digits, underscore or hyphen (max 64)")
+	}
+	switch in.Status {
+	case "trialing", "active", "past_due", "canceled", "expired":
+	default:
+		return WorldSubscription{}, errors.New("invalid subscription status")
+	}
+	if !in.CurrentPeriodEnd.After(in.CurrentPeriodStart) {
+		return WorldSubscription{}, errors.New("subscription period end must be after period start")
+	}
+	var item WorldSubscription
+	err := s.DB.QueryRowContext(ctx, `
+		INSERT INTO world_subscriptions
+			(user_id, world_id, provider, provider_subscription_id, plan_code, status,
+			 current_period_start, current_period_end, cancel_at_period_end)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (provider, provider_subscription_id) DO UPDATE SET
+			plan_code = EXCLUDED.plan_code,
+			status = EXCLUDED.status,
+			current_period_start = EXCLUDED.current_period_start,
+			current_period_end = EXCLUDED.current_period_end,
+			cancel_at_period_end = EXCLUDED.cancel_at_period_end,
+			updated_at = now()
+		WHERE world_subscriptions.user_id = EXCLUDED.user_id
+		  AND world_subscriptions.world_id = EXCLUDED.world_id
+		RETURNING id::text, user_id::text, world_id::text, provider,
+			provider_subscription_id, plan_code, status, current_period_start,
+			current_period_end, cancel_at_period_end
+	`, in.UserID, in.WorldID, in.Provider, in.ProviderSubscriptionID, in.PlanCode,
+		in.Status, in.CurrentPeriodStart, in.CurrentPeriodEnd, in.CancelAtPeriodEnd).Scan(
+		&item.ID, &item.UserID, &item.WorldID, &item.Provider, &item.ProviderSubscriptionID,
+		&item.PlanCode, &item.Status, &item.CurrentPeriodStart, &item.CurrentPeriodEnd, &item.CancelAtPeriodEnd)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WorldSubscription{}, ErrSubscriptionIdentityConflict
+	}
+	if err != nil {
+		return WorldSubscription{}, fmt.Errorf("upsert verified world subscription: %w", err)
+	}
+	return item, nil
+}
+
+// GrantSubscriptionScenePackage attaches a published package to an active
+// subscription. The subscription's current period end is the effective expiry;
+// renewals therefore extend access without requiring a new grant row.
+func (s SQLStore) GrantSubscriptionScenePackage(ctx context.Context, subscriptionID, packageID string) error {
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO world_scene_entitlements
+			(user_id, scene_package_id, source_type, source_reference, subscription_id, starts_at, expires_at)
+		SELECT sub.user_id, p.id, 'subscription', sub.id::text, sub.id,
+			sub.current_period_start, NULL
+		FROM world_subscriptions sub
+		JOIN world_scene_packages p ON p.id = $2 AND p.world_id = sub.world_id
+		JOIN worlds w ON w.id = p.world_id
+		WHERE sub.id = $1 AND sub.status IN ('active', 'trialing')
+		  AND sub.current_period_start <= now() AND sub.current_period_end > now()
+		  AND p.status = 'published' AND w.lifecycle_state = 'active'
+		ON CONFLICT (user_id, scene_package_id, source_type, source_reference)
+		DO UPDATE SET subscription_id = EXCLUDED.subscription_id,
+			starts_at = EXCLUDED.starts_at, expires_at = NULL, revoked_at = NULL
+	`, subscriptionID, packageID)
+	if err != nil {
+		return fmt.Errorf("grant subscription scene package: %w", err)
+	}
+	return nil
+}
+
 
 type ScenePackageAccess struct {
 	Allowed   bool       `json:"allowed"`
