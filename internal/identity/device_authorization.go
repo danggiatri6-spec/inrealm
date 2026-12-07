@@ -9,8 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"mime"
+	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -70,7 +71,7 @@ func (s SQLDeviceAuthorizationStore) Create(ctx context.Context, clientID, rawDe
 		!expiresAt.After(time.Now()) || interval < 5 || interval > 1800 {
 		return "", errors.New("valid device codes, future expiry and polling interval are required")
 	}
-	if _, err := s.DB.ExecContext(ctx, `DELETE FROM device_authorizations WHERE expires_at < now() - interval '1 day' AND status IN ('expired', 'denied', 'consumed')`); err != nil {
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM device_authorizations WHERE expires_at < now() - interval '1 day'`); err != nil {
 		return "", fmt.Errorf("prune old device authorizations: %w", err)
 	}
 	deviceHash := sha256.Sum256([]byte(rawDeviceCode))
