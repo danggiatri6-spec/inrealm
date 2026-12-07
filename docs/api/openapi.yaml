@@ -324,7 +324,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Provider-signed OIDC ID token. The server validates signature, issuer, audience and expiry.
+      description: Either a verified provider-signed OIDC ID token or an opaque InRealm first-party session token. Both are validated server-side.
     developmentUserHeader:
       type: apiKey
       in: header
