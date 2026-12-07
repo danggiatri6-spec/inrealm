@@ -35,7 +35,9 @@ jobs:
           go-version: '1.23'
           cache: true
       - name: Verify Go formatting
-        run: |\n          gofmt -l ./cmd ./internal | tee /tmp/gofmt-files\n          test ! -s /tmp/gofmt-files
+        run: |
+          gofmt -l ./cmd ./internal | tee /tmp/gofmt-files
+          test ! -s /tmp/gofmt-files
       - name: Verify Go module files are tidy
         run: go mod tidy -diff
       - name: Unit and PostgreSQL integration tests
