@@ -20,10 +20,11 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] Input validation and HTTP handler tests.
 - [x] PostgreSQL integration tests for migrations, ownership and public/private visibility.
 - [x] OpenAPI contract for health and world catalog routes.
-- [ ] Production OIDC/OAuth authentication, account linking and account lifecycle.
-- [ ] Authorization policy engine with role/capability evaluation and tests.
-- [x] Initial versioned Resident/Commercial capability profile evaluator with deny-by-default tests.
-- [ ] Persisted entitlement plans, grant overrides and end-to-end API/runtime enforcement (requirements in PRODUCT_BACKEND_REQUIREMENTS.md).
+- [x] External identity table and repository: verified-email registration, multiple linked providers, explicit linking, unique subject protection and no automatic email-based account merging.
+- [ ] Production OIDC/OAuth token validation, account lifecycle, unlink/recovery and user-facing linking API.
+- [x] Versioned Resident/Commercial capability profile evaluator with deny-by-default tests.
+- [x] PostgreSQL authorization evaluator for membership roles, lifecycle, public visibility and resource-scoped grants; grants cannot exceed product capabilities or transfer ownership.
+- [ ] Persisted subscription/entitlement plans, grant revocation/expiry and end-to-end API/runtime enforcement (requirements in PRODUCT_BACKEND_REQUIREMENTS.md).
 - [ ] World lifecycle transition policy and administrative audit trail.
 
 - [ ] World ownership transfer workflow and audit trail.
