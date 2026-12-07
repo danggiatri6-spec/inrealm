@@ -2,6 +2,7 @@
 -- Raw device_code and user_code values are returned once and never persisted.
 CREATE TABLE IF NOT EXISTS device_authorizations (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    client_id TEXT NOT NULL,
     device_code_hash BYTEA NOT NULL UNIQUE,
     user_code_hash BYTEA NOT NULL UNIQUE,
     status TEXT NOT NULL DEFAULT 'pending',
@@ -12,6 +13,7 @@ CREATE TABLE IF NOT EXISTS device_authorizations (
     approved_at TIMESTAMPTZ,
     consumed_at TIMESTAMPTZ,
     expires_at TIMESTAMPTZ NOT NULL,
+    CONSTRAINT device_authorization_client_id_length CHECK (length(client_id) BETWEEN 1 AND 128),
     CONSTRAINT device_authorization_device_hash_length CHECK (octet_length(device_code_hash) = 32),
     CONSTRAINT device_authorization_user_hash_length CHECK (octet_length(user_code_hash) = 32),
     CONSTRAINT device_authorization_status CHECK (status IN ('pending', 'approved', 'denied', 'consumed', 'expired')),
