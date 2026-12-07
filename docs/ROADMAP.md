@@ -7,7 +7,7 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] HTTP process, health and PostgreSQL readiness endpoints.
 - [x] PostgreSQL connection and embedded, transactional migration runner with advisory-lock serialization for concurrent startup.
 - [x] Local PostgreSQL Docker Compose environment.
-- [x] GitHub Actions validation: gofmt, race-enabled tests, PostgreSQL integration tests, go vet and build (run #70 passed, including PostgreSQL identity-linking and authorization integration tests).
+- [x] GitHub Actions validation: gofmt, race-enabled tests, PostgreSQL integration tests, go vet and build.
 - [ ] Production smoke test and deployment configuration.
 
 ## M1 — Identity and world catalog
@@ -21,22 +21,23 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] Input validation and HTTP handler tests.
 - [x] PostgreSQL integration tests for migrations, ownership and public/private visibility.
 - [x] OpenAPI contract for health, world catalog and world member management routes.
-- [x] External identity table and repository: verified-email registration, multiple linked providers, explicit linking, unique subject protection and no automatic email-based account merging.
+- [x] External identity table and repository: verified-email registration, multiple linked providers, unique subject protection and no automatic email-based account merging.
 - [x] OIDC discovery and signed ID-token verification: signature, issuer, audience and expiry validation through go-oidc; Bearer authentication resolves stable issuer/subject identities and creates accounts only with verified email.
 - [x] OIDC startup configuration fails closed for incomplete settings, non-HTTPS issuers, missing database or simultaneous development-header authentication.
 - [x] Authenticated identity-link API: verifies a second signed ID token from the configured OIDC issuer and links its subject only to the authenticated principal; no email-based merging.
-- [ ] Multi-issuer provider registry, OAuth authorization-code login/callback, first-party session/access-token lifecycle, logout/revocation, account unlink and recovery.
+- [ ] Multi-issuer provider registry, OAuth authorization-code login/callback, State/Nonce, first-party session issuance endpoints, refresh rotation, logout/revocation API, account unlink and recovery.
 - [x] Versioned Resident/Commercial capability profile evaluator with deny-by-default tests.
 - [x] PostgreSQL authorization evaluator for membership roles, lifecycle, public visibility and resource-scoped grants; grants cannot exceed product capabilities or transfer ownership.
-- [ ] Persisted subscription/entitlement plans, grant revocation/expiry and end-to-end API/runtime enforcement (requirements in PRODUCT_BACKEND_REQUIREMENTS.md).
+- [ ] Persisted subscription/entitlement plans, grant revocation/expiry and end-to-end API/runtime enforcement.
 - [ ] World lifecycle transition policy and administrative audit trail.
-
 - [ ] World ownership transfer workflow and audit trail.
 - [ ] World invitations with scoped, expiring and revocable tokens.
 - [ ] Capability vocabulary and policy versioning.
 
 ## M2 — Sessions and presence
-- [ ] Authenticated client session creation and revocation.
+- [x] First-party opaque session storage foundation: cryptographically random bearer token, SHA-256 digest at rest, expiry checks, revoked-session rejection and active-user check.
+- [ ] Connect OAuth authorization-code callback to first-party session issuance and expose authenticated session creation.
+- [ ] Refresh-token rotation, logout/revocation endpoints and session listing/management.
 - [ ] Enter/leave world workflow.
 - [ ] Presence leases and disconnect cleanup.
 - [ ] World-instance membership and reconnect rules.
