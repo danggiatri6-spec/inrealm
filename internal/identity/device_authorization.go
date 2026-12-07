@@ -321,7 +321,7 @@ func (h DeviceAuthorizationHandler) create(w http.ResponseWriter, r *http.Reques
 	parsedBase, parseErr := url.Parse(base)
 	if h.Store == nil || strings.TrimSpace(h.ClientID) == "" || len(h.ClientID) > 128 ||
 		parseErr != nil || parsedBase == nil || parsedBase.Scheme != "https" ||
-		parsedBase.Host == "" || parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.Fragment != "" {
+		parsedBase.Host == "" || parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.ForceQuery || parsedBase.Fragment != "" {
 		writeIdentityError(w, http.StatusServiceUnavailable, "device_authorization_unavailable")
 		return
 	}
