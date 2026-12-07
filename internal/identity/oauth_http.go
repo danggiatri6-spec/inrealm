@@ -84,7 +84,7 @@ func (h OAuthLoginHandler) callback(w http.ResponseWriter, r *http.Request) {
 		writeIdentityError(w, http.StatusUnauthorized, "invalid_oidc_callback")
 		return
 	}
-	userID, err = h.Identities.FindUserID(r.Context(), issuer, verified.Subject)
+	userID, err := h.Identities.FindUserID(r.Context(), issuer, verified.Subject)
 	if errors.Is(err, ErrIdentityNotFound) {
 		email := strings.TrimSpace(verified.Email)
 		if !verified.EmailVerified || email == "" {
