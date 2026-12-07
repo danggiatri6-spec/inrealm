@@ -112,6 +112,9 @@ func main() {
 		}
 		if sessionStore != nil {
 			identity.SessionLogoutHandler{Sessions: sessionStore}.Register(mux, identity.Authenticator{Resolver: identity.SessionResolver{Store: sessionStore}})
+			if rotating, ok := sessionStore.(identity.RefreshSessionStore); ok {
+				identity.RefreshTokenHandler{Store: rotating}.Register(mux)
+			}
 		}
 		store := world.SQLStore{DB: db}
 		world.Handler{Store: store}.Register(mux, auth)
