@@ -1,10 +1,10 @@
 package health
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"errors"
 )
 
 func TestHealthEndpoints(t *testing.T) {
