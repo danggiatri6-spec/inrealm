@@ -98,3 +98,13 @@ func TestSessionManagementRevokesOnlyOwnedSession(t *testing.T){
  if _,err:=store.Resolve(ctx,pair.AccessToken);!errors.Is(err,ErrSessionNotFound){t.Fatalf("revoked access token must fail: %v",err)}
  if _,err:=store.RotateRefresh(ctx,pair.RefreshToken,time.Now().Add(15*time.Minute),time.Now().Add(30*24*time.Hour));!errors.Is(err,ErrRefreshTokenNotFound){t.Fatalf("revoked session refresh must fail: %v",err)}
 }
+
+func TestRefreshTokenWorksAfterAccessSessionExpires(t *testing.T){
+ ctx,store,userID:=refreshTestStore(t)
+ pair,err:=store.CreateWithRefresh(ctx,userID,time.Now().Add(15*time.Minute),time.Now().Add(30*24*time.Hour));if err!=nil{t.Fatal(err)}
+ if _,err:=store.DB.ExecContext(ctx,"UPDATE user_sessions SET expires_at=now()-interval '1 minute' WHERE user_id=$1",userID);err!=nil{t.Fatal(err)}
+ if _,err:=store.Resolve(ctx,pair.AccessToken);!errors.Is(err,ErrSessionNotFound){t.Fatalf("expired access token must no longer resolve: %v",err)}
+ rotated,err:=store.RotateRefresh(ctx,pair.RefreshToken,time.Now().Add(15*time.Minute),time.Now().Add(30*24*time.Hour))
+ if err!=nil{t.Fatalf("valid refresh token must renew an expired access session: %v",err)}
+ if _,err:=store.Resolve(ctx,rotated.AccessToken);err!=nil{t.Fatalf("renewed access token must resolve: %v",err)}
+}
