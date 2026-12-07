@@ -442,6 +442,122 @@ paths:
           description: Caller is not the world owner
         "404":
           description: Scene package not found
+  /api/v1/worlds/{worldID}/scenes/{packageID}/access:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: packageID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Evaluate the authenticated user's access to a published scene package
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Access decision; allowed=false means an entitlement is required
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [allowed, reason]
+                properties:
+                  allowed:
+                    type: boolean
+                  reason:
+                    type: string
+                    enum: [world_owner, entitled, entitlement_required]
+                  expires_at:
+                    type: string
+                    format: date-time
+        "401":
+          description: Authentication required
+        "404":
+          description: World is not visible or package is not published in an active world
+  /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: packageID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Grant temporary or non-expiring owner-issued scene access
+      description: World-owner administrative grant only. Subscription and purchase grants must be issued by verified server-side billing integrations, never by this endpoint.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id]
+              properties:
+                user_id:
+                  type: string
+                  format: uuid
+                expires_at:
+                  type: string
+                  format: date-time
+      responses:
+        "201":
+          description: Owner-issued entitlement created or renewed
+        "400":
+          description: Invalid target user or expiry
+        "403":
+          description: Caller is not the world owner
+        "404":
+          description: World, package or active target user not found
+  /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements/{userID}:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: packageID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: userID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      summary: Revoke a world-owner-issued scene entitlement
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "204":
+          description: Owner-issued entitlement revoked
+        "403":
+          description: Caller is not the world owner
+        "404":
+          description: Package or owner-issued entitlement not found
   /api/v1/worlds/{worldID}/members:
     parameters:
       - in: path
