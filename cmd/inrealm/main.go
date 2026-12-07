@@ -39,9 +39,25 @@ func main() {
 		if db == nil { return errors.New("DATABASE_URL is not configured") }
 		return db.Ping()
 	})
+	oidcIssuer := os.Getenv("INREALM_OIDC_ISSUER")
+	oidcClientID := os.Getenv("INREALM_OIDC_CLIENT_ID")
+	devAuth := os.Getenv("INREALM_DEV_AUTH") == "true"
+	if (oidcIssuer != "" || oidcClientID != "") && db == nil {
+		log.Fatal("OIDC authentication requires DATABASE_URL")
+	}
+	if (oidcIssuer != "" || oidcClientID != "") && devAuth {
+		log.Fatal("INREALM_DEV_AUTH cannot be enabled together with production OIDC authentication")
+	}
 	if db != nil {
 		var resolver identity.Resolver
-		if os.Getenv("INREALM_DEV_AUTH") == "true" {
+		if oidcIssuer != "" || oidcClientID != "" {
+			oidcCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			oidcResolver, err := identity.NewOIDCResolver(oidcCtx, oidcIssuer, oidcClientID, identity.SQLIdentityStore{DB: db})
+			cancel()
+			if err != nil { log.Fatalf("OIDC authentication configuration failed: %v", err) }
+			resolver = oidcResolver
+			log.Printf("OIDC authentication configured for issuer %s", oidcIssuer)
+		} else if devAuth {
 			resolver = identity.DevHeaderResolver{}
 			log.Printf("WARNING: development header authentication is enabled; do not expose this server publicly")
 		}
