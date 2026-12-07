@@ -68,13 +68,20 @@ func (s SQLSessionStore) Revoke(ctx context.Context, rawToken string) error {
 	if err != nil { return fmt.Errorf("begin session revocation: %w", err) }
 	defer tx.Rollback()
 	var sessionID string
-	if err := tx.QueryRowContext(ctx, `UPDATE user_sessions SET revoked_at=now() WHERE token_hash=$1 AND revoked_at IS NULL RETURNING id::text`, digest[:]).Scan(&sessionID); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT id::text FROM user_sessions WHERE token_hash=$1 AND revoked_at IS NULL`, digest[:]).Scan(&sessionID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) { return ErrSessionNotFound }
-		return fmt.Errorf("revoke session: %w", err)
+		return fmt.Errorf("find session to revoke: %w", err)
 	}
+	// Match refresh rotation's lock order (refresh-token rows before session row)
+	// to avoid a logout/refresh deadlock.
 	if _, err := tx.ExecContext(ctx, `UPDATE session_refresh_tokens SET revoked_at=COALESCE(revoked_at,now()) WHERE session_id=$1::uuid`, sessionID); err != nil {
 		return fmt.Errorf("revoke session refresh tokens: %w", err)
 	}
+	result, err := tx.ExecContext(ctx, `UPDATE user_sessions SET revoked_at=now() WHERE id=$1::uuid AND revoked_at IS NULL`, sessionID)
+	if err != nil { return fmt.Errorf("revoke session: %w", err) }
+	rows, err := result.RowsAffected()
+	if err != nil { return fmt.Errorf("check revoked session: %w", err) }
+	if rows == 0 { return ErrSessionNotFound }
 	if err := tx.Commit(); err != nil { return fmt.Errorf("commit session revocation: %w", err) }
 	return nil
 }
