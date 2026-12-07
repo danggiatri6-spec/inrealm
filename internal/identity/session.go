@@ -64,14 +64,18 @@ func (s SQLSessionStore) Revoke(ctx context.Context, rawToken string) error {
 	rawToken = strings.TrimSpace(rawToken)
 	if rawToken == "" || len(rawToken) > 128 { return ErrSessionNotFound }
 	digest := sha256.Sum256([]byte(rawToken))
-	result, err := s.DB.ExecContext(ctx, `
-		UPDATE user_sessions SET revoked_at = now()
-		WHERE token_hash = $1 AND revoked_at IS NULL
-	`, digest[:])
-	if err != nil { return fmt.Errorf("revoke session: %w", err) }
-	rows, err := result.RowsAffected()
-	if err != nil { return fmt.Errorf("check revoked session: %w", err) }
-	if rows == 0 { return ErrSessionNotFound }
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil { return fmt.Errorf("begin session revocation: %w", err) }
+	defer tx.Rollback()
+	var sessionID string
+	if err := tx.QueryRowContext(ctx, `UPDATE user_sessions SET revoked_at=now() WHERE token_hash=$1 AND revoked_at IS NULL RETURNING id::text`, digest[:]).Scan(&sessionID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) { return ErrSessionNotFound }
+		return fmt.Errorf("revoke session: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE session_refresh_tokens SET revoked_at=COALESCE(revoked_at,now()) WHERE session_id=$1::uuid`, sessionID); err != nil {
+		return fmt.Errorf("revoke session refresh tokens: %w", err)
+	}
+	if err := tx.Commit(); err != nil { return fmt.Errorf("commit session revocation: %w", err) }
 	return nil
 }
 
