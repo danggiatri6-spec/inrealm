@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -288,7 +289,9 @@ func (h DeviceAuthorizationHandler) create(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	base := strings.TrimRight(strings.TrimSpace(h.PublicBaseURL), "/")
-	if h.Store == nil || !strings.HasPrefix(base, "https://") {
+	parsedBase, parseErr := url.Parse(base)
+	if h.Store == nil || parseErr != nil || parsedBase == nil || parsedBase.Scheme != "https" ||
+		parsedBase.Host == "" || parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.Fragment != "" {
 		writeIdentityError(w, http.StatusServiceUnavailable, "device_authorization_unavailable")
 		return
 	}
