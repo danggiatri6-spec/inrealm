@@ -19,6 +19,7 @@ type OAuthLoginState struct {
 	NonceHash []byte
 	PKCEVerifier string
 	ExpiresAt time.Time
+	DeviceAuthorizationID string
 }
 
 type OAuthLoginStateStore interface {
@@ -52,9 +53,9 @@ func (s SQLOAuthLoginStateStore) Create(ctx context.Context, rawState string, lo
 		return fmt.Errorf("prune expired OAuth login states: %w", err)
 	}
 	_, err = s.DB.ExecContext(ctx, `
-		INSERT INTO oauth_login_states(state_hash, provider_key, nonce_hash, pkce_verifier_encrypted, expires_at)
-		VALUES ($1, $2, $3, $4, $5)
-	`, OAuthValueHash(rawState), login.ProviderKey, login.NonceHash, encryptedVerifier, login.ExpiresAt.UTC())
+		INSERT INTO oauth_login_states(state_hash, provider_key, nonce_hash, pkce_verifier_encrypted, expires_at, device_authorization_id)
+		VALUES ($1, $2, $3, $4, $5, NULLIF($6, '')::uuid)
+	`, OAuthValueHash(rawState), login.ProviderKey, login.NonceHash, encryptedVerifier, login.ExpiresAt.UTC(), login.DeviceAuthorizationID)
 	if err != nil { return fmt.Errorf("create OAuth login state: %w", err) }
 	return nil
 }
@@ -65,13 +66,15 @@ func (s SQLOAuthLoginStateStore) Consume(ctx context.Context, rawState string) (
 	if s.Cipher == nil { return OAuthLoginState{}, errors.New("OAuth state cipher is unavailable") }
 	var login OAuthLoginState
 	var encryptedVerifier []byte
+	var deviceAuthorizationID sql.NullString
 	err := s.DB.QueryRowContext(ctx, `
 		DELETE FROM oauth_login_states
 		WHERE state_hash = $1 AND expires_at > now()
-		RETURNING provider_key, nonce_hash, pkce_verifier_encrypted, expires_at
-	`, OAuthValueHash(rawState)).Scan(&login.ProviderKey, &login.NonceHash, &encryptedVerifier, &login.ExpiresAt)
+		RETURNING provider_key, nonce_hash, pkce_verifier_encrypted, expires_at, device_authorization_id
+	`, OAuthValueHash(rawState)).Scan(&login.ProviderKey, &login.NonceHash, &encryptedVerifier, &login.ExpiresAt, &deviceAuthorizationID)
 	if errors.Is(err, sql.ErrNoRows) { return OAuthLoginState{}, ErrOAuthStateNotFound }
 	if err != nil { return OAuthLoginState{}, fmt.Errorf("consume OAuth login state: %w", err) }
+	if deviceAuthorizationID.Valid { login.DeviceAuthorizationID = deviceAuthorizationID.String }
 	login.PKCEVerifier, err = s.Cipher.Decrypt(encryptedVerifier)
 	if err != nil { return OAuthLoginState{}, fmt.Errorf("decrypt OAuth PKCE verifier: %w", err) }
 	return login, nil
