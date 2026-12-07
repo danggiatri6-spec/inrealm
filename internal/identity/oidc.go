@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"net/http"
 	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
