@@ -47,6 +47,12 @@ func main() {
 	oidcClientSecret := os.Getenv("INREALM_OIDC_CLIENT_SECRET")
 	oidcRedirectURL := os.Getenv("INREALM_OIDC_REDIRECT_URL")
 	devAuth := os.Getenv("INREALM_DEV_AUTH") == "true"
+	if (strings.TrimSpace(oidcClientSecret) == "") != (strings.TrimSpace(oidcRedirectURL) == "") {
+		log.Fatal("INREALM_OIDC_CLIENT_SECRET and INREALM_OIDC_REDIRECT_URL must be configured together")
+	}
+	if (strings.TrimSpace(oidcClientSecret) != "" || strings.TrimSpace(oidcRedirectURL) != "") && (strings.TrimSpace(oidcIssuer) == "" || strings.TrimSpace(oidcClientID) == "") {
+		log.Fatal("primary OAuth client credentials require INREALM_OIDC_ISSUER and INREALM_OIDC_CLIENT_ID")
+	}
 	if strings.TrimSpace(oidcProvidersJSON) != "" && (strings.TrimSpace(oidcIssuer) == "" || strings.TrimSpace(oidcClientID) == "") {
 		log.Fatal("INREALM_OIDC_PROVIDERS requires the primary INREALM_OIDC_ISSUER and INREALM_OIDC_CLIENT_ID")
 	}
