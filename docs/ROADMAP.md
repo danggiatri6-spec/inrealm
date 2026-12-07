@@ -20,8 +20,12 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] OpenAPI contract for health and world catalog routes.
 - [ ] Production OIDC/OAuth authentication, account linking and account lifecycle.
 - [ ] Authorization policy engine with role/capability evaluation and tests.
-- [ ] Resident and Commercial entitlement/capability profiles.
+- [ ] Resident and Commercial entitlement/capability profiles (requirements migrated to PRODUCT_BACKEND_REQUIREMENTS.md).
 - [ ] World lifecycle transition policy and administrative audit trail.
+
+- [ ] World ownership transfer workflow and audit trail.
+- [ ] World invitations with scoped, expiring and revocable tokens.
+- [ ] Capability vocabulary and policy versioning.
 
 ## M2 — Sessions and presence
 - [ ] Authenticated client session creation and revocation.
