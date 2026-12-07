@@ -2,7 +2,10 @@ module github.com/danggiatri6-spec/inrealm
 
 go 1.23
 
-require github.com/jackc/pgx/v5 v5.7.2
+require (
+	github.com/coreos/go-oidc/v3 v3.15.0
+	github.com/jackc/pgx/v5 v5.7.2
+)
 
 require (
 	github.com/jackc/pgpassfile v1.0.0 // indirect
