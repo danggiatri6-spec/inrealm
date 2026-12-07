@@ -139,4 +139,8 @@ func TestDeviceAuthorizationExpiresBeforeTokenIssuance(t *testing.T) {
 	if !errors.Is(err, ErrDeviceAuthorizationExpired) || oauthError != "expired_token" {
 		t.Fatalf("expired device must not issue tokens: oauth_error=%q err=%v", oauthError, err)
 	}
+	_, oauthError, _, err = store.Poll(ctx, deviceCode, "sl-hybrid-viewer", time.Now().Add(12*time.Minute), DefaultAccessTokenTTL, DefaultRefreshTokenTTL)
+	if !errors.Is(err, ErrDeviceAuthorizationExpired) || oauthError != "expired_token" {
+		t.Fatalf("repeated poll of expired device must retain expired_token: oauth_error=%q err=%v", oauthError, err)
+	}
 }
