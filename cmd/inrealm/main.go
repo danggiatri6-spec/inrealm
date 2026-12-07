@@ -77,6 +77,7 @@ func main() {
 				hasPrimary := false
 				for _, config := range providerConfigs {
 					if config.Issuer == oidcIssuer && config.ClientID == oidcClientID {
+						if config.Key != "primary" { log.Fatal("the primary OIDC issuer must use provider key primary") }
 						if strings.TrimSpace(config.ClientSecret) == "" { config.ClientSecret = oidcClientSecret }
 						if strings.TrimSpace(config.RedirectURL) == "" { config.RedirectURL = oidcRedirectURL }
 						hasPrimary = true
