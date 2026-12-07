@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: InRealm Control Plane API
   version: 1.0.0
-  description: World Catalog and member-management contract. Production accepts verified OIDC bearer ID tokens; the development header is opt-in and local-only.
+  description: World Catalog, identity sessions and native Viewer device authorization. Production accepts verified OIDC bearer ID tokens and opaque InRealm sessions; the development header is opt-in and local-only.
 servers:
   - url: http://localhost:8080
 paths:
@@ -37,8 +37,8 @@ paths:
           description: Provider is not configured for authorization-code login
   /api/v1/auth/oidc/{provider}/callback:
     get:
-      summary: Complete OIDC authorization-code login and issue a first-party session
-      description: The callback requires the browser-bound HttpOnly, Secure, SameSite=Lax state cookie created by the start endpoint. State is one-time and expires after ten minutes; the authorization code is exchanged with PKCE, and the verified ID token nonce must match the stored nonce hash.
+      summary: Complete OIDC login or approve a pending native Viewer device
+      description: The callback requires the browser-bound HttpOnly, Secure, SameSite=Lax state cookie created by the start endpoint. State is one-time and expires after ten minutes; the authorization code is exchanged with PKCE, and the verified ID token nonce must match the stored nonce hash. Ordinary login returns an opaque session pair; device-bound state approves the pending device and returns only a confirmation page.
       parameters:
         - in: path
           name: provider
@@ -92,6 +92,126 @@ paths:
           description: New account requires a verified email
         "503":
           description: OAuth login is not configured
+  /api/v1/auth/device/code:
+    post:
+      summary: Create a native Viewer device authorization
+      description: Returns one-time device and user codes. Raw codes are never stored; the response is no-store. Enabled only when an HTTPS public base URL and OIDC authorization-code provider are configured.
+      responses:
+        "200":
+          description: Device authorization created
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [device_code, user_code, verification_uri, expires_in, interval]
+                properties:
+                  device_code:
+                    type: string
+                    description: High-entropy secret used only by the native Viewer token-poll request body.
+                  user_code:
+                    type: string
+                    description: Short-lived human code entered in the system browser; never put in a URL.
+                  verification_uri:
+                    type: string
+                    format: uri
+                  expires_in:
+                    type: integer
+                    minimum: 1
+                  interval:
+                    type: integer
+                    minimum: 5
+        "503":
+          description: Device authorization is not configured
+  /api/v1/auth/device/token:
+    post:
+      summary: Poll a device authorization and receive an InRealm session pair after approval
+      description: The native client must poll no faster than interval seconds. On slow_down it must increase the interval by five seconds. The device code is consumed exactly once; token issuance and consumption are committed in one database transaction. Responses are no-store.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [device_code]
+              properties:
+                device_code:
+                  type: string
+                  minLength: 1
+      responses:
+        "200":
+          description: Opaque InRealm access and rotating refresh tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, refresh_token, token_type, expires_in, refresh_expires_at]
+                properties:
+                  access_token:
+                    type: string
+                  refresh_token:
+                    type: string
+                  token_type:
+                    type: string
+                    enum: [Bearer]
+                  expires_in:
+                    type: integer
+                  refresh_expires_at:
+                    type: string
+                    format: date-time
+        "400":
+          description: OAuth device error
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
+                    enum: [authorization_pending, slow_down, access_denied, expired_token, invalid_grant, invalid_request]
+        "503":
+          description: Device authorization service unavailable
+  /api/v1/auth/device/verify/{provider}:
+    parameters:
+      - in: path
+        name: provider
+        required: true
+        schema:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
+    get:
+      summary: Render browser form to enter the Viewer user code
+      responses:
+        "200":
+          description: No-store HTML verification form with a SameSite Strict CSRF cookie
+          content:
+            text/html:
+              schema:
+                type: string
+    post:
+      summary: Validate the user code and start OIDC authorization for device approval
+      description: The user code is accepted in a form body, never in the URL. Attempts are rate-limited by a hash of the TCP peer address. The OIDC callback binds the device to the verified account and returns no tokens to the browser.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [user_code, csrf_token]
+              properties:
+                user_code:
+                  type: string
+                csrf_token:
+                  type: string
+      responses:
+        "302":
+          description: Redirect to configured OIDC provider
+        "400":
+          description: Invalid or expired device code or CSRF token
+        "429":
+          description: Verification attempts rate limited
   /api/v1/auth/refresh:
     post:
       summary: Rotate an opaque refresh token and issue a new access/refresh token pair
