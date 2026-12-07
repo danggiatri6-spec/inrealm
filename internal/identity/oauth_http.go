@@ -1,8 +1,8 @@
 package identity
 
 import (
+	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -13,7 +13,7 @@ import (
 
 type OAuthCodeFlow interface {
 	AuthorizationURL(providerKey, state, nonce, pkceVerifier string) (string, error)
-	ExchangeAuthorizationCode(ctx context.Context, providerKey, code, pkceVerifier string) (*VerifiedIDToken, error)
+	ExchangeAuthorizationCodeWithIssuer(ctx context.Context, providerKey, code, pkceVerifier string) (string, *VerifiedIDToken, error)
 }
 
 type OAuthLoginHandler struct {
@@ -78,21 +78,9 @@ func (h OAuthLoginHandler) callback(w http.ResponseWriter, r *http.Request) {
 		writeIdentityError(w, http.StatusBadRequest, "authorization_code_required")
 		return
 	}
-	verified, err := h.Registry.ExchangeAuthorizationCode(r.Context(), state.ProviderKey, code, state.PKCEVerifier)
+	issuer, verified, err := h.Registry.ExchangeAuthorizationCodeWithIssuer(r.Context(), state.ProviderKey, code, state.PKCEVerifier)
 	if err != nil || verified == nil || strings.TrimSpace(verified.Subject) == "" ||
 		subtle.ConstantTimeCompare(state.NonceHash, OAuthValueHash(verified.Nonce)) != 1 {
-		writeIdentityError(w, http.StatusUnauthorized, "invalid_oidc_callback")
-		return
-	}
-	userID, err := h.Identities.FindUserID(r.Context(), state.ProviderKeyIssuerPlaceholder(), verified.Subject)
-	_ = userID
-	_ = err
-	// Provider identity keys are deliberately not used as identity namespaces;
-	// the issuer is recovered from the verified ID token by the registry.
-	issuer, verified, err := h.Registry.(interface {
-		ExchangeAuthorizationCodeWithIssuer(ctx context.Context, providerKey, code, verifier string) (string, *VerifiedIDToken, error)
-	}).ExchangeAuthorizationCodeWithIssuer(r.Context(), state.ProviderKey, code, state.PKCEVerifier)
-	if err != nil || verified == nil || subtle.ConstantTimeCompare(state.NonceHash, OAuthValueHash(verified.Nonce)) != 1 {
 		writeIdentityError(w, http.StatusUnauthorized, "invalid_oidc_callback")
 		return
 	}
@@ -156,5 +144,3 @@ func (h SessionLogoutHandler) logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// Keep encoding/json referenced here so response payload contracts remain explicit.
-var _ = json.Valid
