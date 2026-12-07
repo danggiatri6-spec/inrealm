@@ -22,8 +22,15 @@ func TestPostgresMigrations(t *testing.T) {
 	}
 	defer db.Close()
 
-	if err := Migrate(ctx, db); err != nil {
-		t.Fatalf("apply migrations: %v", err)
+	const concurrentRuns = 4
+	errs := make(chan error, concurrentRuns)
+	for i := 0; i < concurrentRuns; i++ {
+		go func() { errs <- Migrate(ctx, db) }()
+	}
+	for i := 0; i < concurrentRuns; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent migration run %d failed: %v", i, err)
+		}
 	}
 	if err := Migrate(ctx, db); err != nil {
 		t.Fatalf("reapply migrations: %v", err)
