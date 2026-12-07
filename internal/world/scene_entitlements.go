@@ -12,6 +12,7 @@ import (
 var ErrSceneEntitlementForbidden = errors.New("only the world owner can manage scene entitlements")
 
 var ErrSubscriptionIdentityConflict = errors.New("provider subscription is already bound to a different user or world")
+var ErrSubscriptionUnavailable = errors.New("subscription or scene package is not eligible for entitlement")
 
 type WorldSubscriptionInput struct {
 	UserID string
@@ -98,7 +99,7 @@ func (s SQLStore) UpsertWorldSubscription(ctx context.Context, in WorldSubscript
 // subscription. The subscription's current period end is the effective expiry;
 // renewals therefore extend access without requiring a new grant row.
 func (s SQLStore) GrantSubscriptionScenePackage(ctx context.Context, subscriptionID, packageID string) error {
-	_, err := s.DB.ExecContext(ctx, `
+	result, err := s.DB.ExecContext(ctx, `
 		INSERT INTO world_scene_entitlements
 			(user_id, scene_package_id, source_type, source_reference, subscription_id, starts_at, expires_at)
 		SELECT sub.user_id, p.id, 'subscription', sub.id::text, sub.id,
@@ -116,6 +117,9 @@ func (s SQLStore) GrantSubscriptionScenePackage(ctx context.Context, subscriptio
 	if err != nil {
 		return fmt.Errorf("grant subscription scene package: %w", err)
 	}
+	affected, err := result.RowsAffected()
+	if err != nil { return fmt.Errorf("read subscription entitlement result: %w", err) }
+	if affected == 0 { return ErrSubscriptionUnavailable }
 	return nil
 }
 
