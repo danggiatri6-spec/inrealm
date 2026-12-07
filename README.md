@@ -6,7 +6,7 @@ It is intentionally separate from the Second Life viewer and from the reusable U
 
 ## Project status
 
-The Go backend includes PostgreSQL persistence and migrations, health/readiness endpoints, an authenticated World Catalog API, OIDC discovery and signed ID-token verification. A first-party opaque-session persistence layer is now present: tokens are generated with cryptographic randomness, only SHA-256 digests are stored, and expired/revoked sessions are rejected. The backend now supports OIDC authorization-code login with one-time state, nonce and PKCE, followed by first-party opaque session issuance. Sessions are accepted by API authentication and can be revoked through the logout endpoint. Identity linking supports multiple explicitly configured OIDC issuers through a server-side provider registry.
+The Go backend includes PostgreSQL persistence and migrations, health/readiness endpoints, an authenticated World Catalog API, OIDC discovery and signed ID-token verification. A first-party opaque-session layer is now present: access and refresh tokens are generated with cryptographic randomness and only SHA-256 digests are stored. OIDC authorization-code login issues a 15-minute access session plus a 30-day opaque refresh token. Refresh tokens rotate atomically; reuse of a rotated token revokes its entire token family and access session. Clients must serialize refresh requests. Sessions are accepted by API authentication and logout revokes the access session and its refresh family. Identity linking supports multiple explicitly configured OIDC issuers through a server-side provider registry.
 
 The architecture starts as a modular monolith and allows selected modules to become independent services when scale and operational evidence justify it.
 
@@ -38,7 +38,7 @@ go run ./cmd/inrealm
 
 For local API requests, provide a pre-existing users.id value in the X-InRealm-Dev-User-ID header. This development resolver trusts that header and is not authentication. Never enable it on a public or shared network. For production, configure both `INREALM_OIDC_ISSUER` (HTTPS issuer URL) and `INREALM_OIDC_CLIENT_ID`; current resource-server clients send the provider-signed ID token as `Authorization: Bearer <id_token>`. The backend discovers provider metadata and verifies signature, issuer, audience and expiry before resolving the `(issuer, subject)` identity. New accounts require a verified email; matching email addresses never merge accounts. To allow another provider, set `INREALM_OIDC_PROVIDERS` to a JSON array of `{ "key": "work", "issuer": "https://login.example.com", "client_id": "client", "client_secret": "secret", "redirect_url": "https://app.example.com/api/v1/auth/oidc/work/callback" }` entries. Client secret and redirect URL are required together to enable authorization-code login. The primary provider can use `INREALM_OIDC_CLIENT_SECRET` and `INREALM_OIDC_REDIRECT_URL`. Start login at `GET /api/v1/auth/oidc/{provider}/start`; the callback validates one-time state, nonce, PKCE, issuer, audience and signature before issuing an opaque first-party bearer session. `POST /api/v1/auth/logout` revokes that session. `POST /api/v1/identity/links` accepts `{ "provider": "work", "id_token": "..." }`; provider keys are allowlisted server-side and the client cannot supply an issuer URL. The browser login flow returns an opaque first-party InRealm session token. Clients should use that session for API requests; provider ID tokens remain supported for direct resource-server integrations.
 
-- GET /healthz — process health.
+- POST /api/v1/auth/refresh — rotate a one-time refresh token and receive a new access/refresh pair.\n- POST /api/v1/auth/logout — revoke the current access session and refresh-token family.\n- GET /healthz — process health.
 - GET /readyz — checks PostgreSQL connectivity.
 - POST /api/v1/worlds — create a Resident or Commercial world; authenticated principal becomes owner. Visibility is a separate private/public/invite_only setting.
 - GET /api/v1/worlds — list worlds visible to the authenticated user.
@@ -80,7 +80,7 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 
 ## Not implemented yet
 
-- Refresh-token rotation, session listing/management, account recovery and unlinking
+- Session listing/management, account recovery and unlinking
 - Full authorization policy enforcement across every API/runtime operation, invitations and audit trail
 - Resident/Commercial entitlement enforcement
 - World runtime, simulation and realtime replication
