@@ -1,3 +1,8 @@
+-- Scene package access policy: public-to-world packages need no separate grant.
+ALTER TABLE world_scene_packages
+    ADD COLUMN IF NOT EXISTS access_policy TEXT NOT NULL DEFAULT 'world_access'
+    CHECK (access_policy IN ('world_access', 'entitlement'));
+
 -- Subscription records and per-scene access grants.
 -- Billing providers must be verified server-to-server before subscription rows are changed.
 CREATE TABLE IF NOT EXISTS world_subscriptions (
