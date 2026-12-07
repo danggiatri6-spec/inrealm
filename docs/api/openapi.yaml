@@ -360,7 +360,7 @@ paths:
         - developmentUserHeader: []
       responses:
         "200":
-          description: Published scene packages; binary assets remain on the configured HTTPS asset host
+          description: Published scene metadata only. Origin manifest URLs are withheld; entitlement-gated download authorization is a separate flow.
           content:
             application/json:
               schema:
@@ -689,7 +689,7 @@ components:
           pattern: "^[0-9a-f]{64}$"
     ScenePackage:
       type: object
-      required: [id, world_id, scene_id, version, name, description, manifest_url, manifest_sha256, created_at, updated_at]
+      required: [id, world_id, scene_id, version, name, description, manifest_sha256, created_at, updated_at]
       properties:
         id:
           type: string
@@ -705,9 +705,6 @@ components:
           type: string
         description:
           type: string
-        manifest_url:
-          type: string
-          format: uri
         manifest_sha256:
           type: string
           pattern: "^[0-9a-f]{64}$"
