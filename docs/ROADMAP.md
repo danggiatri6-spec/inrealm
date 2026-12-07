@@ -1,39 +1,38 @@
 # InRealm Backend Roadmap
 
-A milestone is complete only when code, tests and documentation agree. Checked items are implemented in the repository; unchecked items are not represented as finished.
+A milestone is complete only when implementation, tests and documentation agree.
 
 ## M0 — Repository and service foundation
-- [x] Establish independent InRealm repository.
-- [x] Document platform/runtime boundaries.
-- [x] Runnable Go HTTP process.
-- [x] Health and database-readiness endpoints.
-- [x] PostgreSQL connection and embedded migration runner.
-- [x] Local PostgreSQL Docker Compose configuration.
-- [ ] Verify CI run and runtime smoke test.
+- [x] Independent Go backend repository and documented architecture boundaries.
+- [x] HTTP process, health and PostgreSQL readiness endpoints.
+- [x] PostgreSQL connection and embedded, transactional migration runner.
+- [x] Local PostgreSQL Docker Compose environment.
+- [ ] Production smoke test and deployment configuration.
 
 ## M1 — Identity and world catalog
-- [x] Initial PostgreSQL schema for users and external identity subjects.
-- [x] World catalog schema and lifecycle constraints.
-- [x] World membership roles.
-- [x] Explicit resource-scoped capability grant table.
-- [ ] Identity domain model and repository.
-- [ ] Authentication provider integration and account linking.
-- [ ] Authorization policy evaluation and tests.
-- [ ] World catalog create/read/update APIs.
-- [ ] Resident and Commercial capability profiles.
-- [ ] API contract and PostgreSQL integration tests.
+- [x] Initial PostgreSQL schema for users, external identity subjects, worlds, memberships and resource-scoped grants.
+- [x] World catalog create, list, read and owner-update API routes.
+- [x] Owner membership is created transactionally with each world.
+- [x] Visibility rules: owners/members can see private worlds; active public worlds are discoverable.
+- [x] Server derives world ownership from the authenticated principal, never request JSON.
+- [x] Input validation and HTTP handler tests.
+- [x] PostgreSQL integration tests for migrations, ownership and public/private visibility.
+- [x] OpenAPI contract for health and world catalog routes.
+- [ ] Production OIDC/OAuth authentication, account linking and account lifecycle.
+- [ ] Authorization policy engine with role/capability evaluation and tests.
+- [ ] Resident and Commercial entitlement/capability profiles.
+- [ ] World lifecycle transition policy and administrative audit trail.
 
 ## M2 — Sessions and presence
-- [ ] Create/revoke authenticated client sessions.
+- [ ] Authenticated client session creation and revocation.
 - [ ] Enter/leave world workflow.
 - [ ] Presence leases and disconnect cleanup.
-- [ ] World-instance membership.
-- [ ] Reconnect and session resumption rules.
+- [ ] World-instance membership and reconnect rules.
 
 ## M3 — Authoritative world runtime
-- [ ] World instance lifecycle.
+- [ ] World-instance lifecycle.
 - [ ] Entity identity and component/state model.
-- [ ] Server-validated movement commands.
+- [ ] Server-validated movement and interaction commands.
 - [ ] Object create/edit/delete authorization.
 - [ ] Durable entity persistence and recovery.
 - [ ] Snapshot and delta resynchronization.
@@ -41,33 +40,28 @@ A milestone is complete only when code, tests and documentation agree. Checked i
 ## M4 — Realtime replication
 - [ ] Versioned WebSocket protocol.
 - [ ] Connection authentication and backpressure.
-- [ ] Interest management by world/region/spatial cell.
+- [ ] Interest management by world, region and spatial cell.
 - [ ] AOI subscription and entity visibility policy.
-- [ ] Multi-client integration tests.
-- [ ] Load and latency baselines.
+- [ ] Multi-client integration tests and load baselines.
 
 ## M5 — Assets and creator workflows
 - [ ] Asset metadata, ownership and permissions.
-- [ ] Object storage integration.
-- [ ] Upload validation and content hashing.
+- [ ] Object storage, upload validation and content hashing.
 - [ ] Scene/package references and dependency validation.
 - [ ] Creator-facing APIs.
 
 ## M6 — Social and economy
 - [ ] Friends, groups and invitations.
-- [ ] Product/catalog and commerce domain.
-- [ ] Ledger-based transaction model.
-- [ ] Audit trail and dispute-safe transaction semantics.
-- [ ] External payment integration only after legal and operational review.
+- [ ] Product catalog and commerce domain.
+- [ ] Ledger-based transactions and audit trail.
+- [ ] External payment integration after legal and operational review.
 
 ## M7 — Scale and operations
-- [ ] Runtime placement and instance ownership.
-- [ ] Horizontal gateway scaling.
-- [ ] Runtime handoff/recovery strategy.
-- [ ] Capacity planning and load testing.
+- [ ] Runtime placement, instance ownership and handoff/recovery.
+- [ ] Horizontal gateway scaling and capacity planning.
 - [ ] Backup, restore and disaster recovery.
 - [ ] Production security review.
 
 ## Delivery rule
 
-Do not advance a milestone by adding interfaces alone. Each feature needs a working vertical slice, tests, operational behavior and updated docs. Prefer one complete end-to-end flow over many disconnected service stubs.
+Do not mark interfaces as completed features. Each feature needs a working vertical slice, tests, operational behavior and updated documentation. Prefer one complete end-to-end flow over disconnected service stubs.
