@@ -25,7 +25,11 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] OIDC discovery and signed ID-token verification: signature, issuer, audience and expiry validation through go-oidc; Bearer authentication resolves stable issuer/subject identities and creates accounts only with verified email.
 - [x] OIDC startup configuration fails closed for incomplete settings, non-HTTPS issuers, missing database or simultaneous development-header authentication.
 - [x] Authenticated identity-link API: verifies a second signed ID token from the configured OIDC issuer and links its subject only to the authenticated principal; no email-based merging.
-- [x] Multi-issuer OIDC provider registry for identity linking: explicit server-side provider keys, HTTPS issuer allowlist, independent audience verification, no client-supplied issuer URL.\n- [ ] OAuth authorization-code login/callback, State/Nonce, first-party session issuance endpoints, refresh rotation, logout/revocation API, account unlink and recovery.
+- [x] Multi-issuer OIDC provider registry for identity linking: explicit server-side provider keys, HTTPS issuer allowlist, independent audience verification, no client-supplied issuer URL.
+- [x] OAuth authorization-code login/callback with one-time State, OIDC Nonce, PKCE S256 and issuer/audience/signature validation.
+- [x] OAuth callback provisions or resolves the external identity and issues a first-party opaque session; authenticated API routes accept either OIDC bearer tokens or InRealm sessions.
+- [x] Authenticated first-party session logout/revocation endpoint.
+- [ ] Refresh-token rotation, session listing/management, account unlink and recovery.
 - [x] Versioned Resident/Commercial capability profile evaluator with deny-by-default tests.
 - [x] PostgreSQL authorization evaluator for membership roles, lifecycle, public visibility and resource-scoped grants; grants cannot exceed product capabilities or transfer ownership.
 - [ ] Persisted subscription/entitlement plans, grant revocation/expiry and end-to-end API/runtime enforcement.
@@ -36,8 +40,8 @@ A milestone is complete only when implementation, tests and documentation agree.
 
 ## M2 — Sessions and presence
 - [x] First-party opaque session storage foundation: cryptographically random bearer token, SHA-256 digest at rest, expiry checks, revoked-session rejection and active-user check.
-- [ ] Connect OAuth authorization-code callback to first-party session issuance and expose authenticated session creation.
-- [ ] Refresh-token rotation, logout/revocation endpoints and session listing/management.
+- [x] Connect OAuth authorization-code callback to first-party session issuance and expose authenticated session creation.
+- [x] Logout/revocation endpoint.\n- [ ] Refresh-token rotation and session listing/management.
 - [ ] Enter/leave world workflow.
 - [ ] Presence leases and disconnect cleanup.
 - [ ] World-instance membership and reconnect rules.
