@@ -121,18 +121,22 @@ func (h OAuthLoginHandler) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ttl := h.SessionTTL
-	if ttl <= 0 || ttl > 24*time.Hour { ttl = 24*time.Hour }
-	expires := time.Now().Add(ttl)
-	sessionToken, err := h.Sessions.Create(r.Context(), userID, expires)
-	if err != nil {
-		writeIdentityError(w, http.StatusInternalServerError, "session_creation_failed")
+	if ttl <= 0 || ttl > time.Hour { ttl = DefaultAccessTokenTTL }
+	now := time.Now()
+	if rotating, ok := h.Sessions.(RefreshSessionStore); ok {
+		pair, err := rotating.CreateWithRefresh(r.Context(), userID, now.Add(ttl), now.Add(DefaultRefreshTokenTTL))
+		if err != nil { writeIdentityError(w, http.StatusInternalServerError, "session_creation_failed"); return }
+		writeIdentityJSON(w, http.StatusOK, map[string]any{
+			"access_token": pair.AccessToken, "refresh_token": pair.RefreshToken,
+			"token_type": "Bearer", "expires_at": pair.AccessExpiresAt.Format(time.RFC3339),
+			"refresh_expires_at": pair.RefreshExpiresAt.Format(time.RFC3339),
+		})
 		return
 	}
-	writeIdentityJSON(w, http.StatusOK, map[string]any{
-		"access_token": sessionToken,
-		"token_type": "Bearer",
-		"expires_at": expires.UTC().Format(time.RFC3339),
-	})
+	expires := now.Add(ttl)
+	sessionToken, err := h.Sessions.Create(r.Context(), userID, expires)
+	if err != nil { writeIdentityError(w, http.StatusInternalServerError, "session_creation_failed"); return }
+	writeIdentityJSON(w, http.StatusOK, map[string]any{"access_token": sessionToken, "token_type": "Bearer", "expires_at": expires.UTC().Format(time.RFC3339)})
 }
 
 type SessionLogoutHandler struct { Sessions SessionStore }
