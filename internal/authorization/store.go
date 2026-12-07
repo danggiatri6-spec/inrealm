@@ -25,6 +25,7 @@ func (a SQLAuthorizer) Allows(ctx context.Context, userID, worldID string, capab
 	err := a.DB.QueryRowContext(ctx, `
 		SELECT w.world_type, w.lifecycle_state, w.visibility, m.membership_role
 		FROM worlds w
+		JOIN users u ON u.id = $2 AND u.status = 'active'
 		LEFT JOIN world_memberships m
 		  ON m.world_id = w.id AND m.user_id = $2
 		WHERE w.id = $1
