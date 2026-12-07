@@ -62,7 +62,7 @@ func TestNewUserCodeHasEightBase32Characters(t *testing.T) {
 		t.Fatalf("unexpected user code format %q", code)
 	}
 	for _, ch := range normalizeUserCode(code) {
-		if !(ch >= 'A' && ch <= 'Z' || ch >= '2' && ch <= '7') {
+		if !strings.ContainsRune("0123456789ABCDEFGHJKMNPQRSTVWXYZ", ch) {
 			t.Fatalf("unexpected character %q in user code %q", ch, code)
 		}
 	}
