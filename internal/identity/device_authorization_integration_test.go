@@ -144,3 +144,28 @@ func TestDeviceAuthorizationExpiresBeforeTokenIssuance(t *testing.T) {
 		t.Fatalf("repeated poll of expired device must retain expired_token: oauth_error=%q err=%v", oauthError, err)
 	}
 }
+
+func TestDeviceAuthorizationEnforcesSlowDownAndDenial(t *testing.T) {
+	ctx, store, _ := deviceAuthorizationTestStore(t)
+	id, deviceCode, _ := createDeviceAuthorizationForTest(t, ctx, store)
+	start := time.Now()
+	_, oauthError, interval, err := store.Poll(ctx, deviceCode, "sl-hybrid-viewer", start, DefaultAccessTokenTTL, DefaultRefreshTokenTTL)
+	if err != nil || oauthError != "authorization_pending" || interval != 5 {
+		t.Fatalf("first pending poll mismatch: oauth_error=%q interval=%d err=%v", oauthError, interval, err)
+	}
+	_, oauthError, interval, err = store.Poll(ctx, deviceCode, "sl-hybrid-viewer", start.Add(time.Second), DefaultAccessTokenTTL, DefaultRefreshTokenTTL)
+	if err != nil || oauthError != "slow_down" || interval != 10 {
+		t.Fatalf("early poll must increase interval: oauth_error=%q interval=%d err=%v", oauthError, interval, err)
+	}
+	_, oauthError, interval, err = store.Poll(ctx, deviceCode, "sl-hybrid-viewer", start.Add(12*time.Second), DefaultAccessTokenTTL, DefaultRefreshTokenTTL)
+	if err != nil || oauthError != "authorization_pending" || interval != 10 {
+		t.Fatalf("client may resume after increased interval: oauth_error=%q interval=%d err=%v", oauthError, interval, err)
+	}
+	if err := store.Deny(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	_, oauthError, _, err = store.Poll(ctx, deviceCode, "sl-hybrid-viewer", start.Add(23*time.Second), DefaultAccessTokenTTL, DefaultRefreshTokenTTL)
+	if err != nil || oauthError != "access_denied" {
+		t.Fatalf("denied device must return access_denied: oauth_error=%q err=%v", oauthError, err)
+	}
+}
