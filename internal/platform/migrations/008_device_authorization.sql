@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS device_authorizations (
     CONSTRAINT device_authorization_device_hash_length CHECK (octet_length(device_code_hash) = 32),
     CONSTRAINT device_authorization_user_hash_length CHECK (octet_length(user_code_hash) = 32),
     CONSTRAINT device_authorization_status CHECK (status IN ('pending', 'approved', 'denied', 'consumed', 'expired')),
-    CONSTRAINT device_authorization_interval CHECK (interval_seconds BETWEEN 5 AND 30),
+    CONSTRAINT device_authorization_interval CHECK (interval_seconds BETWEEN 5 AND 1800),
     CONSTRAINT device_authorization_approval_binding CHECK (
         (status IN ('approved', 'consumed') AND user_id IS NOT NULL AND approved_at IS NOT NULL)
         OR status NOT IN ('approved', 'consumed')
