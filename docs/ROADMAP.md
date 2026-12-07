@@ -29,7 +29,8 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] OAuth authorization-code login/callback with one-time State, OIDC Nonce, PKCE S256 and issuer/audience/signature validation.
 - [x] OAuth callback provisions or resolves the external identity and issues a first-party opaque session; authenticated API routes accept either OIDC bearer tokens or InRealm sessions.
 - [x] Authenticated first-party session logout/revocation endpoint.
-- [x] Opaque refresh-token rotation with atomic one-time use, token-family replay detection and family-wide revocation.\n- [ ] Session listing/management, account unlink and recovery.
+- [x] Opaque refresh-token rotation with atomic one-time use, token-family replay detection and family-wide revocation.
+- [ ] Session listing/management, account unlink and recovery.
 - [x] Versioned Resident/Commercial capability profile evaluator with deny-by-default tests.
 - [x] PostgreSQL authorization evaluator for membership roles, lifecycle, public visibility and resource-scoped grants; grants cannot exceed product capabilities or transfer ownership.
 - [ ] Persisted subscription/entitlement plans, grant revocation/expiry and end-to-end API/runtime enforcement.
@@ -42,7 +43,8 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] First-party opaque session storage foundation: cryptographically random bearer token, SHA-256 digest at rest, expiry checks, revoked-session rejection and active-user check.
 - [x] Connect OAuth authorization-code callback to first-party session issuance and expose authenticated session creation.
 - [x] Logout/revocation endpoint.
-- [x] Refresh-token rotation and replay detection; reuse revokes the token family and its access session.\n- [ ] Session listing/management.
+- [x] Refresh-token rotation and replay detection; reuse revokes the token family and its access session.
+- [ ] Session listing/management.
 - [ ] Enter/leave world workflow.
 - [ ] Presence leases and disconnect cleanup.
 - [ ] World-instance membership and reconnect rules.
