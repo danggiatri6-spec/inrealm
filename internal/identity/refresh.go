@@ -46,10 +46,11 @@ func (s SQLSessionStore) RotateRefresh(ctx context.Context,raw string,accessExp,
  if !accessExp.After(time.Now())||!refreshExp.After(accessExp){return TokenPair{},errors.New("ordered future token expiries are required")}
  old:=sha256.Sum256([]byte(raw));newRefresh,rh,err:=newOpaqueToken();if err!=nil{return TokenPair{},err};newAccess,ah,err:=newOpaqueToken();if err!=nil{return TokenPair{},err}
  tx,err:=s.DB.BeginTx(ctx,nil);if err!=nil{return TokenPair{},fmt.Errorf("begin refresh rotation: %w",err)};defer tx.Rollback()
- var id,sid,family string;var revoked sql.NullTime;var expiry time.Time
- err=tx.QueryRowContext(ctx,`SELECT id::text,session_id::text,family_id::text,revoked_at,expires_at FROM session_refresh_tokens WHERE token_hash=$1 FOR UPDATE`,old[:]).Scan(&id,&sid,&family,&revoked,&expiry)
+ var id,sid,family string;var revoked sql.NullTime;var replacedByHash []byte;var expiry time.Time
+ err=tx.QueryRowContext(ctx,`SELECT id::text,session_id::text,family_id::text,revoked_at,expires_at,replaced_by_hash FROM session_refresh_tokens WHERE token_hash=$1 FOR UPDATE`,old[:]).Scan(&id,&sid,&family,&revoked,&expiry,&replacedByHash)
  if errors.Is(err,sql.ErrNoRows){return TokenPair{},ErrRefreshTokenNotFound};if err!=nil{return TokenPair{},fmt.Errorf("lock refresh token: %w",err)}
  if revoked.Valid {
+  if len(replacedByHash)==0{return TokenPair{},ErrRefreshTokenNotFound}
   if _,err=tx.ExecContext(ctx,`UPDATE session_refresh_tokens SET revoked_at=COALESCE(revoked_at,now()) WHERE family_id=$1::uuid`,family);err!=nil{return TokenPair{},fmt.Errorf("revoke reused token family: %w",err)}
   if _,err=tx.ExecContext(ctx,`UPDATE user_sessions SET revoked_at=COALESCE(revoked_at,now()) WHERE id IN (SELECT session_id FROM session_refresh_tokens WHERE family_id=$1::uuid)`,family);err!=nil{return TokenPair{},fmt.Errorf("revoke reused family sessions: %w",err)}
   if err=tx.Commit();err!=nil{return TokenPair{},fmt.Errorf("commit reuse response: %w",err)};return TokenPair{},ErrRefreshTokenReuse
