@@ -1,21 +1,27 @@
 # InRealm Backend Roadmap
 
-This roadmap separates foundational engineering from product features. A milestone is complete only when code, tests and documentation agree.
+A milestone is complete only when code, tests and documentation agree. Checked items are implemented in the repository; unchecked items are not represented as finished.
 
 ## M0 — Repository and service foundation
 - [x] Establish independent InRealm repository.
 - [x] Document platform/runtime boundaries.
-- [ ] Runnable Go HTTP service.
-- [ ] Configuration and health/readiness endpoints.
-- [ ] Unit tests and CI workflow.
+- [x] Runnable Go HTTP process.
+- [x] Health and database-readiness endpoints.
+- [x] PostgreSQL connection and embedded migration runner.
+- [x] Local PostgreSQL Docker Compose configuration.
+- [ ] Verify CI run and runtime smoke test.
 
 ## M1 — Identity and world catalog
-- [ ] User identity model and authentication integration boundary.
-- [ ] Authorization policy model and capability checks.
-- [ ] World catalog: create, read, update and lifecycle state.
-- [ ] Resident and Commercial world/space capability profiles.
-- [ ] PostgreSQL schema and migrations.
-- [ ] API contract tests.
+- [x] Initial PostgreSQL schema for users and external identity subjects.
+- [x] World catalog schema and lifecycle constraints.
+- [x] World membership roles.
+- [x] Explicit resource-scoped capability grant table.
+- [ ] Identity domain model and repository.
+- [ ] Authentication provider integration and account linking.
+- [ ] Authorization policy evaluation and tests.
+- [ ] World catalog create/read/update APIs.
+- [ ] Resident and Commercial capability profiles.
+- [ ] API contract and PostgreSQL integration tests.
 
 ## M2 — Sessions and presence
 - [ ] Create/revoke authenticated client sessions.
