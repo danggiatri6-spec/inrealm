@@ -4,7 +4,6 @@ import (
  "context"
  "crypto/sha256"
  "database/sql"
- "encoding/json"
  "errors"
  "fmt"
  "net/http"
@@ -91,4 +90,3 @@ func(h SessionManagementHandler)revokeOthers(w http.ResponseWriter,r *http.Reque
  if err:=h.Store.RevokeOtherSessions(r.Context(),p.UserID,token);err!=nil{if errors.Is(err,ErrSessionNotFound){writeIdentityError(w,http.StatusUnauthorized,"current_session_not_found");return};writeIdentityError(w,http.StatusInternalServerError,"session_revoke_failed");return}
  w.WriteHeader(http.StatusNoContent)
 }
-var _ = json.Valid
