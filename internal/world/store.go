@@ -39,6 +39,16 @@ func classifyWriteError(err error) error {
 	return err
 }
 
+const worldColumns = `id::text, slug, name, description, world_type, visibility,
+	lifecycle_state, owner_user_id::text, template_key, created_at, updated_at`
+
+func scanWorld(row interface{ Scan(...any) error }) (World, error) {
+	var w World
+	err := row.Scan(&w.ID, &w.Slug, &w.Name, &w.Description, &w.Type,
+		&w.Visibility, &w.State, &w.OwnerUserID, &w.TemplateKey, &w.CreatedAt, &w.UpdatedAt)
+	return w, err
+}
+
 func (s SQLStore) Create(ctx context.Context, ownerID string, in CreateInput) (World, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -46,16 +56,12 @@ func (s SQLStore) Create(ctx context.Context, ownerID string, in CreateInput) (W
 	}
 	defer tx.Rollback()
 
-	var w World
-	err = tx.QueryRowContext(ctx, `
-		INSERT INTO worlds (slug, name, description, world_type, owner_user_id, template_key)
-		VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''))
-		RETURNING id::text, slug, name, description, world_type, lifecycle_state,
-		          owner_user_id::text, template_key, created_at, updated_at
-	`, in.Slug, in.Name, in.Description, in.Type, ownerID, in.TemplateKey).Scan(
-		&w.ID, &w.Slug, &w.Name, &w.Description, &w.Type, &w.State,
-		&w.OwnerUserID, &w.TemplateKey, &w.CreatedAt, &w.UpdatedAt,
-	)
+	query := `
+		INSERT INTO worlds (slug, name, description, world_type, visibility, owner_user_id, template_key)
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''))
+		RETURNING ` + worldColumns
+	w, err := scanWorld(tx.QueryRowContext(ctx, query,
+		in.Slug, in.Name, in.Description, in.Type, in.Visibility, ownerID, in.TemplateKey))
 	if err != nil {
 		return World{}, fmt.Errorf("insert world: %w", classifyWriteError(err))
 	}
@@ -73,19 +79,16 @@ func (s SQLStore) Create(ctx context.Context, ownerID string, in CreateInput) (W
 }
 
 func (s SQLStore) Get(ctx context.Context, userID, worldID string) (World, error) {
-	var w World
-	err := s.DB.QueryRowContext(ctx, `
-		SELECT w.id::text, w.slug, w.name, w.description, w.world_type,
-		       w.lifecycle_state, w.owner_user_id::text, w.template_key,
-		       w.created_at, w.updated_at
+	query := `
+		SELECT w.` + worldColumns + `
 		FROM worlds w
 		WHERE w.id = $1 AND (
 			w.owner_user_id = $2 OR
 			EXISTS (SELECT 1 FROM world_memberships m WHERE m.world_id = w.id AND m.user_id = $2) OR
-			(w.world_type = 'public' AND w.lifecycle_state = 'active')
+			(w.visibility = 'public' AND w.lifecycle_state = 'active')
 		)
-	`, worldID, userID).Scan(&w.ID, &w.Slug, &w.Name, &w.Description, &w.Type,
-		&w.State, &w.OwnerUserID, &w.TemplateKey, &w.CreatedAt, &w.UpdatedAt)
+	`
+	w, err := scanWorld(s.DB.QueryRowContext(ctx, query, worldID, userID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return World{}, ErrNotFound
 	}
@@ -98,12 +101,12 @@ func (s SQLStore) Get(ctx context.Context, userID, worldID string) (World, error
 func (s SQLStore) List(ctx context.Context, userID string) ([]World, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT DISTINCT w.id::text, w.slug, w.name, w.description, w.world_type,
-		       w.lifecycle_state, w.owner_user_id::text, w.template_key,
+		       w.visibility, w.lifecycle_state, w.owner_user_id::text, w.template_key,
 		       w.created_at, w.updated_at
 		FROM worlds w
 		LEFT JOIN world_memberships m ON m.world_id = w.id AND m.user_id = $1
 		WHERE w.owner_user_id = $1 OR m.user_id = $1 OR
-		      (w.world_type = 'public' AND w.lifecycle_state = 'active')
+		      (w.visibility = 'public' AND w.lifecycle_state = 'active')
 		ORDER BY w.created_at DESC
 	`, userID)
 	if err != nil {
@@ -113,9 +116,8 @@ func (s SQLStore) List(ctx context.Context, userID string) ([]World, error) {
 
 	result := make([]World, 0)
 	for rows.Next() {
-		var w World
-		if err := rows.Scan(&w.ID, &w.Slug, &w.Name, &w.Description, &w.Type,
-			&w.State, &w.OwnerUserID, &w.TemplateKey, &w.CreatedAt, &w.UpdatedAt); err != nil {
+		w, err := scanWorld(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan world: %w", err)
 		}
 		result = append(result, w)
@@ -127,19 +129,17 @@ func (s SQLStore) List(ctx context.Context, userID string) ([]World, error) {
 }
 
 func (s SQLStore) Update(ctx context.Context, userID, worldID string, in UpdateInput) (World, error) {
-	var w World
-	err := s.DB.QueryRowContext(ctx, `
+	w, err := scanWorld(s.DB.QueryRowContext(ctx, `
 		UPDATE worlds SET
 			name = COALESCE($3, name),
 			description = COALESCE($4, description),
-			lifecycle_state = COALESCE($5, lifecycle_state),
+			visibility = COALESCE($5, visibility),
+			lifecycle_state = COALESCE($6, lifecycle_state),
 			updated_at = now()
 		WHERE id = $1 AND owner_user_id = $2
-		RETURNING id::text, slug, name, description, world_type, lifecycle_state,
-		          owner_user_id::text, template_key, created_at, updated_at
-	`, worldID, userID, in.Name, in.Description, in.State).Scan(
-		&w.ID, &w.Slug, &w.Name, &w.Description, &w.Type, &w.State,
-		&w.OwnerUserID, &w.TemplateKey, &w.CreatedAt, &w.UpdatedAt)
+		RETURNING id::text, slug, name, description, world_type, visibility,
+		          lifecycle_state, owner_user_id::text, template_key, created_at, updated_at
+	`, worldID, userID, in.Name, in.Description, in.Visibility, in.State))
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists bool
 		if checkErr := s.DB.QueryRowContext(ctx,
