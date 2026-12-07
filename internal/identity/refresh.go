@@ -66,7 +66,7 @@ func (s SQLSessionStore) RotateRefresh(ctx context.Context,raw string,accessExp,
   return TokenPair{},ErrRefreshTokenNotFound
  }
  if sessionRevoked||!sessionUnexpired{return TokenPair{},ErrRefreshTokenNotFound}
- if _,err=tx.ExecContext(ctx,`UPDATE user_sessions SET token_hash=$2,expires_at=$3,created_at=now(),last_seen_at=NULL WHERE id=$1::uuid`,sid,ah,accessExp.UTC());err!=nil{return TokenPair{},fmt.Errorf("rotate access session: %w",err)}
+ if _,err=tx.ExecContext(ctx,`UPDATE user_sessions SET token_hash=$2,expires_at=$3,last_seen_at=now() WHERE id=$1::uuid`,sid,ah,accessExp.UTC());err!=nil{return TokenPair{},fmt.Errorf("rotate access session: %w",err)}
  if _,err=tx.ExecContext(ctx,`INSERT INTO session_refresh_tokens(session_id,family_id,token_hash,expires_at) VALUES ($1::uuid,$2::uuid,$3,$4)`,sid,family,rh,refreshExp.UTC());err!=nil{return TokenPair{},fmt.Errorf("insert rotated refresh token: %w",err)}
  if _,err=tx.ExecContext(ctx,`UPDATE session_refresh_tokens SET revoked_at=now(),replaced_by_hash=$2 WHERE id=$1::uuid`,id,rh);err!=nil{return TokenPair{},fmt.Errorf("retire previous refresh token: %w",err)}
  if err=tx.Commit();err!=nil{return TokenPair{},fmt.Errorf("commit refresh rotation: %w",err)}
