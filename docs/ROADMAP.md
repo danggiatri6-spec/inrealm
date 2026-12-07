@@ -25,7 +25,7 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] OIDC discovery and signed ID-token verification: signature, issuer, audience and expiry validation through go-oidc; Bearer authentication resolves stable issuer/subject identities and creates accounts only with verified email.
 - [x] OIDC startup configuration fails closed for incomplete settings, non-HTTPS issuers, missing database or simultaneous development-header authentication.
 - [x] Authenticated identity-link API: verifies a second signed ID token from the configured OIDC issuer and links its subject only to the authenticated principal; no email-based merging.
-- [ ] Multi-issuer provider registry, OAuth authorization-code login/callback, State/Nonce, first-party session issuance endpoints, refresh rotation, logout/revocation API, account unlink and recovery.
+- [x] Multi-issuer OIDC provider registry for identity linking: explicit server-side provider keys, HTTPS issuer allowlist, independent audience verification, no client-supplied issuer URL.\n- [ ] OAuth authorization-code login/callback, State/Nonce, first-party session issuance endpoints, refresh rotation, logout/revocation API, account unlink and recovery.
 - [x] Versioned Resident/Commercial capability profile evaluator with deny-by-default tests.
 - [x] PostgreSQL authorization evaluator for membership roles, lifecycle, public visibility and resource-scoped grants; grants cannot exceed product capabilities or transfer ownership.
 - [ ] Persisted subscription/entitlement plans, grant revocation/expiry and end-to-end API/runtime enforcement.
