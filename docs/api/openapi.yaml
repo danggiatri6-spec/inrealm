@@ -22,8 +22,8 @@ paths:
           description: PostgreSQL is unavailable or not configured
   /api/v1/identity/links:
     post:
-      summary: Link another subject from the configured OIDC issuer to the authenticated account
-      description: The server verifies the submitted provider-signed ID token and derives issuer and subject from verified claims. The target user always comes from the authenticated bearer token; email equality never links accounts. This endpoint currently supports the configured issuer only.
+      summary: Link another subject from an allowlisted OIDC issuer to the authenticated account
+      description: The client selects a server-configured provider key and submits its provider-signed ID token. The server verifies signature, issuer, audience and expiry using that provider’s verifier, then derives the canonical issuer and subject from verified claims. The target user always comes from the authenticated bearer token; email equality never links accounts. Clients cannot submit issuer URLs or client IDs.
       security:
         - bearerAuth: []
       requestBody:
