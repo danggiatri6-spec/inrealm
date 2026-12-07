@@ -130,6 +130,7 @@ func main() {
 				deviceAuthorizations = deviceStore
 				identity.DeviceAuthorizationHandler{
 					Store: deviceStore,
+					ClientID: os.Getenv("INREALM_DEVICE_CLIENT_ID"),
 					PublicBaseURL: os.Getenv("INREALM_PUBLIC_BASE_URL"),
 				}.Register(mux)
 			}
