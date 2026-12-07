@@ -117,15 +117,15 @@ func (r *OIDCProviderRegistry) AuthorizationURL(providerKey, state, nonce, pkceV
 	), nil
 }
 
-func (r *OIDCProviderRegistry) ExchangeAuthorizationCode(ctx context.Context, providerKey, code, pkceVerifier string) (*VerifiedIDToken, error) {
-	if r == nil { return nil, ErrInvalidBearerToken }
+func (r *OIDCProviderRegistry) ExchangeAuthorizationCodeWithIssuer(ctx context.Context, providerKey, code, pkceVerifier string) (string, *VerifiedIDToken, error) {
+	if r == nil { return "", nil, ErrInvalidBearerToken }
 	provider, ok := r.providers[strings.TrimSpace(providerKey)]
-	if !ok || provider.oauth == nil { return nil, ErrInvalidBearerToken }
+	if !ok || provider.oauth == nil { return "", nil, ErrInvalidBearerToken }
 	token, err := provider.oauth.Exchange(ctx, code, oauth2.Verifier(pkceVerifier))
-	if err != nil { return nil, ErrInvalidBearerToken }
+	if err != nil { return "", nil, ErrInvalidBearerToken }
 	rawIDToken, ok := token.Extra("id_token").(string)
-	if !ok || strings.TrimSpace(rawIDToken) == "" { return nil, ErrInvalidBearerToken }
+	if !ok || strings.TrimSpace(rawIDToken) == "" { return "", nil, ErrInvalidBearerToken }
 	verified, err := provider.verifier.Verify(ctx, rawIDToken)
-	if err != nil { return nil, ErrInvalidBearerToken }
-	return verified, nil
+	if err != nil { return "", nil, ErrInvalidBearerToken }
+	return provider.issuer, verified, nil
 }
