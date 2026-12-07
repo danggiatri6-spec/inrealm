@@ -1,6 +1,6 @@
 module github.com/danggiatri6-spec/inrealm
 
-go 1.23
+go 1.23.0
 
 require (
 	github.com/coreos/go-oidc/v3 v3.15.0
