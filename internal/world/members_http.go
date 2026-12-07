@@ -46,7 +46,7 @@ func (h MembersHandler) add(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrNotFound): writeError(w, http.StatusNotFound, "not_found", "world not found")
 	case errors.Is(err, ErrMemberForbidden): writeError(w, http.StatusForbidden, "forbidden", "only owner or admin can manage members")
 	case errors.Is(err, ErrMemberConflict): writeError(w, http.StatusConflict, "member_exists", "user is already a world member")
-	case errors.Is(err, ErrMemberNotFound): writeError(w, http.Status404, "user_not_found", "active target user not found or cannot be assigned as owner")
+	case errors.Is(err, ErrMemberNotFound): writeError(w, http.StatusNotFound, "user_not_found", "active target user not found or cannot be assigned as owner")
 	case err != nil: writeError(w, http.StatusInternalServerError, "internal_error", "could not add member")
 	default: writeJSON(w, http.StatusCreated, member)
 	}
@@ -60,7 +60,7 @@ func (h MembersHandler) remove(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, ErrNotFound): writeError(w, http.StatusNotFound, "not_found", "world not found")
 	case errors.Is(err, ErrMemberForbidden): writeError(w, http.StatusForbidden, "forbidden", "only owner or admin can manage members")
-	case errors.Is(err, ErrMemberNotFound): writeError(w, http.Status404, "member_not_found", "member not found or owner membership is protected")
+	case errors.Is(err, ErrMemberNotFound): writeError(w, http.StatusNotFound, "member_not_found", "member not found or owner membership is protected")
 	case err != nil: writeError(w, http.StatusInternalServerError, "internal_error", "could not remove member")
 	default: w.WriteHeader(http.StatusNoContent)
 	}
