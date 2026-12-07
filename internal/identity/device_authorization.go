@@ -67,7 +67,7 @@ func newUserCode() (string, error) {
 
 func (s SQLDeviceAuthorizationStore) Create(ctx context.Context, clientID, rawDeviceCode, rawUserCode string, expiresAt time.Time, interval int) (string, error) {
 	if s.DB == nil || strings.TrimSpace(clientID) == "" || len(clientID) > 128 || strings.TrimSpace(rawDeviceCode) == "" || normalizeUserCode(rawUserCode) == "" ||
-		!expiresAt.After(time.Now()) || interval < 5 || interval > 30 {
+		!expiresAt.After(time.Now()) || interval < 5 || interval > 1800 {
 		return "", errors.New("valid device codes, future expiry and polling interval are required")
 	}
 	if _, err := s.DB.ExecContext(ctx, `DELETE FROM device_authorizations WHERE expires_at < now() - interval '1 day' AND status IN ('expired', 'denied', 'consumed')`); err != nil {
@@ -233,7 +233,7 @@ func (s SQLDeviceAuthorizationStore) Poll(ctx context.Context, rawDeviceCode, cl
 		return TokenPair{}, "expired_token", interval, ErrDeviceAuthorizationExpired
 	}
 	if lastPoll.Valid && now.Before(lastPoll.Time.Add(time.Duration(interval)*time.Second)) {
-		if interval < 30 {
+		if interval < 1800 {
 			interval += 5
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE device_authorizations SET interval_seconds=$2, last_polled_at=$3 WHERE id=$1::uuid`, id, interval, now.UTC()); err != nil {
@@ -339,7 +339,7 @@ func (h DeviceAuthorizationHandler) create(w http.ResponseWriter, r *http.Reques
 		ttl = 10 * time.Minute
 	}
 	interval := h.Interval
-	if interval < 5 || interval > 30 {
+	if interval < 5 || interval > 1800 {
 		interval = 5
 	}
 	deviceCode, _, err := newOpaqueToken()
