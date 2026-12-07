@@ -30,7 +30,8 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] OAuth callback provisions or resolves the external identity and issues a first-party opaque session; authenticated API routes accept either OIDC bearer tokens or InRealm sessions.
 - [x] Authenticated first-party session logout/revocation endpoint.
 - [x] Opaque refresh-token rotation with atomic one-time use, token-family replay detection and family-wide revocation.
-- [ ] Session listing/management, account unlink and recovery.
+- [x] First-party session listing, per-device revocation and revoke-other-sessions workflow.
+- [ ] Account unlink and recovery.
 - [x] Versioned Resident/Commercial capability profile evaluator with deny-by-default tests.
 - [x] PostgreSQL authorization evaluator for membership roles, lifecycle, public visibility and resource-scoped grants; grants cannot exceed product capabilities or transfer ownership.
 - [ ] Persisted subscription/entitlement plans, grant revocation/expiry and end-to-end API/runtime enforcement.
@@ -44,7 +45,7 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] Connect OAuth authorization-code callback to first-party session issuance and expose authenticated session creation.
 - [x] Logout/revocation endpoint.
 - [x] Refresh-token rotation and replay detection; reuse revokes the token family and its access session.
-- [ ] Session listing/management.
+- [x] Session listing, per-device revocation and revoke-other-sessions.
 - [ ] Enter/leave world workflow.
 - [ ] Presence leases and disconnect cleanup.
 - [ ] World-instance membership and reconnect rules.
