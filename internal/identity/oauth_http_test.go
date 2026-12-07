@@ -108,3 +108,20 @@ func TestOAuthLoginCallbackRequiresVerifiedEmailForNewAccount(t *testing.T) {
 	mux.ServeHTTP(rec,req)
 	if rec.Code!=http.StatusForbidden || sessions.userID!="" { t.Fatalf("unverified email must not issue session: status=%d",rec.Code) }
 }
+
+func TestOAuthCallbackRequiresBrowserBoundStateCookie(t *testing.T) {
+	stateValue := "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+	states := &fakeOAuthStates{}
+	_ = states.Create(context.Background(), stateValue, OAuthLoginState{
+		ProviderKey: "work", NonceHash: OAuthValueHash("nonce"),
+		PKCEVerifier: "verifier", ExpiresAt: time.Now().Add(time.Minute),
+	})
+	mux := http.NewServeMux()
+	(OAuthLoginHandler{Registry: &fakeOAuthFlow{}, States: states}).Register(mux)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/work/callback?state="+stateValue+"&code=auth-code", nil)
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || states.consumed {
+		t.Fatalf("callback without initiating browser cookie must not consume state: status=%d consumed=%v", rec.Code, states.consumed)
+	}
+}
