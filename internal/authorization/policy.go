@@ -3,10 +3,14 @@ package authorization
 import (
 	"sort"
 
-	"github.com/danggiatri6-spec/inrealm/internal/world"
 )
 
 const ProfileVersion = "2026-12-v1"
+
+const (
+	WorldTypeResident = "resident"
+	WorldTypeCommercial = "commercial"
+)
 
 type Role string
 
@@ -63,7 +67,7 @@ func set(values ...Capability) map[Capability]struct{} {
 
 // CapabilitiesFor returns a sorted, versioned baseline role profile.
 // Explicit database grants are evaluated separately by the authorization service.
-func CapabilitiesFor(worldType world.Type, role Role) []Capability {
+func CapabilitiesFor(worldType string, role Role) []Capability {
 	profile := profileFor(worldType)
 	if profile == nil {
 		return nil
@@ -98,7 +102,7 @@ func CapabilitiesFor(worldType world.Type, role Role) []Capability {
 	return result
 }
 
-func Allows(worldType world.Type, role Role, capability Capability) bool {
+func Allows(worldType string, role Role, capability Capability) bool {
 	for _, candidate := range CapabilitiesFor(worldType, role) {
 		if candidate == capability {
 			return true
@@ -107,11 +111,11 @@ func Allows(worldType world.Type, role Role, capability Capability) bool {
 	return false
 }
 
-func profileFor(worldType world.Type) map[Capability]struct{} {
+func profileFor(worldType string) map[Capability]struct{} {
 	switch worldType {
-	case world.TypeResident:
+	case WorldTypeResident:
 		return residentProfile
-	case world.TypeCommercial:
+	case WorldTypeCommercial:
 		return commercialProfile
 	default:
 		return nil
