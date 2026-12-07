@@ -44,7 +44,7 @@ func TestSQLStoreWorldOwnershipAndVisibility(t *testing.T) {
 	store := SQLStore{DB: db}
 	created, err := store.Create(ctx, ownerID, CreateInput{
 		Slug: "integration-" + time.Now().UTC().Format("20060102150405"),
-		Name: "Integration Garden", Type: TypePublic,
+		Name: "Integration Garden", Type: TypeResident, Visibility: VisibilityPublic,
 	})
 	if err != nil {
 		t.Fatalf("create world: %v", err)
