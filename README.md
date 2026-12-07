@@ -54,6 +54,7 @@ For local API requests, provide a pre-existing users.id value in the X-InRealm-D
 - DELETE /api/v1/worlds/{worldID}/members/{userID} — owner/admin removes a member; owner membership is protected.
 - GET /api/v1/worlds/{worldID}/scenes — list published scene packages when the caller can view the world.
 - POST /api/v1/worlds/{worldID}/scenes — world owner registers a scene package version and its HTTPS manifest URL/SHA-256.
+- PATCH /api/v1/worlds/{worldID}/scenes/{packageID} — world owner disables or republishes an immutable scene version; disabling hides it from the catalog but does not revoke already downloaded copies or external URLs.
 
 Example create request:
 
