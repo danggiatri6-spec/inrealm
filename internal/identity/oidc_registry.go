@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
 )
 
 // OIDCProviderConfig is an explicit server-side allowlist entry. Clients may
@@ -17,11 +18,14 @@ type OIDCProviderConfig struct {
 	Key string `json:"key"`
 	Issuer string `json:"issuer"`
 	ClientID string `json:"client_id"`
+	ClientSecret string `json:"client_secret,omitempty"`
+	RedirectURL string `json:"redirect_url,omitempty"`
 }
 
 type registeredOIDCProvider struct {
 	issuer string
 	verifier IDTokenVerifier
+	oauth *oauth2.Config
 }
 
 // IDTokenProviderRegistry verifies a token only against a configured provider.
@@ -62,10 +66,27 @@ func NewOIDCProviderRegistry(ctx context.Context, configs []OIDCProviderConfig) 
 		if err != nil {
 			return nil, fmt.Errorf("discover OIDC provider %q: %w", key, err)
 		}
-		registry.providers[key] = registeredOIDCProvider{
+		if (strings.TrimSpace(config.ClientSecret) == "") != (strings.TrimSpace(config.RedirectURL) == "") {
+			return nil, fmt.Errorf("OIDC provider %q must configure both client_secret and redirect_url for authorization-code login", key)
+		}
+		registered := registeredOIDCProvider{
 			issuer: issuer,
 			verifier: goOIDCTokenVerifier{verifier: provider.Verifier(&oidc.Config{ClientID: clientID})},
 		}
+		if strings.TrimSpace(config.ClientSecret) != "" {
+			redirect, parseErr := url.Parse(strings.TrimSpace(config.RedirectURL))
+			if parseErr != nil || redirect.Scheme != "https" || redirect.Host == "" || redirect.User != nil || redirect.Fragment != "" {
+				return nil, fmt.Errorf("OIDC provider %q redirect_url must be an absolute HTTPS URL without credentials or fragment", key)
+			}
+			registered.oauth = &oauth2.Config{
+				ClientID: clientID,
+				ClientSecret: strings.TrimSpace(config.ClientSecret),
+				Endpoint: provider.Endpoint(),
+				RedirectURL: redirect.String(),
+				Scopes: []string{oidc.ScopeOpenID, "email", "profile"},
+			}
+		}
+		registry.providers[key] = registered
 		issuers[issuer] = struct{}{}
 	}
 	return registry, nil
@@ -84,4 +105,27 @@ func (r *OIDCProviderRegistry) Verify(ctx context.Context, providerKey, rawIDTok
 		return "", nil, ErrInvalidBearerToken
 	}
 	return provider.issuer, token, nil
+}
+
+func (r *OIDCProviderRegistry) AuthorizationURL(providerKey, state, nonce, pkceVerifier string) (string, error) {
+	if r == nil { return "", ErrInvalidBearerToken }
+	provider, ok := r.providers[strings.TrimSpace(providerKey)]
+	if !ok || provider.oauth == nil { return "", ErrInvalidBearerToken }
+	return provider.oauth.AuthCodeURL(state,
+		oauth2.SetAuthURLParam("nonce", nonce),
+		oauth2.S256ChallengeOption(pkceVerifier),
+	), nil
+}
+
+func (r *OIDCProviderRegistry) ExchangeAuthorizationCode(ctx context.Context, providerKey, code, pkceVerifier string) (*VerifiedIDToken, error) {
+	if r == nil { return nil, ErrInvalidBearerToken }
+	provider, ok := r.providers[strings.TrimSpace(providerKey)]
+	if !ok || provider.oauth == nil { return nil, ErrInvalidBearerToken }
+	token, err := provider.oauth.Exchange(ctx, code, oauth2.Verifier(pkceVerifier))
+	if err != nil { return nil, ErrInvalidBearerToken }
+	rawIDToken, ok := token.Extra("id_token").(string)
+	if !ok || strings.TrimSpace(rawIDToken) == "" { return nil, ErrInvalidBearerToken }
+	verified, err := provider.verifier.Verify(ctx, rawIDToken)
+	if err != nil { return nil, ErrInvalidBearerToken }
+	return verified, nil
 }
