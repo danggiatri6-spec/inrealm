@@ -42,6 +42,8 @@ func TestSQLSessionStoreLifecycle(t *testing.T) {
 	if _, err := store.Create(ctx,"00000000-0000-4000-8000-000000000000",time.Now().Add(time.Hour)); !errors.Is(err,ErrIdentityInactive) {
 		t.Fatalf("missing/inactive account must not receive a session, got %v",err)
 	}
+	activeBeforeSuspend, err := store.Create(ctx,userID,time.Now().Add(time.Hour))
+	if err != nil { t.Fatalf("create session before suspension: %v",err) }
 	if _, err := db.ExecContext(ctx,"UPDATE users SET status='suspended' WHERE id=$1",userID); err != nil { t.Fatalf("suspend user: %v",err) }
-	if _, err := store.Resolve(ctx,raw); !errors.Is(err,ErrSessionNotFound) { t.Fatalf("session for suspended account must not resolve, got %v",err) }
+	if _, err := store.Resolve(ctx,activeBeforeSuspend); !errors.Is(err,ErrSessionNotFound) { t.Fatalf("session for suspended account must not resolve, got %v",err) }
 }
