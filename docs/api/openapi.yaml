@@ -401,6 +401,47 @@ paths:
           description: World not found
         "409":
           description: Scene version already exists
+  /api/v1/worlds/{worldID}/scenes/{packageID}:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: packageID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      summary: Disable or republish an immutable scene package version (world owner only)
+      description: Disabling removes the package from the published scene catalog. It does not delete previously downloaded client caches or revoke external object-store URLs.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [published, disabled]
+      responses:
+        "204":
+          description: Scene package status updated
+        "400":
+          description: Invalid world/package ID or status
+        "403":
+          description: Caller is not the world owner
+        "404":
+          description: Scene package not found
   /api/v1/worlds/{worldID}/members:
     parameters:
       - in: path
