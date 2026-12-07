@@ -23,13 +23,13 @@ type fakeIdentityStore struct {
 	created ExternalIdentity
 	createErr error
 }
-func (f *fakeIdentityStore) FindUserID(context.Context, string, string) (string,error)) { return f.userID, f.findErr }
+func (f *fakeIdentityStore) FindUserID(context.Context, string, string) (string, error) { return f.userID, f.findErr }
 func (f *fakeIdentityStore) CreateUser(_ context.Context, in ExternalIdentity) (string,error) { f.created=in; return "new-user",f.createErr }
 func (f *fakeIdentityStore) Link(context.Context, string, ExternalIdentity) error { return nil }
 
 func oidcTestToken(subject string, claims any) *oidc.IDToken {
 	raw,_ := json.Marshal(claims)
-	return &oidc.IDToken{Subject:subject, Claims:func(v any) error { return json.Unmarshal(raw,v) }}
+	return &oidc.IDToken{Subject:subject, Claims:raw}
 }
 
 func TestOIDCResolverCreatesOnlyVerifiedNewAccounts(t *testing.T) {
