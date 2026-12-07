@@ -149,14 +149,14 @@ type ScenePackageEntitlementStore interface {
 // GetScenePackageAccess checks current package publication and world lifecycle
 // before considering an owner bypass or a live entitlement grant.
 func (s SQLStore) GetScenePackageAccess(ctx context.Context, userID, worldID, packageID string) (ScenePackageAccess, error) {
-	var ownerID string
+	var ownerID, accessPolicy string
 	var published bool
 	err := s.DB.QueryRowContext(ctx, `
-		SELECT w.owner_user_id::text, (p.status = 'published' AND w.lifecycle_state = 'active')
+		SELECT w.owner_user_id::text, p.access_policy, (p.status = 'published' AND w.lifecycle_state = 'active')
 		FROM world_scene_packages p
 		JOIN worlds w ON w.id = p.world_id
 		WHERE p.id = $1 AND p.world_id = $2
-	`, packageID, worldID).Scan(&ownerID, &published)
+	`, packageID, worldID).Scan(&ownerID, &accessPolicy, &published)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ScenePackageAccess{}, ErrNotFound
 	}
@@ -168,6 +168,9 @@ func (s SQLStore) GetScenePackageAccess(ctx context.Context, userID, worldID, pa
 	}
 	if ownerID == userID {
 		return ScenePackageAccess{Allowed: true, Reason: "world_owner"}, nil
+	}
+	if accessPolicy == "world_access" {
+		return ScenePackageAccess{Allowed: true, Reason: "world_access"}, nil
 	}
 
 	var expiresAt sql.NullTime
