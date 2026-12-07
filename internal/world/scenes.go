@@ -93,7 +93,7 @@ func validateScenePackageInput(in PublishScenePackageInput) error {
 	if !sha256Pattern.MatchString(in.ManifestSHA256) { return errors.New("manifest_sha256 must be 64 lowercase hexadecimal characters") }
 	u, err := url.Parse(in.ManifestURL)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
-		u.Fragment != "" || strings.ContainsAny(in.ManifestURL, "\\\\ \\t\\r\\n") {
+		u.Fragment != "" || strings.ContainsAny(in.ManifestURL, "\\ \t\r\n") {
 		return errors.New("manifest_url must be an absolute HTTPS URL without credentials, whitespace or fragment")
 	}
 	hostname := u.Hostname()
