@@ -27,8 +27,9 @@ type fakeDeviceAuthorizationStore struct {
 	pollErr error
 }
 
-func (s *fakeDeviceAuthorizationStore) Create(_ context.Context, deviceCode, userCode string, expiry time.Time, interval int) (string, error) {
+func (s *fakeDeviceAuthorizationStore) Create(_ context.Context, clientID, deviceCode, userCode string, expiry time.Time, interval int) (string, error) {
 	s.createdDeviceCode, s.createdUserCode, s.createdExpiry, s.createdInterval = deviceCode, userCode, expiry, interval
+	_ = clientID
 	return "11111111-1111-4111-8111-111111111111", nil
 }
 func (s *fakeDeviceAuthorizationStore) LookupUserCode(_ context.Context, code string) (string, error) {
@@ -48,7 +49,7 @@ func (s *fakeDeviceAuthorizationStore) Deny(_ context.Context, id string) error 
 func (s *fakeDeviceAuthorizationStore) AllowVerificationAttempt(context.Context, string, time.Time) (bool, error) {
 	return s.allowed, nil
 }
-func (s *fakeDeviceAuthorizationStore) Poll(context.Context, string, time.Time, time.Duration, time.Duration) (TokenPair, string, int, error) {
+func (s *fakeDeviceAuthorizationStore) Poll(context.Context, string, string, time.Time, time.Duration, time.Duration) (TokenPair, string, int, error) {
 	return s.pair, s.pollError, s.pollInterval, s.pollErr
 }
 
@@ -70,9 +71,12 @@ func TestNewUserCodeHasEightBase32Characters(t *testing.T) {
 func TestDeviceAuthorizationCreateEndpoint(t *testing.T) {
 	store := &fakeDeviceAuthorizationStore{}
 	mux := http.NewServeMux()
-	(DeviceAuthorizationHandler{Store: store, PublicBaseURL: "https://inrealm.example.test"}).Register(mux)
+	(DeviceAuthorizationHandler{Store: store, ClientID: "sl-hybrid-viewer", PublicBaseURL: "https://inrealm.example.test"}).Register(mux)
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/device/code", nil))
+	createForm := url.Values{"client_id": {"sl-hybrid-viewer"}}
+	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/device/code", strings.NewReader(createForm.Encode()))
+	createReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	mux.ServeHTTP(rec, createReq)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -174,8 +178,9 @@ func TestDeviceTokenEndpointReturnsPendingErrorWithoutCaching(t *testing.T) {
 	store := &fakeDeviceAuthorizationStore{pollError: "authorization_pending", pollInterval: 5}
 	mux := http.NewServeMux()
 	(DeviceAuthorizationHandler{Store: store, PublicBaseURL: "https://inrealm.example.test"}).Register(mux)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/device/token", strings.NewReader(`{"device_code":"opaque-device-code"}`))
-	req.Header.Set("Content-Type", "application/json")
+	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": {"opaque-device-code"}, "client_id": {"sl-hybrid-viewer"}}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/device/token", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest || rec.Header().Get("Cache-Control") != "no-store" {
