@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS world_scene_entitlements (
     scene_package_id UUID NOT NULL REFERENCES world_scene_packages(id) ON DELETE CASCADE,
     source_type TEXT NOT NULL CHECK (source_type IN ('subscription', 'purchase', 'owner_grant', 'promotion')),
     source_reference TEXT NOT NULL CHECK (length(source_reference) BETWEEN 1 AND 200),
-    subscription_id UUID REFERENCES world_subscriptions(id) ON DELETE SET NULL,
+    subscription_id UUID REFERENCES world_subscriptions(id) ON DELETE CASCADE,
     starts_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at TIMESTAMPTZ,
     revoked_at TIMESTAMPTZ,
