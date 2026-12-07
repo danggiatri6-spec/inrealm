@@ -24,7 +24,7 @@ type ScenePackage struct {
 	Version string `json:"version"`
 	Name string `json:"name"`
 	Description string `json:"description"`
-	ManifestURL string `json:"manifest_url"`
+	ManifestURL string `json:"-"`
 	ManifestSHA256 string `json:"manifest_sha256"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
