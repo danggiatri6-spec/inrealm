@@ -121,7 +121,7 @@ func (r *OIDCProviderRegistry) ExchangeAuthorizationCodeWithIssuer(ctx context.C
 	if r == nil { return "", nil, ErrInvalidBearerToken }
 	provider, ok := r.providers[strings.TrimSpace(providerKey)]
 	if !ok || provider.oauth == nil { return "", nil, ErrInvalidBearerToken }
-	token, err := provider.oauth.Exchange(ctx, code, oauth2.Verifier(pkceVerifier))
+	token, err := provider.oauth.Exchange(ctx, code, oauth2.VerifierOption(pkceVerifier))
 	if err != nil { return "", nil, ErrInvalidBearerToken }
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok || strings.TrimSpace(rawIDToken) == "" { return "", nil, ErrInvalidBearerToken }
