@@ -92,15 +92,45 @@ func (s SQLIdentityStore) CreateUser(ctx context.Context, external ExternalIdent
 // Link attaches an identity only to the already-authenticated user supplied by
 // the caller. It deliberately does not search by email or merge accounts.
 func (s SQLIdentityStore) Link(ctx context.Context, userID string, external ExternalIdentity) error {
+	userID = strings.TrimSpace(userID)
 	provider, subject := strings.TrimSpace(external.Provider), strings.TrimSpace(external.Subject)
-	if provider == "" || subject == "" {
-		return errors.New("provider and subject are required")
+	if userID == "" || provider == "" || subject == "" {
+		return errors.New("user ID, provider and subject are required")
 	}
-	_, err := s.DB.ExecContext(ctx, `
+
+	// Lock the target user while linking. This prevents a concurrent suspension
+	// from racing the active-account check and ensures identities cannot be
+	// attached to disabled accounts.
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin identity link: %w", err)
+	}
+	defer tx.Rollback()
+
+	var status string
+	err = tx.QueryRowContext(ctx, `
+		SELECT status FROM users WHERE id = $1 FOR UPDATE
+	`, userID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrIdentityNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("check identity link target: %w", err)
+	}
+	if status != "active" {
+		return ErrIdentityInactive
+	}
+
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO external_identities(user_id, provider, provider_subject, email, email_verified)
 		VALUES ($1, $2, $3, NULLIF($4, ''), $5)
 	`, userID, provider, subject, strings.TrimSpace(external.Email), external.EmailVerified)
-	if err != nil { return classifyIdentityError(err) }
+	if err != nil {
+		return classifyIdentityError(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit identity link: %w", err)
+	}
 	return nil
 }
 
