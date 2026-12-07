@@ -27,7 +27,7 @@ type ScenePackage struct {
 	ManifestURL string `json:"manifest_url"`
 	ManifestSHA256 string `json:"manifest_sha256"`
 	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"id"`0
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type PublishScenePackageInput struct {
