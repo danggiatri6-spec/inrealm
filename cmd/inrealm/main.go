@@ -45,7 +45,10 @@ func main() {
 	oidcClientID := os.Getenv("INREALM_OIDC_CLIENT_ID")
 	oidcProvidersJSON := os.Getenv("INREALM_OIDC_PROVIDERS")
 	devAuth := os.Getenv("INREALM_DEV_AUTH") == "true"
-	if strings.TrimSpace(oidcProvidersJSON) != "" && (strings.TrimSpace(oidcIssuer) == "" || strings.TrimSpace(oidcClientID) == "") {\n\t\tlog.Fatal("INREALM_OIDC_PROVIDERS requires the primary INREALM_OIDC_ISSUER and INREALM_OIDC_CLIENT_ID")\n\t}\n\tif (oidcIssuer != "" || oidcClientID != "") && db == nil {
+	if strings.TrimSpace(oidcProvidersJSON) != "" && (strings.TrimSpace(oidcIssuer) == "" || strings.TrimSpace(oidcClientID) == "") {
+		log.Fatal("INREALM_OIDC_PROVIDERS requires the primary INREALM_OIDC_ISSUER and INREALM_OIDC_CLIENT_ID")
+	}
+	if (oidcIssuer != "" || oidcClientID != "") && db == nil {
 		log.Fatal("OIDC authentication requires DATABASE_URL")
 	}
 	if (oidcIssuer != "" || oidcClientID != "") && devAuth {
