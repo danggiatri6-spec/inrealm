@@ -42,11 +42,6 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		// Registered below through the shared health package.
-	})
-	_ = mux
-	mux = http.NewServeMux()
 	health.Register(mux, func() error {
 		if db == nil {
 			return errors.New("DATABASE_URL is not configured")
