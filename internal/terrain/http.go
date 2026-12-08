@@ -1,9 +1,11 @@
 package terrain
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"regexp"
@@ -14,8 +16,13 @@ import (
 
 var worldIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
+type ChunkReplicator interface {
+	PublishTerrainChunkUpdated(ctx context.Context, actorUserID, worldID string, chunkX, chunkY int32, version uint64, samplesPerSide uint32, chunkWorldSize, sampleSpacing float64) error
+}
+
 type Handler struct {
 	Store Store
+	Replicator ChunkReplicator
 }
 
 func (h Handler) Register(mux *http.ServeMux, auth identity.Authenticator) {
@@ -98,6 +105,13 @@ func (h Handler) putChunk(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not save terrain chunk")
 	default:
+		if h.Replicator != nil {
+			if err := h.Replicator.PublishTerrainChunkUpdated(r.Context(), principal.UserID, worldID, chunkX, chunkY, chunk.Version, chunk.SamplesPerSide, chunk.ChunkWorldSize, chunk.SampleSpacing); err != nil {
+				// The terrain write is already durable. Do not turn a successful write into
+				// an apparent failure that could cause a stale-version retry.
+				log.Printf("terrain chunk persisted but realtime notification failed: world=%s chunk=(%d,%d) version=%d: %v", worldID, chunkX, chunkY, chunk.Version, err)
+			}
+		}
 		writeJSON(w, http.StatusOK, chunk)
 	}
 }
