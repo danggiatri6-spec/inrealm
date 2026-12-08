@@ -45,6 +45,12 @@ func (s SQLStore) ApplyVerifiedSubscriptionEvent(ctx context.Context, in Verifie
     in.EventID = strings.TrimSpace(in.EventID)
     in.EventType = strings.TrimSpace(in.EventType)
     in.PayloadSHA256 = strings.TrimSpace(strings.ToLower(in.PayloadSHA256))
+    // PostgreSQL TIMESTAMPTZ stores microsecond precision. Normalize before both
+    // persistence and in-memory stale-event comparisons so an equal event time
+    // cannot appear older after a database round trip.
+    if !in.EventCreatedAt.IsZero() {
+        in.EventCreatedAt = in.EventCreatedAt.UTC().Truncate(time.Microsecond)
+    }
     in.Subscription.Provider = in.Provider
     in.Subscription.ProviderSubscriptionID = strings.TrimSpace(in.Subscription.ProviderSubscriptionID)
     in.Subscription.PlanCode = strings.TrimSpace(in.Subscription.PlanCode)
