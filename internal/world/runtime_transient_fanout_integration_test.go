@@ -2,7 +2,9 @@ package world
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 )
@@ -197,5 +199,125 @@ func TestPostgresTransientFanoutHydratesRemotePresenceSnapshot(t *testing.T) {
 	hubA.mu.Unlock()
 	if expiredPresence.Type != "presence.left" || avatarStillPresent {
 		t.Fatalf("remote heartbeat lease did not expire member/avatar: presence=%+v avatar_present=%v", expiredPresence, avatarStillPresent)
+	}
+}
+
+
+func TestPostgresTransientFanoutConcurrentMultiInstanceIsolation(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	hubA, hubB := NewPresenceHub(), NewPresenceHub()
+	readyA, readyB := make(chan struct{}), make(chan struct{})
+	fanoutA := &PostgresRuntimeTransientFanout{DSN: dsn, Hub: hubA, NodeID: "load-node-a", Ready: readyA}
+	fanoutB := &PostgresRuntimeTransientFanout{DSN: dsn, Hub: hubB, NodeID: "load-node-b", Ready: readyB}
+	errA, errB := make(chan error, 1), make(chan error, 1)
+	go func() { errA <- fanoutA.Run(ctx) }()
+	go func() { errB <- fanoutB.Run(ctx) }()
+	for name, ready := range map[string]<-chan struct{}{"node A": readyA, "node B": readyB} {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			t.Fatalf("%s listener did not become ready: %v", name, ctx.Err())
+		}
+	}
+
+	type expectedAvatar struct {
+		instanceID string
+		sessionID  string
+		userID     string
+	}
+	const (
+		instanceCount = 2
+		sessionsPerInstance = 6
+		framesPerSession = 10
+		workerCount = 8
+	)
+	expected := make([]expectedAvatar, 0, instanceCount*sessionsPerInstance)
+	type publication struct {
+		event PresenceEvent
+	}
+	publications := make(chan publication, instanceCount*sessionsPerInstance*framesPerSession)
+	for instance := 0; instance < instanceCount; instance++ {
+		instanceID := fmt.Sprintf("a1111111-1111-4111-8111-%012d", instance+1)
+		for session := 0; session < sessionsPerInstance; session++ {
+			sessionID := fmt.Sprintf("b2222222-2222-4222-8222-%012d", instance*sessionsPerInstance+session+1)
+			userID := fmt.Sprintf("c3333333-3333-4333-8333-%012d", instance*sessionsPerInstance+session+1)
+			expected = append(expected, expectedAvatar{instanceID: instanceID, sessionID: sessionID, userID: userID})
+			for sequence := 1; sequence <= framesPerSession; sequence++ {
+				event := PresenceEvent{
+					ProtocolVersion: runtimeProtocolVersion,
+					Type: "avatar.state",
+					WorldInstanceID: instanceID,
+					SessionID: sessionID,
+					UserID: userID,
+					Sequence: int64(sequence),
+					At: time.Now().UTC(),
+					Payload: []byte(fmt.Sprintf(`{"position":[%d,%d,%d]}`, instance, session, sequence)),
+				}
+				publications <- publication{event: event}
+			}
+		}
+	}
+	close(publications)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, instanceCount*sessionsPerInstance*framesPerSession)
+	for worker := 0; worker < workerCount; worker++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for item := range publications {
+				if err := fanoutA.Publish(ctx, item.event); err != nil {
+					errs <- err
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("publish concurrent transient frame: %v", err)
+	}
+	if t.Failed() {
+		return
+	}
+
+	deadline := time.NewTimer(8 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		hubB.mu.Lock()
+		complete := true
+		for _, item := range expected {
+			state, ok := hubB.avatarStates[item.instanceID][item.sessionID]
+			if !ok || state.Sequence != framesPerSession || state.UserID != item.userID {
+				complete = false
+				break
+			}
+		}
+		instanceA := len(hubB.avatarStates["a1111111-1111-4111-8111-000000000001"])
+		instanceB := len(hubB.avatarStates["a1111111-1111-4111-8111-000000000002"])
+		hubB.mu.Unlock()
+		if complete {
+			if instanceA != sessionsPerInstance || instanceB != sessionsPerInstance {
+				t.Fatalf("cross-instance state was mixed: instance A=%d sessions, instance B=%d sessions", instanceA, instanceB)
+			}
+			return
+		}
+		select {
+		case <-ticker.C:
+		case err := <-errB:
+			t.Fatalf("node B transient listener stopped: %v", err)
+		case <-deadline.C:
+			t.Fatal("node B did not converge to the latest avatar frame for every session across both instances")
+		case <-ctx.Done():
+			t.Fatalf("context ended before concurrent fan-out converged: %v", ctx.Err())
+		}
 	}
 }
