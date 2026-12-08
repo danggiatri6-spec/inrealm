@@ -132,7 +132,9 @@ func (s SQLStore) createRuntimeSnapshot(ctx context.Context, userID, instanceID 
 	for entityRows.Next() {
 		entity, scanErr := scanEntity(entityRows)
 		if scanErr != nil { entityRows.Close(); return RuntimeSnapshot{}, false, fmt.Errorf("scan snapshot entity: %w", scanErr) }
-		entityBytes += len(entity.Components)
+		entityJSON, marshalErr := json.Marshal(entity)
+		if marshalErr != nil { entityRows.Close(); return RuntimeSnapshot{}, false, fmt.Errorf("size snapshot entity: %w", marshalErr) }
+		entityBytes += len(entityJSON)
 		if entityBytes > runtimeSnapshotMaxBytes {
 			entityRows.Close()
 			return RuntimeSnapshot{}, false, ErrRuntimeSnapshotTooLarge
@@ -166,7 +168,7 @@ func (s SQLStore) createRuntimeSnapshot(ctx context.Context, userID, instanceID 
 			return RuntimeSnapshot{}, false, fmt.Errorf("scan snapshot terrain chunk: %w", err)
 		}
 		chunk.Elevations = json.RawMessage(elevations)
-		terrainBytes += len(chunk.Elevations)
+		terrainBytes += len(chunk.Elevations) + 128
 		if terrainBytes > runtimeSnapshotMaxBytes {
 			terrainRows.Close()
 			return RuntimeSnapshot{}, false, ErrRuntimeSnapshotTooLarge
