@@ -211,6 +211,7 @@ type PresenceEvent struct {
 	EntityID string `json:"entity_id,omitempty"`
 	Revision int64 `json:"revision,omitempty"`
 	Payload json.RawMessage `json:"payload,omitempty"`
+	OriginNodeID string `json:"origin_node_id,omitempty"`
 }
 
 type presenceClient struct {
@@ -337,7 +338,7 @@ func (h *PresenceHub) join(c *presenceClient) {
 	h.broadcast(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:c.principal.WorldInstanceID, SessionID:c.principal.SessionID, UserID:c.principal.UserID, At:time.Now().UTC()})
 }
 
-func (h *PresenceHub) leave(c *presenceClient) {
+func (h *PresenceHub) leave(c *presenceClient) bool {
 	h.mu.Lock()
 	members := h.instances[c.principal.WorldInstanceID]
 	removed := false
@@ -354,6 +355,7 @@ func (h *PresenceHub) leave(c *presenceClient) {
 	if removed {
 		h.broadcast(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.left", WorldInstanceID:c.principal.WorldInstanceID, SessionID:c.principal.SessionID, UserID:c.principal.UserID, At:time.Now().UTC()})
 	}
+	return removed
 }
 
 func (h *PresenceHub) disconnectSession(sessionID string) {
@@ -399,6 +401,32 @@ func (h *PresenceHub) publish(event PresenceEvent) {
 // called after reading the committed event from the durable event log.
 func (h *PresenceHub) publishFromDispatcher(event PresenceEvent) { h.broadcast(event) }
 
+// publishRemoteTransient applies an ephemeral event received from PostgreSQL
+// or locally accepted by the publisher. It never writes to the durable event log.
+func (h *PresenceHub) publishRemoteTransient(event PresenceEvent) {
+	if event.Type == "avatar.state" {
+		h.mu.Lock()
+		states := h.avatarStates[event.WorldInstanceID]
+		if states == nil {
+			states = make(map[string]PresenceEvent)
+			h.avatarStates[event.WorldInstanceID] = states
+		}
+		current, exists := states[event.SessionID]
+		if !exists || event.Sequence > current.Sequence {
+			states[event.SessionID] = event
+		}
+		h.mu.Unlock()
+	} else if event.Type == "presence.left" {
+		h.mu.Lock()
+		if states := h.avatarStates[event.WorldInstanceID]; states != nil {
+			delete(states, event.SessionID)
+			if len(states) == 0 { delete(h.avatarStates, event.WorldInstanceID) }
+		}
+		h.mu.Unlock()
+	}
+	h.broadcast(event)
+}
+
 func (h *PresenceHub) publishAvatarState(event PresenceEvent) {
 	h.mu.Lock()
 	states := h.avatarStates[event.WorldInstanceID]
@@ -425,6 +453,7 @@ type RuntimeHandler struct {
 	Store RuntimeStore
 	Audio RoomAudioStore
 	Hub *PresenceHub
+	Fanout RuntimeTransientFanout
 	Upgrader websocket.Upgrader
 }
 
@@ -493,7 +522,15 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 	if err != nil { return }
 	client := &presenceClient{principal:principal, conn:conn}
 	h.Hub.join(client)
-	defer func(){ h.Hub.leave(client); _ = conn.Close() }()
+	joined := PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:principal.WorldInstanceID, SessionID:principal.SessionID, UserID:principal.UserID, At:time.Now().UTC()}
+	if h.Fanout != nil { _ = h.Fanout.Publish(r.Context(), joined) }
+	defer func(){
+		if h.Hub.leave(client) && h.Fanout != nil {
+			left := PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.left", WorldInstanceID:principal.WorldInstanceID, SessionID:principal.SessionID, UserID:principal.UserID, At:time.Now().UTC()}
+			_ = h.Fanout.Publish(context.Background(), left)
+		}
+		_ = conn.Close()
+	}()
 	if h.Audio != nil {
 		state, audioErr := h.Audio.GetRoomAudioState(r.Context(), principal.UserID, instanceID)
 		if audioErr != nil { _ = conn.Close(); return }
@@ -560,6 +597,12 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 		lastPosition = input.Position
 		hasLastPosition = true
 		lastAccepted = now
-		h.Hub.publishAvatarState(event)
+		if h.Fanout != nil {
+			if err := h.Fanout.Publish(r.Context(), event); err != nil {
+				h.Hub.publishAvatarState(event)
+			}
+		} else {
+			h.Hub.publishAvatarState(event)
+		}
 	}
 }
