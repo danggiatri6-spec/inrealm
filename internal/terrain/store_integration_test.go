@@ -2,6 +2,7 @@ package terrain
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -10,6 +11,13 @@ import (
 	"github.com/danggiatri6-spec/inrealm/internal/platform"
 	"github.com/danggiatri6-spec/inrealm/internal/world"
 )
+
+
+type failingChunkEventWriter struct{}
+
+func (failingChunkEventWriter) PersistTerrainChunkUpdated(context.Context, *sql.Tx, string, Chunk) (func(), error) {
+	return nil, errors.New("simulated event persistence failure")
+}
 
 func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
@@ -68,6 +76,23 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 
 	store := SQLStore{DB: db}
 	input := PutChunkInput{
+		SamplesPerSide: 2,
+		ChunkWorldSize: 10,
+		SampleSpacing:  10,
+		Elevations:     []float64{-5, -5, -20, -20},
+	}
+	if _, err := store.PutChunkWithEvent(ctx, ownerID, created.ID, -1, 2, input, failingChunkEventWriter{}); err == nil {
+		t.Fatal("expected simulated event persistence failure")
+	}
+	var rolledBackCount int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM world_terrain_chunks WHERE world_id=$1 AND chunk_x=-1 AND chunk_y=2", created.ID).Scan(&rolledBackCount); err != nil {
+		t.Fatalf("check rolled back terrain chunk: %v", err)
+	}
+	if rolledBackCount != 0 {
+		t.Fatalf("terrain chunk count after event failure = %d, want 0", rolledBackCount)
+	}
+
+	input = PutChunkInput{
 		SamplesPerSide: 2,
 		ChunkWorldSize: 10,
 		SampleSpacing:  10,
