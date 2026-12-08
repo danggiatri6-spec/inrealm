@@ -206,6 +206,11 @@ func main() {
 		select {
 		case <-ready:
 			log.Printf("durable runtime event dispatcher initialized for node %s", nodeID)
+			go func() {
+				if err := <-dispatcherErr; err != nil && !errors.Is(err, context.Canceled) {
+					log.Fatalf("runtime event dispatcher stopped unexpectedly: %v", err)
+				}
+			}()
 		case err := <-dispatcherErr:
 			log.Fatalf("runtime event dispatcher startup failed: %v", err)
 		case <-time.After(15 * time.Second):
