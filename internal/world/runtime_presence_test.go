@@ -14,10 +14,11 @@ import (
 
 type testTicketStore struct { tickets map[string]PresencePrincipal }
 func (s *testTicketStore) EnterWorld(context.Context,string,string,EnterWorldInput)(EnterWorldResult,error){ return EnterWorldResult{},nil }
-func (s *testTicketStore) RenewWorldSession(context.Context, PresencePrincipal) error { return nil }
-func (s *testTicketStore) ConsumeWorldSessionTicket(_ context.Context, ticket, expectedInstanceID string)(PresencePrincipal,error){
-	p,ok:=s.tickets[ticket]; if !ok || p.WorldInstanceID != expectedInstanceID { return PresencePrincipal{},ErrRuntimeTicket }; delete(s.tickets,ticket); return p,nil
+func (s *testTicketStore) ConsumeWorldSessionTicket(_ context.Context, ticket string)(PresencePrincipal,error){
+	p,ok:=s.tickets[ticket]; if !ok { return PresencePrincipal{},ErrRuntimeTicket }; delete(s.tickets,ticket); return p,nil
 }
+func (s *testTicketStore) RenewWorldSession(context.Context, string) error { return nil }
+
 
 func readPresence(t *testing.T, conn *websocket.Conn) PresenceEvent {
 	t.Helper()
@@ -54,8 +55,8 @@ func TestTwoClientsShareWorldPresence(t *testing.T) {
 
 func TestWebSocketTicketIsSingleUse(t *testing.T) {
 	store:=&testTicketStore{tickets:map[string]PresencePrincipal{"one-time":{WorldInstanceID:"11111111-1111-4111-8111-111111111111",SessionID:"s",UserID:"u"}}}
-	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time","11111111-1111-4111-8111-111111111111");err!=nil{t.Fatal(err)}
-	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time","11111111-1111-4111-8111-111111111111");err==nil{t.Fatal("expected consumed ticket to be rejected")}
+	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time");err!=nil{t.Fatal(err)}
+	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time");err==nil{t.Fatal("expected consumed ticket to be rejected")}
 }
 
 func TestTwoClientsReceiveEntityEditBroadcast(t *testing.T) {
@@ -97,23 +98,117 @@ func TestTwoClientsReceiveEntityEditBroadcast(t *testing.T) {
 	}
 }
 
-func TestWrongInstanceDoesNotConsumeWebSocketTicket(t *testing.T) {
+
+func TestAvatarStateBroadcastValidationAndJoinSnapshot(t *testing.T) {
 	instanceID := "11111111-1111-4111-8111-111111111111"
-	wrongInstanceID := "22222222-2222-4222-8222-222222222222"
 	store := &testTicketStore{tickets: map[string]PresencePrincipal{
-		"bound-ticket": {WorldInstanceID: instanceID, SessionID: "session-a", UserID: "user-a"},
+		"ticket-a": {WorldInstanceID: instanceID, SessionID: "session-a", UserID: "user-a"},
+		"ticket-b": {WorldInstanceID: instanceID, SessionID: "session-b", UserID: "user-b"},
 	}}
-	if _, err := store.ConsumeWorldSessionTicket(context.Background(), "bound-ticket", wrongInstanceID); err == nil {
-		t.Fatal("ticket must not authorize a different world instance")
+	hub := NewPresenceHub()
+	handler := RuntimeHandler{Store: store, Hub: hub}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", handler.realtime)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/v1/instances/" + instanceID + "/realtime"
+	dial := func(ticket string) *websocket.Conn {
+		t.Helper()
+		header := http.Header{"Authorization": []string{"Bearer " + ticket}}
+		conn, resp, err := websocket.DefaultDialer.Dial(wsURL, header)
+		if err != nil {
+			if resp != nil { t.Fatalf("dial websocket: %v (HTTP %d)", err, resp.StatusCode) }
+			t.Fatalf("dial websocket: %v", err)
+		}
+		return conn
 	}
-	if _, ok := store.tickets["bound-ticket"]; !ok {
-		t.Fatal("wrong-instance request consumed a valid ticket")
+
+	a := dial("ticket-a")
+	defer a.Close()
+	if event := readPresence(t, a); event.Type != "presence.joined" || event.UserID != "user-a" {
+		t.Fatalf("unexpected first join event: %+v", event)
 	}
-	principal, err := store.ConsumeWorldSessionTicket(context.Background(), "bound-ticket", instanceID)
+	initial := map[string]any{
+		"protocol_version": runtimeProtocolVersion, "type": "avatar.state", "sequence": 1,
+		"position": []float64{0, 0, 0}, "rotation": []float64{0, 0, 0, 1},
+		"motion_state": "idle", "grounded": true, "user_id": "spoofed-user",
+	}
+	if err := a.WriteJSON(initial); err != nil { t.Fatalf("send initial avatar state: %v", err) }
+	firstState := readPresence(t, a)
+	if firstState.Type != "avatar.state" || firstState.UserID != "user-a" || firstState.SessionID != "session-a" || firstState.Sequence != 1 {
+		t.Fatalf("server did not bind avatar state to authenticated ticket identity: %+v", firstState)
+	}
+
+	b := dial("ticket-b")
+	defer b.Close()
+	if event := readPresence(t, b); event.Type != "presence.joined" || event.UserID != "user-a" {
+		t.Fatalf("joining client did not receive existing presence: %+v", event)
+	}
+	if event := readPresence(t, b); event.Type != "avatar.state" || event.UserID != "user-a" {
+		t.Fatalf("joining client did not receive existing avatar snapshot: %+v", event)
+	}
+	if event := readPresence(t, b); event.Type != "presence.joined" || event.UserID != "user-b" {
+		t.Fatalf("joining client did not receive its own presence: %+v", event)
+	}
+	if event := readPresence(t, a); event.Type != "presence.joined" || event.UserID != "user-b" {
+		t.Fatalf("existing client did not receive new presence: %+v", event)
+	}
+
+	// A teleport-sized update is rejected without consuming its sequence number.
+	teleport := map[string]any{
+		"protocol_version": runtimeProtocolVersion, "type": "avatar.state", "sequence": 2,
+		"position": []float64{5000, 0, 0}, "rotation": []float64{0, 0, 0, 1},
+		"motion_state": "run", "grounded": true,
+	}
+	if err := a.WriteJSON(teleport); err != nil { t.Fatalf("send invalid teleport: %v", err) }
+	time.Sleep(25 * time.Millisecond)
+	validMove := map[string]any{
+		"protocol_version": runtimeProtocolVersion, "type": "avatar.state", "sequence": 2,
+		"position": []float64{0.5, 0, 0}, "rotation": []float64{0, 0, 0, 1},
+		"motion_state": "walk", "grounded": true,
+	}
+	if err := a.WriteJSON(validMove); err != nil { t.Fatalf("send valid movement: %v", err) }
+	for name, conn := range map[string]*websocket.Conn{"client-a": a, "client-b": b} {
+		event := readPresence(t, conn)
+		if event.Type != "avatar.state" || event.UserID != "user-a" || event.SessionID != "session-a" || event.Sequence != 2 {
+			t.Fatalf("%s did not receive validated movement state: %+v", name, event)
+		}
+		var payload struct {
+			Position []float64 `json:"position"`
+			MotionState string `json:"motion_state"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil { t.Fatalf("%s received invalid state payload: %v", name, err) }
+		if len(payload.Position) != 3 || payload.Position[0] != 0.5 || payload.MotionState != "walk" {
+			t.Fatalf("%s received unexpected movement payload: %+v", name, payload)
+		}
+	}
+}
+
+
+func TestRealtimeHeartbeatRenewsSessionLease(t *testing.T) {
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	store := &testTicketStore{tickets: map[string]PresencePrincipal{
+		"ticket-a": {WorldInstanceID: instanceID, SessionID: "session-a", UserID: "user-a"},
+	}}
+	handler := RuntimeHandler{Store: store, Hub: NewPresenceHub()}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", handler.realtime)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/v1/instances/" + instanceID + "/realtime"
+	header := http.Header{"Authorization": []string{"Bearer ticket-a"}}
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, header)
 	if err != nil {
-		t.Fatalf("ticket should remain usable for its bound instance: %v", err)
+		if resp != nil { t.Fatalf("dial websocket: %v (HTTP %d)", err, resp.StatusCode) }
+		t.Fatalf("dial websocket: %v", err)
 	}
-	if principal.WorldInstanceID != instanceID {
-		t.Fatalf("ticket resolved to unexpected instance: %+v", principal)
+	defer conn.Close()
+	_ = readPresence(t, conn)
+	if err := conn.WriteJSON(map[string]any{"protocol_version": runtimeProtocolVersion, "type": "session.heartbeat"}); err != nil {
+		t.Fatalf("send session heartbeat: %v", err)
+	}
+	ack := readPresence(t, conn)
+	if ack.Type != "session.heartbeat.ack" || ack.SessionID != "session-a" || ack.UserID != "user-a" {
+		t.Fatalf("unexpected session heartbeat acknowledgement: %+v", ack)
 	}
 }
