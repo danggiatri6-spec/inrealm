@@ -138,7 +138,7 @@ func (s SQLStore) LeaveWorldSession(ctx context.Context, sessionID, userID strin
 
 	result, err := tx.ExecContext(ctx, `
 		UPDATE world_sessions
-		SET status = 'left', last_seen_at = now(), lease_expires_at = now()
+		SET status = 'left', last_seen_at = now()
 		WHERE id = $1 AND user_id = $2 AND status IN ('active', 'suspended')`,
 		sessionID, userID)
 	if err != nil { return fmt.Errorf("leave world session: %w", err) }
