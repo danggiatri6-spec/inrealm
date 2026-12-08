@@ -77,26 +77,21 @@ func validateLandMutationCells(expectedRevision int64, cells []LandCellCoordinat
 }
 
 func (s SQLLandStore) checkLandEditor(ctx context.Context, tx *sql.Tx, userID, worldID string) error {
-	var allowed bool
+	var authorizedWorldID string
 	err := tx.QueryRowContext(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM worlds w
-			WHERE w.id = $1 AND (
-				w.owner_user_id = $2 OR EXISTS(
-					SELECT 1 FROM world_memberships m
-					WHERE m.world_id = w.id AND m.user_id = $2
-					  AND m.membership_role IN ('owner', 'admin', 'editor')
-				)
+		SELECT w.id::text
+		FROM worlds w
+		WHERE w.id = $1 AND (
+			w.owner_user_id = $2 OR EXISTS(
+				SELECT 1 FROM world_memberships m
+				WHERE m.world_id = w.id AND m.user_id = $2
+				  AND m.membership_role IN ('owner', 'admin', 'editor')
 			)
-			FOR UPDATE
 		)
-	`, worldID, userID).Scan(&allowed)
-	if err != nil {
-		return fmt.Errorf("check land editor permission: %w", err)
-	}
-	if !allowed {
-		return ErrLandForbidden
-	}
+		FOR UPDATE OF w
+	`, worldID, userID).Scan(&authorizedWorldID)
+	if errors.Is(err, sql.ErrNoRows) { return ErrLandForbidden }
+	if err != nil { return fmt.Errorf("check land editor permission: %w", err) }
 	return nil
 }
 
