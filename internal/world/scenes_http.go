@@ -241,6 +241,10 @@ func (h ScenePackagesHandler) setPlanPackages(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
+	if in.PackageIDs == nil {
+		writeError(w, http.StatusBadRequest, "invalid_plan_mapping", "package_ids is required; use an empty array to clear the mapping")
+		return
+	}
 	principal, _ := identity.FromContext(r.Context())
 	store, ok := h.Packages.(WorldPlanScenePackageStore)
 	if !ok {
