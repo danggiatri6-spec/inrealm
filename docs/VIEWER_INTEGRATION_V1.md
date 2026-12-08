@@ -201,3 +201,14 @@ go test ./internal/world -run '^$' -bench '^BenchmarkPresenceHubLocalSnapshotEve
 ```
 
 This isolates PresenceHub enumeration and event-copy costs. It does not measure PostgreSQL NOTIFY throughput, multi-node recovery latency, network contention or end-to-end memory under concurrent reconnects. Those require a separate controlled PostgreSQL load test; no capacity or recovery-time SLO is claimed from this microbenchmark.
+
+
+### Opt-in PostgreSQL transient recovery load test
+
+A real LISTEN-backend disconnect/reconnect test can measure high-cardinality peer rehydration without slowing the normal CI suite. Set `DATABASE_URL` and `INREALM_RUN_TRANSIENT_LOAD_TESTS=true`; optionally set `INREALM_TRANSIENT_LOAD_SESSIONS` (1–10,000, default 1,000), then run:
+
+```sh
+INREALM_RUN_TRANSIENT_LOAD_TESTS=true INREALM_TRANSIENT_LOAD_SESSIONS=1000 go test ./internal/world -run '^TestPostgresTransientFanoutHighCardinalityReconnect$' -count=1 -v
+```
+
+The test terminates the source node's actual PostgreSQL LISTEN backend, waits for its reconnect and local snapshot re-advertisement, and records recovered sessions, elapsed time, and database-wide NOTIFY queue usage before/after. It fails if any seeded presence/avatar pair is not restored within the test deadline. This is a controlled two-process transport test, not a production-cluster capacity SLO; run multiple session sizes and repetitions against a representative PostgreSQL deployment before choosing operational limits.
