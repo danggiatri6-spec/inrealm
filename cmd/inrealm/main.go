@@ -30,6 +30,7 @@ func main() {
 	var db *sql.DB
 	var runtimeHub *world.PresenceHub
 	var runtimeFanout *world.PostgresRuntimeTransientFanout
+	var fanoutReady chan struct{}
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn != "" {
 		startupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -170,7 +171,7 @@ func main() {
 		world.Handler{Store: store}.Register(mux, auth)
 		runtimeHub = world.NewPresenceHub()
 		runtimeHub.EnableDurableEventDispatch()
-		fanoutReady := make(chan struct{})
+		fanoutReady = make(chan struct{})
 		runtimeFanout = &world.PostgresRuntimeTransientFanout{DSN: dsn, Hub: runtimeHub, Ready: fanoutReady}
 		terrain.Handler{Store: terrain.SQLStore{DB: db}, Replicator: world.TerrainReplication{DB: db, Hub: runtimeHub}}.Register(mux, auth)
 		world.MembersHandler{Store: store}.Register(mux, auth)
