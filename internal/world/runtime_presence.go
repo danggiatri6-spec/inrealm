@@ -270,7 +270,7 @@ func validateAvatarState(in AvatarStateInput, principal PresencePrincipal, lastS
 		return PresenceEvent{}, false
 	}
 	switch in.MotionState {
-	case "idle", "walk", "run", "jump", "fall", "land":
+	case "idle", "walk", "run", "jump", "fall", "land", "fly":
 	default:
 		return PresenceEvent{}, false
 	}
