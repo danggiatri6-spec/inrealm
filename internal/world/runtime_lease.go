@@ -146,3 +146,33 @@ func (s SQLStore) ReleaseRuntimeLease(ctx context.Context, lease RuntimeLease) e
 	}
 	return nil
 }
+
+// checkRuntimeLease locks the instance row and validates the fencing token.
+// Call it inside the same transaction as every authoritative Runtime Worker
+// write. The row lock serializes that write against lease takeover/release;
+// checking in a separate transaction would leave a time-of-check/time-of-use
+// race. User-authorized API mutations must not use this guard.
+func checkRuntimeLease(ctx context.Context, tx *sql.Tx, lease RuntimeLease) error {
+	if tx == nil || !uuidPattern.MatchString(lease.InstanceID) ||
+		strings.TrimSpace(lease.OwnerID) == "" || lease.Epoch < 1 {
+		return errors.New("invalid runtime lease")
+	}
+	var valid bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT true
+		FROM world_instances
+		WHERE id = $1 AND runtime_owner_id = $2 AND runtime_epoch = $3
+		  AND runtime_lease_expires_at > now() AND status = 'running'
+		FOR UPDATE
+	`, lease.InstanceID, strings.TrimSpace(lease.OwnerID), lease.Epoch).Scan(&valid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrRuntimeLeaseLost
+	}
+	if err != nil {
+		return fmt.Errorf("validate and lock runtime ownership lease: %w", err)
+	}
+	if !valid {
+		return ErrRuntimeLeaseLost
+	}
+	return nil
+}
