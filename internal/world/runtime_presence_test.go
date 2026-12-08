@@ -14,8 +14,8 @@ import (
 
 type testTicketStore struct { tickets map[string]PresencePrincipal }
 func (s *testTicketStore) EnterWorld(context.Context,string,string,EnterWorldInput)(EnterWorldResult,error){ return EnterWorldResult{},nil }
-func (s *testTicketStore) ConsumeWorldSessionTicket(_ context.Context, ticket string)(PresencePrincipal,error){
-	p,ok:=s.tickets[ticket]; if !ok { return PresencePrincipal{},ErrRuntimeTicket }; delete(s.tickets,ticket); return p,nil
+func (s *testTicketStore) ConsumeWorldSessionTicket(_ context.Context, ticket, expectedInstanceID string)(PresencePrincipal,error){
+	p,ok:=s.tickets[ticket]; if !ok || p.WorldInstanceID != expectedInstanceID { return PresencePrincipal{},ErrRuntimeTicket }; delete(s.tickets,ticket); return p,nil
 }
 
 func readPresence(t *testing.T, conn *websocket.Conn) PresenceEvent {
@@ -53,7 +53,7 @@ func TestTwoClientsShareWorldPresence(t *testing.T) {
 
 func TestWebSocketTicketIsSingleUse(t *testing.T) {
 	store:=&testTicketStore{tickets:map[string]PresencePrincipal{"one-time":{WorldInstanceID:"11111111-1111-4111-8111-111111111111",SessionID:"s",UserID:"u"}}}
-	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time");err!=nil{t.Fatal(err)}
+	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time","11111111-1111-4111-8111-111111111111");err!=nil{t.Fatal(err)}
 	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time");err==nil{t.Fatal("expected consumed ticket to be rejected")}
 }
 
@@ -93,5 +93,26 @@ func TestTwoClientsReceiveEntityEditBroadcast(t *testing.T) {
 			t.Fatalf("%s did not receive entity update: %+v",name,event)
 		}
 		if string(event.Payload) != string(payload) { t.Fatalf("%s received wrong entity payload: %s",name,event.Payload) }
+	}
+}
+
+func TestWrongInstanceDoesNotConsumeWebSocketTicket(t *testing.T) {
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	wrongInstanceID := "22222222-2222-4222-8222-222222222222"
+	store := &testTicketStore{tickets: map[string]PresencePrincipal{
+		"bound-ticket": {WorldInstanceID: instanceID, SessionID: "session-a", UserID: "user-a"},
+	}}
+	if _, err := store.ConsumeWorldSessionTicket(context.Background(), "bound-ticket", wrongInstanceID); err == nil {
+		t.Fatal("ticket must not authorize a different world instance")
+	}
+	if _, ok := store.tickets["bound-ticket"]; !ok {
+		t.Fatal("wrong-instance request consumed a valid ticket")
+	}
+	principal, err := store.ConsumeWorldSessionTicket(context.Background(), "bound-ticket", instanceID)
+	if err != nil {
+		t.Fatalf("ticket should remain usable for its bound instance: %v", err)
+	}
+	if principal.WorldInstanceID != instanceID {
+		t.Fatalf("ticket resolved to unexpected instance: %+v", principal)
 	}
 }
