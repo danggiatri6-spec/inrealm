@@ -79,32 +79,86 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 		t.Fatalf("enter world: %v", err)
 	}
 
-	hub := NewPresenceHub()
-	mux := http.NewServeMux()
+	// Enter a second session ticket for the same instance so two independent
+	// InRealm processes can each hold a local WebSocket for this instance.
+	entryB, err := worldStore.EnterWorld(ctx, ownerID, w.ID, EnterWorldInput{
+		ScenePackageID: pkg.ID, RoomKey: "terrain-http", ProtocolVersion: runtimeProtocolVersion,
+	})
+	if err != nil { t.Fatalf("enter second runtime session: %v", err) }
+
+	hubA, hubB := NewPresenceHub(), NewPresenceHub()
+	hubA.EnableDurableEventDispatch()
+	hubB.EnableDurableEventDispatch()
 	auth := identity.Authenticator{Resolver: terrainIntegrationResolver{userID: ownerID}}
+
+	muxA := http.NewServeMux()
 	terrain.Handler{
 		Store: terrain.SQLStore{DB: db},
-		Replicator: TerrainReplication{DB: db, Hub: hub},
-	}.Register(mux, auth)
-	RuntimeHandler{Store: worldStore, Hub: hub}.Register(mux, auth)
-	server := httptest.NewServer(mux)
-	defer server.Close()
+		Replicator: TerrainReplication{DB: db, Hub: hubA},
+	}.Register(muxA, auth)
+	RuntimeHandler{Store: worldStore, Hub: hubA}.Register(muxA, auth)
+	serverA := httptest.NewServer(muxA)
+	defer serverA.Close()
 
-	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") +
-		"/api/v1/instances/" + entry.WorldInstanceID + "/realtime"
-	header := http.Header{"Authorization": []string{"Bearer " + entry.WSTicket}}
-	conn, response, err := websocket.DefaultDialer.Dial(wsURL, header)
-	if err != nil {
-		if response != nil { t.Fatalf("dial runtime websocket: %v (status %s)", err, response.Status) }
-		t.Fatalf("dial runtime websocket: %v", err)
+	muxB := http.NewServeMux()
+	RuntimeHandler{Store: worldStore, Hub: hubB}.Register(muxB, auth)
+	serverB := httptest.NewServer(muxB)
+	defer serverB.Close()
+
+	dispatcherCtxA, cancelDispatcherA := context.WithCancel(ctx)
+	defer cancelDispatcherA()
+	dispatcherCtxB, cancelDispatcherB := context.WithCancel(ctx)
+	defer cancelDispatcherB()
+	dispatcherA := RuntimeEventDispatcher{DB: db, Hub: hubA, NodeID: "terrain-integration-node-a"}
+	dispatcherB := RuntimeEventDispatcher{DB: db, Hub: hubB, NodeID: "terrain-integration-node-b"}
+	go func() { _ = dispatcherA.Run(dispatcherCtxA) }()
+	go func() { _ = dispatcherB.Run(dispatcherCtxB) }()
+
+	// Wait until both independent cursors have been seeded before creating events.
+	cursorDeadline := time.Now().Add(5 * time.Second)
+	for {
+		var cursorCount int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM world_runtime_dispatch_cursors
+			WHERE instance_id=$1 AND node_id IN ('terrain-integration-node-a','terrain-integration-node-b')`,
+			entry.WorldInstanceID).Scan(&cursorCount); err != nil {
+			t.Fatalf("check dispatcher cursor initialization: %v", err)
+		}
+		if cursorCount == 2 { break }
+		if time.Now().After(cursorDeadline) { t.Fatal("timed out waiting for both dispatcher cursors") }
+		time.Sleep(10 * time.Millisecond)
 	}
-	defer conn.Close()
+
+	dial := func(serverURL, ticket string) *websocket.Conn {
+		t.Helper()
+		wsURL := "ws" + strings.TrimPrefix(serverURL, "http") +
+			"/api/v1/instances/" + entry.WorldInstanceID + "/realtime"
+		header := http.Header{"Authorization": []string{"Bearer " + ticket}}
+		conn, response, err := websocket.DefaultDialer.Dial(wsURL, header)
+		if err != nil {
+			if response != nil { t.Fatalf("dial runtime websocket: %v (status %s)", err, response.Status) }
+			t.Fatalf("dial runtime websocket: %v", err)
+		}
+		return conn
+	}
+	connA := dial(serverA.URL, entry.WSTicket)
+	defer connA.Close()
+	connB := dial(serverB.URL, entryB.WSTicket)
+	defer connB.Close()
+	_ = connA.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = connB.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var joinA, joinB PresenceEvent
+	if err := connA.ReadJSON(&joinA); err != nil || joinA.Type != "presence.joined" {
+		t.Fatalf("read node A join event: %+v, err=%v", joinA, err)
+	}
+	if err := connB.ReadJSON(&joinB); err != nil || joinB.Type != "presence.joined" {
+		t.Fatalf("read node B join event: %+v, err=%v", joinB, err)
+	}
 
 	body := `{"expected_version":0,"samples_per_side":2,"chunk_world_size":10,"sample_spacing":10,"elevations":[-12,-12,-8,-8]}`
 	req, err := http.NewRequest(http.MethodPut,
-		server.URL+"/api/v1/worlds/"+w.ID+"/terrain/chunks/-3/4", strings.NewReader(body))
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/chunks/-3/4", strings.NewReader(body))
 	if err != nil { t.Fatalf("create terrain PUT request: %v", err) }
-	response, err = server.Client().Do(req)
+	response, err = serverA.Client().Do(req)
 	if err != nil { t.Fatalf("send terrain PUT: %v", err) }
 	responseBody, _ := io.ReadAll(response.Body)
 	_ = response.Body.Close()
@@ -112,26 +166,27 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 		t.Fatalf("terrain PUT status = %d, want 200: %s", response.StatusCode, responseBody)
 	}
 
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	var receivedTerrainEvent bool
-	for !receivedTerrainEvent {
-		var event PresenceEvent
-		if err := conn.ReadJSON(&event); err != nil {
-			t.Fatalf("read terrain update websocket event: %v", err)
+	for nodeName, conn := range map[string]*websocket.Conn{"node-a": connA, "node-b": connB} {
+		var receivedTerrainEvent bool
+		for !receivedTerrainEvent {
+			var event PresenceEvent
+			if err := conn.ReadJSON(&event); err != nil {
+				t.Fatalf("%s did not receive terrain update from durable dispatcher: %v", nodeName, err)
+			}
+			if event.Type != "terrain.chunk.updated" { continue }
+			if event.WorldInstanceID != entry.WorldInstanceID || event.Sequence <= 0 {
+				t.Fatalf("%s received unexpected terrain event envelope: %+v", nodeName, event)
+			}
+			var payload terrainChunkUpdatedPayload
+			if err := json.Unmarshal(event.Payload, &payload); err != nil {
+				t.Fatalf("%s decode websocket terrain payload: %v", nodeName, err)
+			}
+			if payload.WorldID != w.ID || payload.ChunkX != -3 || payload.ChunkY != 4 ||
+				payload.TerrainVersion != 1 || !payload.FetchRequired {
+				t.Fatalf("%s received unexpected terrain payload: %+v", nodeName, payload)
+			}
+			receivedTerrainEvent = true
 		}
-		if event.Type != "terrain.chunk.updated" { continue }
-		if event.WorldInstanceID != entry.WorldInstanceID || event.Sequence <= 0 {
-			t.Fatalf("unexpected terrain event envelope: %+v", event)
-		}
-		var payload terrainChunkUpdatedPayload
-		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			t.Fatalf("decode websocket terrain payload: %v", err)
-		}
-		if payload.WorldID != w.ID || payload.ChunkX != -3 || payload.ChunkY != 4 ||
-			payload.TerrainVersion != 1 || !payload.FetchRequired {
-			t.Fatalf("unexpected websocket terrain payload: %+v", payload)
-		}
-		receivedTerrainEvent = true
 	}
 
 	var terrainVersion uint64
