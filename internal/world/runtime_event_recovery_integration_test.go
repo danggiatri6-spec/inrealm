@@ -62,6 +62,20 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 	if len(page.Events) != 2 || !page.HasMore || page.NextAfterSequence != 2 || page.LatestSequence != 3 {
 		t.Fatalf("unexpected first replay page: %+v", page)
 	}
+	if _, err := store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, 2); err != nil {
+		t.Fatalf("persist event ACK before reconnect: %v", err)
+	}
+	resumed, err := store.ResumeWorldSession(ctx, entry.SessionID, userID)
+	if err != nil { t.Fatalf("resume acknowledged session: %v", err) }
+	if resumed.LastAckServerSequence != 2 {
+		t.Fatalf("resume must return durable server ACK cursor 2, got %d", resumed.LastAckServerSequence)
+	}
+	reentered, err := store.EnterWorld(ctx, userID, world.ID, EnterWorldInput{ScenePackageID:pkg.ID, RoomKey:"main", ProtocolVersion:runtimeProtocolVersion})
+	if err != nil { t.Fatalf("re-enter acknowledged session: %v", err) }
+	if reentered.SessionID != entry.SessionID || reentered.LastAckServerSequence != 2 {
+		t.Fatalf("enter must preserve session and durable ACK cursor: %+v", reentered)
+	}
+
 	page, err = store.ReplayRuntimeEvents(ctx, entry.SessionID, userID, page.NextAfterSequence, 2)
 	if err != nil { t.Fatalf("replay second page: %v", err) }
 	if len(page.Events) != 1 || page.HasMore || page.Events[0].Sequence != 3 {
@@ -251,5 +265,18 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 	postPruneReplay, err := store.ReplayRuntimeEvents(ctx, entry.SessionID, userID, safeThrough, 10)
 	if err != nil || postPruneReplay.SnapshotRequired || len(postPruneReplay.Events) != 0 {
 		t.Fatalf("replay after acknowledged/pruned prefix should remain valid: result=%+v err=%v", postPruneReplay, err)
+	}
+
+	// Enter and Resume must return the durable server cursor. Keep this after
+	// retention assertions so it does not alter their unacknowledged precondition.
+	resumed, err := store.ResumeWorldSession(ctx, entry.SessionID, userID)
+	if err != nil { t.Fatalf("resume acknowledged session: %v", err) }
+	if resumed.LastAckServerSequence != scheduledSequence {
+		t.Fatalf("resume must return durable server ACK cursor %d, got %d", scheduledSequence, resumed.LastAckServerSequence)
+	}
+	reentered, err := store.EnterWorld(ctx, userID, world.ID, EnterWorldInput{ScenePackageID:pkg.ID, RoomKey:"main", ProtocolVersion:runtimeProtocolVersion})
+	if err != nil { t.Fatalf("re-enter acknowledged session: %v", err) }
+	if reentered.SessionID != entry.SessionID || reentered.LastAckServerSequence != scheduledSequence {
+		t.Fatalf("enter must preserve session and durable ACK cursor %d: %+v", scheduledSequence, reentered)
 	}
 }
