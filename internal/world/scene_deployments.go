@@ -63,6 +63,22 @@ type CreateSceneDeploymentInput struct {
 	MaxZ float64 `json:"max_z"`
 }
 
+type UpdateSceneDeploymentInput struct {
+	ExpectedRevision int64 `json:"expected_revision"`
+	Name *string `json:"name,omitempty"`
+	SkyboxID *string `json:"skybox_id,omitempty"`
+	GridID *string `json:"grid_id,omitempty"`
+	RegionID *string `json:"region_id,omitempty"`
+	RegionHandle *int64 `json:"region_handle,omitempty"`
+	MinX *float64 `json:"min_x,omitempty"`
+	MinY *float64 `json:"min_y,omitempty"`
+	MinZ *float64 `json:"min_z,omitempty"`
+	MaxX *float64 `json:"max_x,omitempty"`
+	MaxY *float64 `json:"max_y,omitempty"`
+	MaxZ *float64 `json:"max_z,omitempty"`
+	Status *string `json:"status,omitempty"`
+}
+
 type SceneDeploymentPosition struct {
 	GridID string
 	RegionID string
@@ -75,6 +91,7 @@ type SceneDeploymentPosition struct {
 type SceneDeploymentStore interface {
 	CreateSceneDeployment(context.Context, string, CreateSceneDeploymentInput) (SceneDeployment, error)
 	ListMySceneDeployments(context.Context, string) ([]SceneDeployment, error)
+	UpdateSceneDeployment(context.Context, string, string, UpdateSceneDeploymentInput) (SceneDeployment, error)
 	DeleteSceneDeployment(context.Context, string, string) error
 	ResolveSceneDeployment(context.Context, string, SceneDeploymentPosition) (SceneDeployment, error)
 }
@@ -170,6 +187,72 @@ func (s SQLSceneDeploymentStore) ListMySceneDeployments(ctx context.Context, use
 	}
 	if err := rows.Err(); err != nil { return nil, fmt.Errorf("iterate scene deployments: %w", err) }
 	return items, nil
+}
+
+func (s SQLSceneDeploymentStore) UpdateSceneDeployment(ctx context.Context, ownerID, deploymentID string, in UpdateSceneDeploymentInput) (SceneDeployment, error) {
+	if !uuidPattern.MatchString(deploymentID) || in.ExpectedRevision < 1 {
+		return SceneDeployment{}, ErrInvalidSceneDeployment
+	}
+	if in.Name == nil && in.SkyboxID == nil && in.GridID == nil && in.RegionID == nil &&
+		in.RegionHandle == nil && in.MinX == nil && in.MinY == nil && in.MinZ == nil &&
+		in.MaxX == nil && in.MaxY == nil && in.MaxZ == nil && in.Status == nil {
+		return SceneDeployment{}, ErrInvalidSceneDeployment
+	}
+	if in.Name != nil {
+		value := strings.TrimSpace(*in.Name)
+		if value == "" || len(value) > 120 { return SceneDeployment{}, ErrInvalidSceneDeployment }
+		in.Name = &value
+	}
+	if in.SkyboxID != nil && !uuidPattern.MatchString(*in.SkyboxID) { return SceneDeployment{}, ErrInvalidSceneDeployment }
+	if in.GridID != nil {
+		value := strings.TrimSpace(*in.GridID)
+		if !sceneDeploymentGridPattern.MatchString(value) { return SceneDeployment{}, ErrInvalidSceneDeployment }
+		in.GridID = &value
+	}
+	if in.RegionID != nil && !uuidPattern.MatchString(*in.RegionID) { return SceneDeployment{}, ErrInvalidSceneDeployment }
+	if in.RegionHandle != nil && *in.RegionHandle < 0 { return SceneDeployment{}, ErrInvalidSceneDeployment }
+	if in.Status != nil && *in.Status != "active" && *in.Status != "suspended" { return SceneDeployment{}, ErrInvalidSceneDeployment }
+	for _, value := range []*float64{in.MinX,in.MinY,in.MinZ,in.MaxX,in.MaxY,in.MaxZ} {
+		if value != nil && (math.IsNaN(*value) || math.IsInf(*value,0)) { return SceneDeployment{}, ErrInvalidSceneDeployment }
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil { return SceneDeployment{}, fmt.Errorf("begin scene deployment update: %w", err) }
+	defer tx.Rollback()
+	current, err := scanSceneDeployment(tx.QueryRowContext(ctx,
+		"SELECT "+sceneDeploymentColumns+" FROM scene_deployments WHERE id=$1 AND owner_user_id=$2 FOR UPDATE",
+		deploymentID, ownerID))
+	if errors.Is(err, sql.ErrNoRows) { return SceneDeployment{}, ErrSceneDeploymentNotFound }
+	if err != nil { return SceneDeployment{}, fmt.Errorf("load scene deployment for update: %w", err) }
+	if current.Revision != in.ExpectedRevision { return SceneDeployment{}, ErrSceneDeploymentStale }
+	if in.Name != nil { current.Name = *in.Name }
+	if in.SkyboxID != nil { current.SkyboxID = *in.SkyboxID }
+	if in.GridID != nil { current.GridID = *in.GridID }
+	if in.RegionID != nil { current.RegionID = *in.RegionID }
+	if in.RegionHandle != nil { current.RegionHandle = *in.RegionHandle }
+	if in.MinX != nil { current.MinX = *in.MinX }
+	if in.MinY != nil { current.MinY = *in.MinY }
+	if in.MinZ != nil { current.MinZ = *in.MinZ }
+	if in.MaxX != nil { current.MaxX = *in.MaxX }
+	if in.MaxY != nil { current.MaxY = *in.MaxY }
+	if in.MaxZ != nil { current.MaxZ = *in.MaxZ }
+	if in.Status != nil { current.Status = *in.Status }
+	if current.MinX < 0 || current.MinY < 0 || current.MaxX > 256 || current.MaxY > 256 ||
+		current.MinX >= current.MaxX || current.MinY >= current.MaxY || current.MinZ >= current.MaxZ {
+		return SceneDeployment{}, ErrInvalidSceneDeployment
+	}
+	query := "UPDATE scene_deployments SET name=$3, skybox_id=$4, grid_id=$5, region_id=$6, region_handle=$7, " +
+		"min_x=$8, min_y=$9, min_z=$10, max_x=$11, max_y=$12, max_z=$13, status=$14, " +
+		"revision=revision+1, updated_at=now() WHERE id=$1 AND owner_user_id=$2 AND revision=$15 RETURNING " + sceneDeploymentColumns
+	updated, err := scanSceneDeployment(tx.QueryRowContext(ctx, query, deploymentID, ownerID, current.Name,
+		current.SkyboxID, current.GridID, current.RegionID, current.RegionHandle, current.MinX,
+		current.MinY, current.MinZ, current.MaxX, current.MaxY, current.MaxZ, current.Status, in.ExpectedRevision))
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" { return SceneDeployment{}, ErrSceneDeploymentConflict }
+		return SceneDeployment{}, fmt.Errorf("update scene deployment: %w", err)
+	}
+	if err := tx.Commit(); err != nil { return SceneDeployment{}, fmt.Errorf("commit scene deployment update: %w", err) }
+	return updated, nil
 }
 
 func (s SQLSceneDeploymentStore) DeleteSceneDeployment(ctx context.Context, ownerID, deploymentID string) error {
