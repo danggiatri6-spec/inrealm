@@ -53,6 +53,7 @@ var (
 	ErrRuntimeAccess = errors.New("world runtime access denied")
 	ErrRuntimeTicket = errors.New("invalid or expired world session ticket")
 	ErrRuntimeProtocol = errors.New("unsupported runtime protocol")
+	ErrRuntimeSessionExpired = errors.New("world session lease expired")
 )
 
 func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in EnterWorldInput) (EnterWorldResult, error) {
