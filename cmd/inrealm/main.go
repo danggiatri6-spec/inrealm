@@ -195,6 +195,18 @@ func main() {
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if db != nil && runtimeHub != nil {
+		snapshotScheduler := world.RuntimeSnapshotScheduler{
+			DB: db,
+			Store: world.SQLStore{DB: db},
+			Interval: 5 * time.Minute,
+			MinimumEvents: 250,
+			BatchSize: 25,
+		}
+		go func() {
+			if err := snapshotScheduler.Run(stopCtx); err != nil && !errors.Is(err, context.Canceled) {
+				log.Fatalf("runtime snapshot scheduler stopped unexpectedly: %v", err)
+			}
+		}()
 		nodePrefix := strings.TrimSpace(os.Getenv("INREALM_NODE_ID"))
 		if nodePrefix == "" {
 			hostname, hostErr := os.Hostname()
