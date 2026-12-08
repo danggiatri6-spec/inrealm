@@ -914,24 +914,6 @@ paths:
           description: Session marked left and unused WebSocket tickets revoked
         "403":
           description: Session does not belong to the authenticated user
-  /api/v1/world-sessions/{sessionID}:
-    parameters:
-      - in: path
-        name: sessionID
-        required: true
-        schema:
-          type: string
-          format: uuid
-    delete:
-      summary: Leave the authenticated user's world session and close its realtime connection
-      security:
-        - bearerAuth: []
-        - developmentUserHeader: []
-      responses:
-        "204":
-          description: Session marked left, unused tickets revoked and active WebSocket disconnected
-        "404":
-          description: Session does not belong to the authenticated user or no longer exists
   /api/v1/worlds/{worldID}/enter:
     parameters:
       - in: path
