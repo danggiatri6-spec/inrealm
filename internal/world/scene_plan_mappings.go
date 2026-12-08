@@ -11,9 +11,10 @@ import (
 // entitlement reconciliation for a world. A world-scoped lock (rather than a
 // plan-scoped lock) also covers subscriptions that change plan codes.
 func lockSceneEntitlementWorld(ctx context.Context, tx *sql.Tx, worldID string) error {
-	if _, err := tx.ExecContext(ctx,
-		"SELECT pg_advisory_xact_lock(hashtext('inrealm-scene-entitlements'), hashtext($1))",
-		worldID); err != nil {
+	var acquired int
+	if err := tx.QueryRowContext(ctx,
+		"SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtext('inrealm-scene-entitlements'), hashtext($1))) AS world_lock",
+		worldID).Scan(&acquired); err != nil {
 		return fmt.Errorf("lock world scene entitlements: %w", err)
 	}
 	return nil
