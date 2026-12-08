@@ -29,6 +29,8 @@ func main() {
 	if addr == "" { addr = ":8080" }
 	var db *sql.DB
 	var runtimeHub *world.PresenceHub
+	var runtimeFanout *world.PostgresRuntimeTransientFanout
+	var fanoutReady chan struct{}
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn != "" {
 		startupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -169,6 +171,8 @@ func main() {
 		world.Handler{Store: store}.Register(mux, auth)
 		runtimeHub = world.NewPresenceHub()
 		runtimeHub.EnableDurableEventDispatch()
+		fanoutReady = make(chan struct{})
+		runtimeFanout = &world.PostgresRuntimeTransientFanout{DSN: dsn, Hub: runtimeHub, Ready: fanoutReady}
 		terrain.Handler{Store: terrain.SQLStore{DB: db}, Replicator: world.TerrainReplication{DB: db, Hub: runtimeHub}}.Register(mux, auth)
 		world.MembersHandler{Store: store}.Register(mux, auth)
 		world.ScenePackagesHandler{Worlds: store, Packages: store}.Register(mux, auth)
@@ -183,7 +187,7 @@ func main() {
 			log.Printf("short-lived scene download grants enabled; publish the derived Ed25519 public key to the private delivery origin")
 		}
 		world.SceneDownloadGrantHandler{Worlds: store, Packages: store, Signer: sceneGrantSigner}.Register(mux, auth)
-		world.RuntimeHandler{Store: store, Audio: store, Hub: runtimeHub}.Register(mux, auth)
+		world.RuntimeHandler{Store: store, Audio: store, Hub: runtimeHub, Fanout: runtimeFanout}.Register(mux, auth)
 		world.EntityHandler{Store: store, Hub: runtimeHub}.Register(mux, auth)
 		if quarantineRoot := strings.TrimSpace(os.Getenv("INREALM_SCENE_QUARANTINE_ROOT")); quarantineRoot != "" {
 			uploadHandler, uploadErr := scenedelivery.NewUploadHandler(quarantineRoot, scenedelivery.SQLUploadStore{DB: db})
@@ -195,6 +199,23 @@ func main() {
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if db != nil && runtimeHub != nil {
+		fanoutErr := make(chan error, 1)
+		go func() { fanoutErr <- runtimeFanout.Run(stopCtx) }()
+		select {
+		case <-fanoutReady:
+			log.Printf("cross-node runtime presence/avatar fanout is listening")
+		case err := <-fanoutErr:
+			log.Fatalf("runtime transient fanout startup failed: %v", err)
+		case <-time.After(10 * time.Second):
+			log.Fatal("runtime transient fanout did not initialize within 10 seconds")
+		case <-stopCtx.Done():
+			return
+		}
+		go func() {
+			if err := <-fanoutErr; err != nil && !errors.Is(err, context.Canceled) {
+				log.Fatalf("runtime transient fanout stopped unexpectedly: %v", err)
+			}
+		}()
 		snapshotScheduler := world.RuntimeSnapshotScheduler{
 			DB: db,
 			Store: world.SQLStore{DB: db},

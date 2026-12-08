@@ -54,6 +54,7 @@ type RuntimeSnapshot struct {
 	SnapshotFormatVersion int            `json:"snapshot_format_version"`
 	SnapshotPayload      json.RawMessage `json:"snapshot_payload"`
 	PayloadSHA256        string          `json:"payload_sha256"`
+	PayloadSHA256Wire     string          `json:"payload_sha256_wire,omitempty"`
 	CreatedAt            time.Time       `json:"created_at"`
 }
 
@@ -249,6 +250,17 @@ func (s SQLStore) GetLatestRuntimeSnapshot(ctx context.Context, sessionID, userI
 		snapshot.SnapshotPayload = json.RawMessage(canonicalStoredPayload)
 		sum := sha256.Sum256(snapshot.SnapshotPayload)
 		if hex.EncodeToString(sum[:]) != snapshot.PayloadSHA256 { continue }
+		// encoding/json compacts RawMessage when embedding it in the HTTP response.
+		// Publish a second digest over those exact wire bytes so clients can verify
+		// without reimplementing PostgreSQL jsonb canonicalization.
+		wirePayload, err := json.Marshal(snapshot.SnapshotPayload)
+		if err != nil { return RuntimeSnapshot{}, fmt.Errorf("encode runtime snapshot wire payload: %w", err) }
+		var compactPayload json.RawMessage
+		if err := json.Unmarshal(wirePayload, &compactPayload); err != nil {
+			return RuntimeSnapshot{}, fmt.Errorf("decode compact runtime snapshot wire payload: %w", err)
+		}
+		wireSum := sha256.Sum256(compactPayload)
+		snapshot.PayloadSHA256Wire = hex.EncodeToString(wireSum[:])
 		if err := rows.Err(); err != nil { return RuntimeSnapshot{}, fmt.Errorf("iterate runtime snapshots: %w", err) }
 		return snapshot, nil
 	}
