@@ -18,7 +18,11 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const runtimeProtocolVersion = 1
+const (
+	runtimeProtocolVersion = 1
+	runtimePingInterval = 25 * time.Second
+	runtimePongWait = 70 * time.Second
+)
 
 type EnterWorldInput struct {
 	ScenePackageID string `json:"scene_package_id"`
@@ -45,12 +49,14 @@ type PresencePrincipal struct {
 type RuntimeStore interface {
 	EnterWorld(context.Context, string, string, EnterWorldInput) (EnterWorldResult, error)
 	ConsumeWorldSessionTicket(context.Context, string, string) (PresencePrincipal, error)
+	RenewWorldSession(context.Context, PresencePrincipal) error
 }
 
 var (
 	ErrRuntimeAccess = errors.New("world runtime access denied")
 	ErrRuntimeTicket = errors.New("invalid or expired world session ticket")
 	ErrRuntimeProtocol = errors.New("unsupported runtime protocol")
+	ErrRuntimeSessionExpired = errors.New("world session lease expired")
 )
 
 func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in EnterWorldInput) (EnterWorldResult, error) {
@@ -147,6 +153,21 @@ func (s SQLStore) ConsumeWorldSessionTicket(ctx context.Context, token, expected
 	return p, nil
 }
 
+// RenewWorldSession extends only a currently active, unexpired session.
+// An expired session must re-enter the world and obtain a new ticket.
+func (s SQLStore) RenewWorldSession(ctx context.Context, principal PresencePrincipal) error {
+	result, err := s.DB.ExecContext(ctx, `
+		UPDATE world_sessions
+		SET last_seen_at = now(), lease_expires_at = now() + interval '90 seconds'
+		WHERE id = $1 AND instance_id = $2 AND user_id = $3
+		  AND status = 'active' AND lease_expires_at > now()`,
+		principal.SessionID, principal.WorldInstanceID, principal.UserID)
+	if err != nil { return fmt.Errorf("renew world session: %w", err) }
+	rows, err := result.RowsAffected()
+	if err != nil { return fmt.Errorf("check world session renewal: %w", err) }
+	if rows != 1 { return ErrRuntimeSessionExpired }
+	return nil
+}
 type PresenceEvent struct {
 	ProtocolVersion int `json:"protocol_version"`
 	Type string `json:"type"`
@@ -281,9 +302,28 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 	h.Hub.join(client)
 	defer func(){ h.Hub.leave(client); _ = conn.Close() }()
 	conn.SetReadLimit(1024)
-	_ = conn.SetReadDeadline(time.Now().Add(90*time.Second))
-	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(90*time.Second)) })
+	_ = conn.SetReadDeadline(time.Now().Add(runtimePongWait))
+	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(runtimePongWait)) })
+	keepAliveDone := make(chan struct{})
+	go func() {
+		defer close(keepAliveDone)
+		ticker := time.NewTicker(runtimePingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-r.Context().Done(): return
+			case <-ticker.C:
+				renewCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+				err := h.Store.RenewWorldSession(renewCtx, principal)
+				cancel()
+				if err != nil { _ = conn.Close(); return }
+				if err := conn.WriteControl(websocket.PingMessage, []byte("inrealm-keepalive"), time.Now().Add(5*time.Second)); err != nil { _ = conn.Close(); return }
+			}
+		}
+	}()
 	for {
-		if _, _, err := conn.ReadMessage(); err != nil { return }
+		if _, _, err := conn.ReadMessage(); err != nil { break }
 	}
+	_ = conn.Close()
+	<-keepAliveDone
 }
