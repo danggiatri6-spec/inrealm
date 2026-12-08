@@ -412,6 +412,7 @@ func (h RuntimeHandler) leave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "leave_failed", "could not leave world session")
 		return
 	}
+	if h.Hub != nil { h.Hub.disconnectSession(sessionID) }
 	w.WriteHeader(http.StatusNoContent)
 }
 
