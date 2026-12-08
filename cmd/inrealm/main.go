@@ -170,6 +170,7 @@ func main() {
 		store := world.SQLStore{DB: db}
 		world.Handler{Store: store}.Register(mux, auth)
 		world.CreatorSceneProjectsHandler{Store: world.SQLCreatorSceneProjectStore{DB: db}}.Register(mux, auth)
+		world.SceneClaimsHandler{Store: world.SQLStore{DB: db}}.Register(mux, auth)
 		
 		runtimeHub = world.NewPresenceHub()
 		runtimeHub.EnableDurableEventDispatch()
