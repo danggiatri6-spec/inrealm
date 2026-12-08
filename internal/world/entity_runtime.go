@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -97,6 +98,87 @@ func normalizeComponents(raw json.RawMessage) ([]byte, error) {
 	return json.Marshal(value)
 }
 
+
+// validateEntityComponents enforces the wire contract shared with the Viewer.
+// GLTF assets must be package-relative references in the same world; arbitrary
+// HTTPS URLs are deliberately rejected so Runtime data cannot direct the Viewer
+// to an untrusted host. The Scene Origin still verifies the package grant and
+// manifest membership before serving any bytes.
+func validateEntityComponents(entityType, worldID string, raw []byte) error {
+	var components map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &components); err != nil || components == nil {
+		return errors.New("components must be a JSON object")
+	}
+
+	switch entityType {
+	case "primitive":
+		var shape string
+		if value, ok := components["primitive_shape"]; ok {
+			if err := json.Unmarshal(value, &shape); err != nil {
+				return errors.New("primitive_shape must be a string")
+			}
+		} else if value, ok := components["shape"]; ok {
+			if err := json.Unmarshal(value, &shape); err != nil {
+				return errors.New("shape must be a string")
+			}
+		} else {
+			shape = "box"
+		}
+		switch shape {
+		case "box", "sphere", "cylinder", "cone", "torus":
+			return nil
+		default:
+			return errors.New("unsupported primitive shape")
+		}
+	case "gltf_instance":
+		var assetURI string
+		value, ok := components["asset_uri"]
+		if !ok || json.Unmarshal(value, &assetURI) != nil {
+			return errors.New("gltf_instance requires an asset_uri string")
+		}
+		return validateScenePackageAssetURI(assetURI, worldID)
+	default:
+		return errors.New("unsupported entity_type")
+	}
+}
+
+func validateScenePackageAssetURI(assetURI, worldID string) error {
+	if len(assetURI) == 0 || len(assetURI) > 2048 || !uuidPattern.MatchString(worldID) {
+		return errors.New("invalid scene package asset reference")
+	}
+	u, err := url.Parse(assetURI)
+	if err != nil || u.Scheme != "inrealm" || u.Host != "worlds" ||
+		u.User != nil || u.Port() != "" || u.RawQuery != "" || u.Fragment != "" ||
+		u.Opaque != "" || u.RawPath != "" || u.EscapedPath() != u.Path {
+		return errors.New("asset_uri must be a canonical inrealm scene package reference")
+	}
+	parts := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
+	if len(parts) < 6 || parts[1] != "packages" || parts[4] != "assets" ||
+		!uuidPattern.MatchString(parts[0]) || !strings.EqualFold(parts[0], worldID) ||
+		!uuidPattern.MatchString(parts[2]) || !isSafeAssetPathSegment(parts[3]) {
+		return errors.New("asset_uri must reference a package in the entity world")
+	}
+	for _, segment := range parts[5:] {
+		if !isSafeAssetPathSegment(segment) {
+			return errors.New("asset_uri contains an unsafe package-relative path")
+		}
+	}
+	return nil
+}
+
+func isSafeAssetPathSegment(segment string) bool {
+	if segment == "" || segment == "." || segment == ".." || len(segment) > 128 {
+		return false
+	}
+	for _, ch := range segment {
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' ||
+			ch >= '0' && ch <= '9' || ch == '.' || ch == '_' || ch == '-' || ch == '+') {
+			return false
+		}
+	}
+	return true
+}
+
 func scanEntity(row interface{ Scan(...any) error }) (Entity, error) {
 	var entity Entity
 	var owner sql.NullString
@@ -162,6 +244,9 @@ func (s SQLStore) CreateEntity(ctx context.Context, userID, instanceID string, i
 	defer tx.Rollback()
 	worldID, err := s.checkEntityEditor(ctx, tx, userID, instanceID)
 	if err != nil { return EntityMutation{}, err }
+	if err := validateEntityComponents(in.EntityType, worldID, components); err != nil {
+		return EntityMutation{}, err
+	}
 	entity, err := scanEntity(tx.QueryRowContext(ctx, `INSERT INTO world_entities
 		(world_id, instance_id, owner_user_id, entity_type, transform, components)
 		VALUES($1, $2, $3, $4, $5, $6) RETURNING `+entityReturning,
@@ -194,7 +279,19 @@ func (s SQLStore) UpdateEntity(ctx context.Context, userID, instanceID, entityID
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil { return EntityMutation{}, err }
 	defer tx.Rollback()
-	if _, err := s.checkEntityEditor(ctx, tx, userID, instanceID); err != nil { return EntityMutation{}, err }
+	worldID, err := s.checkEntityEditor(ctx, tx, userID, instanceID)
+	if err != nil { return EntityMutation{}, err }
+	if len(in.Components) > 0 {
+		var entityType string
+		err := tx.QueryRowContext(ctx, `SELECT entity_type FROM world_entities
+			WHERE id = $1 AND instance_id = $2 AND deleted_at IS NULL FOR UPDATE`,
+			entityID, instanceID).Scan(&entityType)
+		if errors.Is(err, sql.ErrNoRows) { return EntityMutation{}, ErrEntityNotFound }
+		if err != nil { return EntityMutation{}, err }
+		if err := validateEntityComponents(entityType, worldID, components.([]byte)); err != nil {
+			return EntityMutation{}, err
+		}
+	}
 	entity, err := scanEntity(tx.QueryRowContext(ctx, `UPDATE world_entities SET
 		transform = COALESCE($4, transform), components = COALESCE($5, components),
 		revision = revision + 1, updated_at = now()
