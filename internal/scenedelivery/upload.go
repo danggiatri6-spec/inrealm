@@ -5,9 +5,9 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"net/http"
 	"os"
@@ -57,7 +57,7 @@ func (s SQLUploadStore) CreateUploadSession(ctx context.Context, ownerID, worldI
 		return UploadSession{}, fmt.Errorf("authorize upload world: %w", err)
 	}
 	var active int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM world_scene_upload_sessions WHERE owner_user_id=$1 AND status IN ('created','uploading') AND expires_at > now()`, ownerID).Scan(&active); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM world_scene_upload_sessions WHERE world_id=$2 AND status IN ('created','uploading') AND expires_at > now()`, ownerID, worldID).Scan(&active); err != nil {
 		return UploadSession{}, fmt.Errorf("count active uploads: %w", err)
 	}
 	if active >= MaxActiveUploads { return UploadSession{}, ErrUploadLimit }
@@ -193,4 +193,3 @@ func writeUploadJSON(w http.ResponseWriter,status int,value any) {
 // Small indirection keeps response serialization centralized with the API's JSON contract.
 func jsonNewEncoder(w io.Writer) *json.Encoder { return json.NewEncoder(w) }
 
-var _ hash.Hash
