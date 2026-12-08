@@ -398,7 +398,6 @@ type RuntimeHandler struct {
 func (h RuntimeHandler) Register(mux *http.ServeMux, auth identity.Authenticator) {
 	mux.Handle("POST /api/v1/worlds/{worldID}/enter", auth.Middleware(http.HandlerFunc(h.enter)))
 	mux.Handle("POST /api/v1/sessions/{sessionID}/leave", auth.Middleware(http.HandlerFunc(h.leave)))
-	mux.Handle("DELETE /api/v1/world-sessions/{sessionID}", auth.Middleware(http.HandlerFunc(h.leaveSession)))
 	h.registerRecovery(mux, auth)
 	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", h.realtime)
 }
@@ -411,28 +410,6 @@ func (h RuntimeHandler) leave(w http.ResponseWriter, r *http.Request) {
 	if err := h.Store.LeaveWorldSession(r.Context(), sessionID, principal.UserID); err != nil {
 		if errors.Is(err, ErrRuntimeAccess) { writeError(w, http.StatusForbidden, "forbidden", "session does not belong to the authenticated user"); return }
 		writeError(w, http.StatusInternalServerError, "leave_failed", "could not leave world session")
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (h RuntimeHandler) leaveSession(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.PathValue("sessionID")
-	if !uuidPattern.MatchString(sessionID) {
-		writeError(w, http.StatusBadRequest, "invalid_session_id", "sessionID must be a UUID")
-		return
-	}
-	principal, ok := identity.FromContext(r.Context())
-	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
-		return
-	}
-	if err := h.Store.LeaveWorldSession(r.Context(), sessionID, principal.UserID); err != nil {
-		if errors.Is(err, ErrRuntimeAccess) {
-			writeError(w, http.StatusNotFound, "session_not_found", "world session was not found")
-		} else {
-			writeError(w, http.StatusInternalServerError, "runtime_leave_failed", "could not leave world")
-		}
 		return
 	}
 	if h.Hub != nil { h.Hub.disconnectSession(sessionID) }
