@@ -201,6 +201,7 @@ func (h *Handler) manifest(w http.ResponseWriter, r *http.Request) {
 	data, _, err := h.readManifest(claims)
 	if err != nil { http.Error(w, "scene manifest unavailable or invalid", http.StatusNotFound); return }
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
@@ -229,6 +230,7 @@ func (h *Handler) asset(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 	if err := hashAndRewind(file, size, expected); err != nil { http.Error(w, "asset integrity check failed", http.StatusUnprocessableEntity); return }
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
