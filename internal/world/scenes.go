@@ -32,6 +32,7 @@ type ScenePackage struct {
 }
 
 type PublishScenePackageInput struct {
+	PackageID string `json:"package_id,omitempty"`
 	SceneID string `json:"scene_id"`
 	Version string `json:"version"`
 	Name string `json:"name"`
@@ -52,12 +53,16 @@ var (
 )
 
 func validateScenePackageInput(in PublishScenePackageInput) error {
+	in.PackageID = strings.TrimSpace(in.PackageID)
 	in.SceneID = strings.TrimSpace(in.SceneID)
 	in.Version = strings.TrimSpace(in.Version)
 	in.Name = strings.TrimSpace(in.Name)
 	in.Description = strings.TrimSpace(in.Description)
 	in.ManifestURL = strings.TrimSpace(in.ManifestURL)
 	in.ManifestSHA256 = strings.TrimSpace(in.ManifestSHA256)
+	if in.PackageID != "" && !uuidPattern.MatchString(in.PackageID) {
+		return errors.New("package_id must be a UUID when provided")
+	}
 	if !sceneIDPattern.MatchString(in.SceneID) {
 		return errors.New("scene_id must be lowercase letters, digits, underscore or hyphen (max 96)")
 	}
@@ -76,19 +81,23 @@ func validateScenePackageInput(in PublishScenePackageInput) error {
 	if !sha256Pattern.MatchString(in.ManifestSHA256) {
 		return errors.New("manifest_sha256 must be 64 lowercase hexadecimal characters")
 	}
-	u, err := url.Parse(in.ManifestURL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
-		u.Fragment != "" || strings.ContainsAny(in.ManifestURL, "\\ \t\r\n") {
-		return errors.New("manifest_url must be an absolute HTTPS URL without credentials, whitespace or fragment")
-	}
-	hostname := u.Hostname()
-	if net.ParseIP(hostname) == nil && !dnsHostPattern.MatchString(hostname) {
-		return errors.New("manifest_url must contain a valid DNS hostname or IP address")
-	}
-	if port := u.Port(); port != "" {
-		portNumber, parseErr := strconv.Atoi(port)
-		if parseErr != nil || portNumber < 1 || portNumber > 65535 {
-			return errors.New("manifest_url contains an invalid port")
+	// manifest_url is retained only for legacy metadata compatibility. New
+	// privately ingested packages leave it empty and are served by scene-origin.
+	if in.ManifestURL != "" {
+		u, err := url.Parse(in.ManifestURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
+			u.Fragment != "" || strings.ContainsAny(in.ManifestURL, "\\ \t\r\n") {
+			return errors.New("manifest_url must be empty or an absolute HTTPS URL without credentials, whitespace or fragment")
+		}
+		hostname := u.Hostname()
+		if net.ParseIP(hostname) == nil && !dnsHostPattern.MatchString(hostname) {
+			return errors.New("manifest_url must contain a valid DNS hostname or IP address")
+		}
+		if port := u.Port(); port != "" {
+			portNumber, parseErr := strconv.Atoi(port)
+			if parseErr != nil || portNumber < 1 || portNumber > 65535 {
+				return errors.New("manifest_url contains an invalid port")
+			}
 		}
 	}
 	return nil
@@ -125,13 +134,13 @@ func (s SQLStore) PublishScenePackage(ctx context.Context, ownerID, worldID stri
 		return ScenePackage{}, err
 	}
 	query := "INSERT INTO world_scene_packages " +
-		"(world_id, scene_id, version, name, description, access_policy, manifest_url, manifest_sha256, published_by) " +
-		"SELECT w.id, $3, $4, $5, $6, $7, $8, $9, $2 FROM worlds w " +
+		"(id, world_id, scene_id, version, name, description, access_policy, manifest_url, manifest_sha256, published_by) " +
+		"SELECT COALESCE(NULLIF($3, '')::uuid, gen_random_uuid()), w.id, $4, $5, $6, $7, $8, $9, $10, $2 FROM worlds w " +
 		"WHERE w.id = $1 AND w.owner_user_id = $2 AND w.lifecycle_state <> 'archived' " +
 		"RETURNING id::text, world_id::text, scene_id, version, name, description, " +
 		"access_policy, manifest_url, manifest_sha256, created_at, updated_at"
 	var item ScenePackage
-	err := s.DB.QueryRowContext(ctx, query, worldID, ownerID, strings.TrimSpace(in.SceneID),
+	err := s.DB.QueryRowContext(ctx, query, worldID, ownerID, strings.TrimSpace(in.PackageID), strings.TrimSpace(in.SceneID),
 		strings.TrimSpace(in.Version), strings.TrimSpace(in.Name), strings.TrimSpace(in.Description),
 		normalizeSceneAccessPolicy(in.AccessPolicy), strings.TrimSpace(in.ManifestURL), strings.TrimSpace(in.ManifestSHA256)).Scan(
 		&item.ID, &item.WorldID, &item.SceneID, &item.Version, &item.Name, &item.Description,
