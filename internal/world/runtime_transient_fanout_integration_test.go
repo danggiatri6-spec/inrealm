@@ -113,14 +113,18 @@ func TestPostgresTransientFanoutHydratesRemotePresenceSnapshot(t *testing.T) {
 		principal: PresencePrincipal{WorldInstanceID: instanceID, SessionID: "55555555-5555-4555-8555-555555555555", UserID: "66666666-6666-4666-8666-666666666666"},
 		joinedAt: time.Now().UTC(),
 	}
-	hubB.join(remote)
 	avatar := PresenceEvent{
 		ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state", WorldInstanceID: instanceID,
 		SessionID: remote.principal.SessionID, UserID: remote.principal.UserID, Sequence: 19,
 		At: time.Now().UTC(),
 		Payload: []byte(`{"position":[4,5,6],"rotation":[0,0,0,1],"motion_state":"idle","grounded":true}`),
 	}
-	hubB.publishAvatarState(avatar)
+	// Seed the remote process's local state without a WebSocket: this test
+	// verifies the PostgreSQL request/reply transport, not socket writes.
+	hubB.mu.Lock()
+	hubB.instances[instanceID] = map[string]*presenceClient{remote.principal.SessionID: remote}
+	hubB.avatarStates[instanceID] = map[string]PresenceEvent{remote.principal.SessionID: avatar}
+	hubB.mu.Unlock()
 
 	request := PresenceEvent{
 		ProtocolVersion: runtimeProtocolVersion, Type: "presence.snapshot.request", WorldInstanceID: instanceID,
