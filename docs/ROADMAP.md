@@ -40,11 +40,12 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [ ] Optional Second Life purchase/entitlement verification adapter, only after a supported and verifiable SL-side transaction signal is identified. No external payment processor is planned for the initial product.
 - [x] Server-controlled world plan-to-scene-package mapping with transactional reconciliation of active subscription grants.
 - [x] Authenticated world-owner API for managing plan-to-package mappings.
-- [ ] Short-lived, entitlement-checked manifest/asset download authorization through a private CDN or object-storage origin (current delivery priority; independent of payment processing).
+- [x] Five-minute Ed25519-signed, package/version/digest-scoped scene download grant issuance and offline verification; access is rechecked when the grant is issued.
+- [ ] Private CDN/object-storage origin adapter that verifies grants and serves only the exact authorized manifest/assets; byte delivery is not implemented yet.
 - [x] Versioned scene package metadata catalog scoped to worlds, with authenticated visibility and owner-only publishing.
 - [x] Owner-controlled scene package lifecycle: disable and republish immutable versions; disabled versions disappear from the catalog.
 - [x] Manifest URL must be HTTPS and its SHA-256 must be supplied as catalog metadata.
-- [ ] Verify remote manifest bytes at publish time and add signed, expiring download authorization.
+- [ ] Verify remote manifest bytes at publish time and bind delivery to the published digest.
 - [ ] World lifecycle transition policy and administrative audit trail.
 - [ ] World ownership transfer workflow and audit trail.
 - [ ] World invitations with scoped, expiring and revocable tokens.

@@ -63,7 +63,6 @@ func main() {
 		log.Fatal("INREALM_DEV_AUTH cannot be enabled together with production OIDC authentication")
 	}
 	var oauthStateCipher *identity.OAuthStateCipher
-	oauthCodeFlowEnabled := false
 	if db != nil {
 		var resolver identity.Resolver
 		var oidcLinkRegistry *identity.OIDCProviderRegistry
@@ -93,7 +92,7 @@ func main() {
 				}
 				if !hasPrimary { providerConfigs = append(providerConfigs, identity.OIDCProviderConfig{Key:"primary", Issuer:oidcIssuer, ClientID:oidcClientID, ClientSecret:oidcClientSecret, RedirectURL:oidcRedirectURL}) }
 			}
-			oauthCodeFlowEnabled = false
+			oauthCodeFlowEnabled := false
 			for _, config := range providerConfigs {
 				if strings.TrimSpace(config.ClientSecret) != "" && strings.TrimSpace(config.RedirectURL) != "" {
 					oauthCodeFlowEnabled = true
@@ -124,23 +123,7 @@ func main() {
 				Registry: oidcLinkRegistry,
 				Store: oidcIdentityStore,
 			}.Register(mux, auth)
-			var deviceAuthorizations identity.DeviceAuthorizationStore
-			if oauthCodeFlowEnabled {
-				deviceStore := identity.SQLDeviceAuthorizationStore{DB: db}
-				deviceAuthorizations = deviceStore
-				identity.DeviceAuthorizationHandler{
-					Store: deviceStore,
-					ClientID: os.Getenv("INREALM_DEVICE_CLIENT_ID"),
-					PublicBaseURL: os.Getenv("INREALM_PUBLIC_BASE_URL"),
-				}.Register(mux)
-			}
-			identity.OAuthLoginHandler{
-				Registry: oidcLinkRegistry,
-				States: identity.SQLOAuthLoginStateStore{DB: db, Cipher: oauthStateCipher},
-				Identities: oidcIdentityStore,
-				Sessions: sessionStore,
-				DeviceAuthorizations: deviceAuthorizations,
-			}.Register(mux)
+			identity.OAuthLoginHandler{Registry: oidcLinkRegistry, States: identity.SQLOAuthLoginStateStore{DB: db, Cipher: oauthStateCipher}, Identities: oidcIdentityStore, Sessions: sessionStore}.Register(mux)
 		}
 		if sessionStore != nil {
 			sessionAuth := identity.Authenticator{Resolver: identity.SessionResolver{Store: sessionStore}}
@@ -156,6 +139,17 @@ func main() {
 		world.Handler{Store: store}.Register(mux, auth)
 		world.MembersHandler{Store: store}.Register(mux, auth)
 		world.ScenePackagesHandler{Worlds: store, Packages: store}.Register(mux, auth)
+
+		var sceneGrantSigner *world.SceneGrantSigner
+		if signingKey := strings.TrimSpace(os.Getenv("INREALM_SCENE_GRANT_SIGNING_KEY")); signingKey != "" {
+			var signerErr error
+			sceneGrantSigner, signerErr = world.NewSceneGrantSignerFromBase64(signingKey)
+			if signerErr != nil {
+				log.Fatalf("scene download grant signing key is invalid: %v", signerErr)
+			}
+			log.Printf("short-lived scene download grants enabled; publish the derived Ed25519 public key to the private delivery origin")
+		}
+		world.SceneDownloadGrantHandler{Worlds: store, Packages: store, Signer: sceneGrantSigner}.Register(mux, auth)
 	}
 	server := &http.Server{
 		Addr: addr, Handler: mux,
