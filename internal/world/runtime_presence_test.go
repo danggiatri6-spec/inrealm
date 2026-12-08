@@ -54,7 +54,7 @@ func TestTwoClientsShareWorldPresence(t *testing.T) {
 func TestWebSocketTicketIsSingleUse(t *testing.T) {
 	store:=&testTicketStore{tickets:map[string]PresencePrincipal{"one-time":{WorldInstanceID:"11111111-1111-4111-8111-111111111111",SessionID:"s",UserID:"u"}}}
 	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time","11111111-1111-4111-8111-111111111111");err!=nil{t.Fatal(err)}
-	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time");err==nil{t.Fatal("expected consumed ticket to be rejected")}
+	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time","11111111-1111-4111-8111-111111111111");err==nil{t.Fatal("expected consumed ticket to be rejected")}
 }
 
 func TestTwoClientsReceiveEntityEditBroadcast(t *testing.T) {
