@@ -73,7 +73,7 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [ ] Bounded queues, backpressure, reconnect and runtime-epoch resync.
 - [ ] Spatial-cell AOI and permission-aware filtering.
 - [ ] Two-or-more-client integration tests covering movement, editing, room audio, unauthorized commands, reconnect and restart.
-- [ ] Shared room-audio state read/write with revision checks and WebSocket broadcast; Viewer loads HTTPS media directly.
+- [x] Shared room-audio state read/write with revision checks, durable event sequence and WebSocket snapshot/broadcast; Viewer loads HTTPS media directly.
 
 M2, M3 and M4 are one required first-release vertical slice. Do not defer one of the three core capabilities to a later product release.
 
