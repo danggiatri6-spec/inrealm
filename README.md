@@ -14,11 +14,20 @@ The authenticated `POST /api/v1/worlds/{worldID}/scenes/{packageID}/download-gra
 
 Verified subscription-event reconciliation and plan mapping mutations are serialized per world in PostgreSQL; provider event timestamps are normalized to database microsecond precision so stale or equal-time events cannot overwrite newer state. This is dormant entitlement infrastructure and does not accept payments.
 
+The initial shared-runtime slice resolves users to one world/scene/room instance, issues single-use WebSocket tickets, maintains presence and validates/broadcasts avatar presentation state. Shared room audio has revisioned persistent state (audio_url, playing, seek_ms, volume) and is broadcast after commit. InRealm stores only the HTTPS media URL and playback cursor; the Viewer loads media directly. Avatar-state replication is a presentation synchronization layer, not yet collision-authoritative movement simulation.
+
 The architecture starts as a modular monolith and allows selected modules to become independent services when scale and operational evidence justify it.
 
 ## Local development
 
 Requirements: Go 1.23+, Docker Compose.
+
+One-command local startup (starts PostgreSQL, waits for readiness, then runs the API on loopback with local development-header authentication):
+
+- Bash: ./scripts/dev-up.sh
+- Windows PowerShell: ./scripts/dev-up.ps1
+
+The cmd/inrealm source directory is launched with go run ./cmd/inrealm (or build a binary with go build -o inrealm ./cmd/inrealm); it is not itself an executable file.
 
 Start PostgreSQL:
 
@@ -63,6 +72,9 @@ For local API requests, provide a pre-existing users.id value in the X-InRealm-D
 - DELETE /api/v1/worlds/{worldID}/members/{userID} — owner/admin removes a member; owner membership is protected.
 - GET /api/v1/worlds/{worldID}/scenes — list published scene packages when the caller can view the world.
 - POST /api/v1/worlds/{worldID}/scenes — world owner registers a scene package version, manifest SHA-256 and `world_access` or `entitlement` access policy.
+- POST /api/v1/worlds/{worldID}/enter — enter a world and receive a single-use WebSocket ticket.
+- GET /api/v1/instances/{instanceID}/audio-state — read shared room audio state.
+- PUT /api/v1/instances/{instanceID}/audio-state — update room audio state (world owner/admin, optimistic revision check).
 - POST /api/v1/worlds/{worldID}/scene-upload-sessions — create an owner-only one-use upload session (enabled only when `INREALM_SCENE_QUARANTINE_ROOT` is configured).
 - PUT /api/v1/scene-upload-sessions/{sessionID}/content — stream one opaque archive into quarantine; returns byte count and SHA-256, not a published scene.
 - GET /api/v1/worlds/{worldID}/scenes/{packageID}/access — evaluate the authenticated user's scene access.
@@ -101,6 +113,7 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 - [Development roadmap](docs/ROADMAP.md)
 - [Private scene delivery v1 security contract](docs/SCENE_DELIVERY_V1.md)
 - [Private scene origin filesystem adapter](docs/PRIVATE_SCENE_ORIGIN_V1.md)
+- [Viewer HTTP/WebSocket integration protocol v1](docs/VIEWER_INTEGRATION_V1.md)
 - [ADR 0001: Modular monolith](docs/decisions/0001-modular-monolith.md)
 - [ADR 0002: PostgreSQL system of record](docs/decisions/0002-postgresql-system-of-record.md)
 

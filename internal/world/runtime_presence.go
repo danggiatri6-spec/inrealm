@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -18,11 +19,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const (
-	runtimeProtocolVersion = 1
-	runtimePingInterval = 25 * time.Second
-	runtimePongWait = 70 * time.Second
-)
+const runtimeProtocolVersion = 1
 
 type EnterWorldInput struct {
 	ScenePackageID string `json:"scene_package_id"`
@@ -50,6 +47,7 @@ type RuntimeStore interface {
 	EnterWorld(context.Context, string, string, EnterWorldInput) (EnterWorldResult, error)
 	ConsumeWorldSessionTicket(context.Context, string, string) (PresencePrincipal, error)
 	RenewWorldSession(context.Context, PresencePrincipal) error
+	LeaveWorldSession(context.Context, string, string) error
 }
 
 var (
@@ -107,6 +105,7 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 			status = CASE WHEN world_instances.status = 'sleeping' THEN 'running' ELSE world_instances.status END
 		RETURNING id::text, runtime_epoch`, worldID, in.ScenePackageID, in.RoomKey).Scan(&instanceID, &epoch)
 	if err != nil { return EnterWorldResult{}, fmt.Errorf("resolve world instance: %w", err) }
+	if _, err := tx.ExecContext(ctx, `INSERT INTO world_instance_audio_state(instance_id) VALUES($1) ON CONFLICT (instance_id) DO NOTHING`, instanceID); err != nil { return EnterWorldResult{}, fmt.Errorf("initialize room audio state: %w", err) }
 
 	var sessionID string
 	err = tx.QueryRowContext(ctx, `
@@ -133,6 +132,40 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 	}, nil
 }
 
+func (s SQLStore) LeaveWorldSession(ctx context.Context, sessionID, userID string) error {
+ tx, err := s.DB.BeginTx(ctx, nil)
+ if err != nil { return fmt.Errorf("begin world session leave: %w", err) }
+ defer tx.Rollback()
+ var ownerID, status string
+ err = tx.QueryRowContext(ctx, `SELECT user_id::text, status FROM world_sessions WHERE id = $1 FOR UPDATE`, sessionID).Scan(&ownerID, &status)
+ if errors.Is(err, sql.ErrNoRows) { return ErrRuntimeAccess }
+ if err != nil { return fmt.Errorf("load world session for leave: %w", err) }
+ if ownerID != userID { return ErrRuntimeAccess }
+ if status == "left" { return tx.Commit() }
+ if status != "active" && status != "suspended" { return ErrRuntimeAccess }
+ if _, err := tx.ExecContext(ctx, `UPDATE world_sessions SET status = 'left', last_seen_at = now(), lease_expires_at = now() WHERE id = $1 AND user_id = $2`, sessionID, userID); err != nil {
+  return fmt.Errorf("mark world session left: %w", err)
+ }
+ if _, err := tx.ExecContext(ctx, `UPDATE world_session_tickets SET revoked_at = now() WHERE session_id = $1 AND consumed_at IS NULL AND revoked_at IS NULL`, sessionID); err != nil {
+  return fmt.Errorf("revoke outstanding world session tickets: %w", err)
+ }
+ if err := tx.Commit(); err != nil { return fmt.Errorf("commit world session leave: %w", err) }
+ return nil
+}
+
+func (s SQLStore) RenewWorldSession(ctx context.Context, principal PresencePrincipal) error {
+	result, err := s.DB.ExecContext(ctx, `UPDATE world_sessions
+		SET last_seen_at = now(), lease_expires_at = now() + interval '90 seconds'
+		WHERE id = $1 AND instance_id = $2 AND user_id = $3
+		  AND status = 'active' AND lease_expires_at > now()`,
+		principal.SessionID, principal.WorldInstanceID, principal.UserID)
+	if err != nil { return fmt.Errorf("renew world session: %w", err) }
+	count, err := result.RowsAffected()
+	if err != nil { return fmt.Errorf("read renewed world session count: %w", err) }
+	if count != 1 { return ErrRuntimeSessionExpired }
+	return nil
+}
+
 func (s SQLStore) ConsumeWorldSessionTicket(ctx context.Context, token, expectedInstanceID string) (PresencePrincipal, error) {
 	if token == "" || len(token) > 128 { return PresencePrincipal{}, ErrRuntimeTicket }
 	hash := sha256.Sum256([]byte(token))
@@ -151,29 +184,17 @@ func (s SQLStore) ConsumeWorldSessionTicket(ctx context.Context, token, expected
 		&p.WorldInstanceID, &p.SessionID, &p.UserID)
 	if errors.Is(err, sql.ErrNoRows) { return PresencePrincipal{}, ErrRuntimeTicket }
 	if err != nil { return PresencePrincipal{}, fmt.Errorf("consume websocket ticket: %w", err) }
-	if _, err := tx.ExecContext(ctx, `UPDATE world_sessions SET last_seen_at = now(),
-		lease_expires_at = now() + interval '90 seconds' WHERE id = $1`, p.SessionID); err != nil {
-		return PresencePrincipal{}, fmt.Errorf("renew world session: %w", err)
-	}
+	renewed, err := tx.ExecContext(ctx, `UPDATE world_sessions SET last_seen_at = now(),
+		lease_expires_at = now() + interval '90 seconds'
+		WHERE id = $1 AND instance_id = $2 AND user_id = $3
+		  AND status = 'active' AND lease_expires_at > now()`,
+		p.SessionID, p.WorldInstanceID, p.UserID)
+	if err != nil { return PresencePrincipal{}, fmt.Errorf("renew world session: %w", err) }
+	if count, err := renewed.RowsAffected(); err != nil { return PresencePrincipal{}, err } else if count != 1 { return PresencePrincipal{}, ErrRuntimeTicket }
 	if err := tx.Commit(); err != nil { return PresencePrincipal{}, err }
 	return p, nil
 }
 
-// RenewWorldSession extends only a currently active, unexpired session.
-// An expired session must re-enter the world and obtain a new ticket.
-func (s SQLStore) RenewWorldSession(ctx context.Context, principal PresencePrincipal) error {
-	result, err := s.DB.ExecContext(ctx, `
-		UPDATE world_sessions
-		SET last_seen_at = now(), lease_expires_at = now() + interval '90 seconds'
-		WHERE id = $1 AND instance_id = $2 AND user_id = $3
-		  AND status = 'active' AND lease_expires_at > now()`,
-		principal.SessionID, principal.WorldInstanceID, principal.UserID)
-	if err != nil { return fmt.Errorf("renew world session: %w", err) }
-	rows, err := result.RowsAffected()
-	if err != nil { return fmt.Errorf("check world session renewal: %w", err) }
-	if rows != 1 { return ErrRuntimeSessionExpired }
-	return nil
-}
 type PresenceEvent struct {
 	ProtocolVersion int `json:"protocol_version"`
 	Type string `json:"type"`
@@ -193,6 +214,84 @@ type presenceClient struct {
 	writeMu sync.Mutex
 }
 
+type AvatarStateInput struct {
+	ProtocolVersion int       `json:"protocol_version"`
+	Type            string    `json:"type"`
+	Sequence        uint64    `json:"sequence"`
+	Position        [3]float64 `json:"position"`
+	Rotation        [4]float64 `json:"rotation"`
+	MotionState     string    `json:"motion_state"`
+	Grounded        bool      `json:"grounded"`
+}
+
+const (
+	maxAvatarCoordinate = 1000000.0
+	maxAvatarSpeed      = 12.0
+	avatarMoveAllowance = 0.35
+)
+
+func validateAvatarState(in AvatarStateInput, principal PresencePrincipal, lastSequence uint64,
+	lastPosition [3]float64, hasLastPosition bool, lastAccepted time.Time, now time.Time) (PresenceEvent, bool) {
+	if in.ProtocolVersion != runtimeProtocolVersion || in.Type != "avatar.state" ||
+		in.Sequence == 0 || in.Sequence <= lastSequence || in.Sequence > uint64(1<<63-1) {
+		return PresenceEvent{}, false
+	}
+	for _, value := range in.Position {
+		if math.IsNaN(value) || math.IsInf(value, 0) || math.Abs(value) > maxAvatarCoordinate {
+			return PresenceEvent{}, false
+		}
+	}
+	for _, value := range in.Rotation {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return PresenceEvent{}, false
+		}
+	}
+	rotationNorm := math.Sqrt(in.Rotation[0]*in.Rotation[0] + in.Rotation[1]*in.Rotation[1] +
+		in.Rotation[2]*in.Rotation[2] + in.Rotation[3]*in.Rotation[3])
+	if rotationNorm < 0.5 || rotationNorm > 1.5 {
+		return PresenceEvent{}, false
+	}
+	switch in.MotionState {
+	case "idle", "walk", "run", "jump", "fall", "land":
+	default:
+		return PresenceEvent{}, false
+	}
+	if hasLastPosition {
+		elapsed := now.Sub(lastAccepted).Seconds()
+		if elapsed < 0.01 {
+			return PresenceEvent{}, false
+		}
+		dx := in.Position[0] - lastPosition[0]
+		dy := in.Position[1] - lastPosition[1]
+		dz := in.Position[2] - lastPosition[2]
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if elapsed > 0.25 { elapsed = 0.25 }
+		if distance > maxAvatarSpeed*elapsed+avatarMoveAllowance {
+			return PresenceEvent{}, false
+		}
+	}
+	for i := range in.Rotation {
+		in.Rotation[i] /= rotationNorm
+	}
+	payload, err := json.Marshal(map[string]any{
+		"position": in.Position, "rotation": in.Rotation,
+		"motion_state": in.MotionState, "grounded": in.Grounded,
+	})
+	if err != nil {
+		return PresenceEvent{}, false
+	}
+	return PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion,
+		Type: "avatar.state",
+		WorldInstanceID: principal.WorldInstanceID,
+		SessionID: principal.SessionID,
+		UserID: principal.UserID,
+		At: now.UTC(),
+		Sequence: int64(in.Sequence),
+		Payload: payload,
+	}, true
+}
+
 func (c *presenceClient) send(event PresenceEvent) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
@@ -203,10 +302,14 @@ func (c *presenceClient) send(event PresenceEvent) error {
 type PresenceHub struct {
 	mu sync.Mutex
 	instances map[string]map[string]*presenceClient
+	avatarStates map[string]map[string]PresenceEvent
 }
 
 func NewPresenceHub() *PresenceHub {
-	return &PresenceHub{instances: make(map[string]map[string]*presenceClient)}
+	return &PresenceHub{
+		instances: make(map[string]map[string]*presenceClient),
+		avatarStates: make(map[string]map[string]PresenceEvent),
+	}
 }
 
 func (h *PresenceHub) join(c *presenceClient) {
@@ -215,6 +318,8 @@ func (h *PresenceHub) join(c *presenceClient) {
 	if members == nil { members = make(map[string]*presenceClient); h.instances[c.principal.WorldInstanceID] = members }
 	existing := make([]PresencePrincipal, 0, len(members))
 	for _, member := range members { existing = append(existing, member.principal) }
+	states := make([]PresenceEvent, 0, len(h.avatarStates[c.principal.WorldInstanceID]))
+	for _, state := range h.avatarStates[c.principal.WorldInstanceID] { states = append(states, state) }
 	previous := members[c.principal.SessionID]
 	members[c.principal.SessionID] = c
 	h.mu.Unlock()
@@ -222,6 +327,7 @@ func (h *PresenceHub) join(c *presenceClient) {
 	for _, member := range existing {
 		_ = c.send(PresenceEvent{ProtocolVersion: runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:c.principal.WorldInstanceID, SessionID:member.SessionID, UserID:member.UserID, At:time.Now().UTC()})
 	}
+	for _, state := range states { _ = c.send(state) }
 	h.broadcast(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:c.principal.WorldInstanceID, SessionID:c.principal.SessionID, UserID:c.principal.UserID, At:time.Now().UTC()})
 }
 
@@ -231,6 +337,10 @@ func (h *PresenceHub) leave(c *presenceClient) {
 	removed := false
 	if members != nil && members[c.principal.SessionID] == c {
 		delete(members, c.principal.SessionID)
+		if states := h.avatarStates[c.principal.WorldInstanceID]; states != nil {
+			delete(states, c.principal.SessionID)
+			if len(states) == 0 { delete(h.avatarStates, c.principal.WorldInstanceID) }
+		}
 		removed = true
 		if len(members) == 0 { delete(h.instances, c.principal.WorldInstanceID) }
 	}
@@ -241,6 +351,18 @@ func (h *PresenceHub) leave(c *presenceClient) {
 }
 
 func (h *PresenceHub) publish(event PresenceEvent) { h.broadcast(event) }
+
+func (h *PresenceHub) publishAvatarState(event PresenceEvent) {
+	h.mu.Lock()
+	states := h.avatarStates[event.WorldInstanceID]
+	if states == nil {
+		states = make(map[string]PresenceEvent)
+		h.avatarStates[event.WorldInstanceID] = states
+	}
+	states[event.SessionID] = event
+	h.mu.Unlock()
+	h.broadcast(event)
+}
 
 func (h *PresenceHub) broadcast(event PresenceEvent) {
 	h.mu.Lock()
@@ -254,13 +376,28 @@ func (h *PresenceHub) broadcast(event PresenceEvent) {
 
 type RuntimeHandler struct {
 	Store RuntimeStore
+	Audio RoomAudioStore
 	Hub *PresenceHub
 	Upgrader websocket.Upgrader
 }
 
 func (h RuntimeHandler) Register(mux *http.ServeMux, auth identity.Authenticator) {
 	mux.Handle("POST /api/v1/worlds/{worldID}/enter", auth.Middleware(http.HandlerFunc(h.enter)))
+	mux.Handle("POST /api/v1/sessions/{sessionID}/leave", auth.Middleware(http.HandlerFunc(h.leave)))
 	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", h.realtime)
+}
+
+func (h RuntimeHandler) leave(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("sessionID")
+	if !uuidPattern.MatchString(sessionID) { writeError(w, http.StatusBadRequest, "invalid_session_id", "sessionID must be a UUID"); return }
+	principal, ok := identity.FromContext(r.Context())
+	if !ok { writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required"); return }
+	if err := h.Store.LeaveWorldSession(r.Context(), sessionID, principal.UserID); err != nil {
+		if errors.Is(err, ErrRuntimeAccess) { writeError(w, http.StatusForbidden, "forbidden", "session does not belong to the authenticated user"); return }
+		writeError(w, http.StatusInternalServerError, "leave_failed", "could not leave world session")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h RuntimeHandler) enter(w http.ResponseWriter, r *http.Request) {
@@ -307,32 +444,57 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 	client := &presenceClient{principal:principal, conn:conn}
 	h.Hub.join(client)
 	defer func(){ h.Hub.leave(client); _ = conn.Close() }()
-	conn.SetReadLimit(1024)
-	_ = conn.SetReadDeadline(time.Now().Add(runtimePongWait))
-	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(runtimePongWait)) })
-	keepAliveCtx, stopKeepAlive := context.WithCancel(r.Context())
-	defer stopKeepAlive()
-	keepAliveDone := make(chan struct{})
-	go func() {
-		defer close(keepAliveDone)
-		ticker := time.NewTicker(runtimePingInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-keepAliveCtx.Done(): return
-			case <-ticker.C:
-				renewCtx, cancel := context.WithTimeout(keepAliveCtx, 5*time.Second)
-				err := h.Store.RenewWorldSession(renewCtx, principal)
-				cancel()
-				if err != nil { _ = conn.Close(); return }
-				if err := conn.WriteControl(websocket.PingMessage, []byte("inrealm-keepalive"), time.Now().Add(5*time.Second)); err != nil { _ = conn.Close(); return }
-			}
-		}
-	}()
-	for {
-		if _, _, err := conn.ReadMessage(); err != nil { break }
+	if h.Audio != nil {
+		state, audioErr := h.Audio.GetRoomAudioState(r.Context(), principal.UserID, instanceID)
+		if audioErr != nil { _ = conn.Close(); return }
+		payload, _ := json.Marshal(state)
+		_ = client.send(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"room.audio.state", WorldInstanceID:instanceID, SessionID:principal.SessionID, UserID:principal.UserID, Revision:state.Revision, Payload:payload, At:state.UpdatedAt})
 	}
-	stopKeepAlive()
-	_ = conn.Close()
-	<-keepAliveDone
+	conn.SetReadLimit(4096)
+	_ = conn.SetReadDeadline(time.Now().Add(90*time.Second))
+	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(90*time.Second)) })
+	var lastSequence uint64
+	var lastPosition [3]float64
+	hasLastPosition := false
+	var lastAccepted time.Time
+	for {
+		messageType, message, err := conn.ReadMessage()
+		if err != nil { return }
+		if messageType != websocket.TextMessage { continue }
+		var envelope struct {
+			ProtocolVersion int    `json:"protocol_version"`
+			Type            string `json:"type"`
+		}
+		if err := json.Unmarshal(message, &envelope); err != nil { continue }
+		if envelope.ProtocolVersion != runtimeProtocolVersion { continue }
+		if envelope.Type == "room.audio.set" {
+			if h.Audio == nil { continue }
+			var input RoomAudioInput
+			if err := json.Unmarshal(message, &input); err != nil { continue }
+			mutation, setErr := h.Audio.SetRoomAudioState(r.Context(), principal.UserID, instanceID, input)
+			if setErr != nil { payload, _ := json.Marshal(map[string]string{"code":roomAudioErrorCode(setErr)}); _ = client.send(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"command.rejected", WorldInstanceID:instanceID, SessionID:principal.SessionID, UserID:principal.UserID, Payload:payload, At:time.Now().UTC()}); continue }
+			payload, _ := json.Marshal(mutation.State)
+			h.Hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"room.audio.state", WorldInstanceID:instanceID, SessionID:principal.SessionID, UserID:principal.UserID, Sequence:mutation.Sequence, Revision:mutation.State.Revision, Payload:payload, At:mutation.State.UpdatedAt})
+			continue
+		}
+		if envelope.Type == "session.heartbeat" {
+			if err := h.Store.RenewWorldSession(r.Context(), principal); err != nil { return }
+			_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+			_ = client.send(PresenceEvent{ProtocolVersion: runtimeProtocolVersion, Type: "session.heartbeat.ack",
+				WorldInstanceID: principal.WorldInstanceID, SessionID: principal.SessionID,
+				UserID: principal.UserID, At: time.Now().UTC()})
+			continue
+		}
+		var input AvatarStateInput
+		if err := json.Unmarshal(message, &input); err != nil { continue }
+		now := time.Now()
+		event, valid := validateAvatarState(input, principal, lastSequence, lastPosition,
+			hasLastPosition, lastAccepted, now)
+		if !valid { continue }
+		lastSequence = input.Sequence
+		lastPosition = input.Position
+		hasLastPosition = true
+		lastAccepted = now
+		h.Hub.publishAvatarState(event)
+	}
 }

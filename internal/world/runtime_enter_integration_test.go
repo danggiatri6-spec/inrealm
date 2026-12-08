@@ -71,6 +71,27 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	if first.WorldInstanceID != second.WorldInstanceID { t.Fatalf("users resolved to different instances: %s != %s", first.WorldInstanceID, second.WorldInstanceID) }
 	if first.SessionID == second.SessionID { t.Fatal("different users received the same session id") }
 
+	audioMutation, err := store.SetRoomAudioState(ctx, ownerID, first.WorldInstanceID, RoomAudioInput{
+		ExpectedRevision: 1, AudioURL: "https://media.example.test/room.mp3", Playing: true, SeekMS: 125000, Volume: 0.7,
+	})
+	if err != nil { t.Fatalf("owner updates shared room audio: %v", err) }
+	if audioMutation.State.Revision != 2 || audioMutation.Sequence < 1 { t.Fatalf("unexpected room audio revision/sequence: %+v", audioMutation) }
+	visitorAudio, err := store.GetRoomAudioState(ctx, visitorID, first.WorldInstanceID)
+	if err != nil { t.Fatalf("visitor reads shared room audio: %v", err) }
+	if visitorAudio.AudioURL != audioMutation.State.AudioURL || visitorAudio.SeekMS != 125000 || visitorAudio.Volume != 0.7 {
+		t.Fatalf("visitor did not read committed room audio state: %+v", visitorAudio)
+	}
+	if _, err := store.SetRoomAudioState(ctx, visitorID, first.WorldInstanceID, RoomAudioInput{
+		ExpectedRevision: 2, AudioURL: "https://media.example.test/other.mp3", Playing: true, Volume: 0.5,
+	}); !errors.Is(err, ErrRoomAudioForbidden) { t.Fatalf("non-owner cannot change room audio: %v", err) }
+	if _, err := store.SetRoomAudioState(ctx, ownerID, first.WorldInstanceID, RoomAudioInput{
+		ExpectedRevision: 1, AudioURL: "https://media.example.test/stale.mp3", Playing: true, Volume: 0.5,
+	}); !errors.Is(err, ErrRoomAudioRevision) { t.Fatalf("stale room audio revision must conflict: %v", err) }
+
+
+	if _, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket, "22222222-2222-4222-8222-222222222222"); !errors.Is(err, ErrRuntimeTicket) {
+		t.Fatalf("ticket must not be consumable on a different instance: %v", err)
+	}
 	one, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket, first.WorldInstanceID)
 	if err != nil { t.Fatalf("consume first websocket ticket: %v", err) }
 	two, err := store.ConsumeWorldSessionTicket(ctx, second.WSTicket, second.WorldInstanceID)
@@ -92,6 +113,17 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 
 	if _, err := store.AddMember(ctx, ownerID, w.ID, visitorID, "editor"); err != nil {
 		t.Fatalf("grant editor role: %v", err)
+	}
+	offlineEditorID := createUser("runtime-offline-editor")
+	if _, err := store.AddMember(ctx, ownerID, w.ID, offlineEditorID, "editor"); err != nil {
+		t.Fatalf("grant offline editor role: %v", err)
+	}
+	if _, err := store.CreateEntity(ctx, offlineEditorID, first.WorldInstanceID, CreateEntityInput{
+		EntityType: "primitive",
+		Transform: EntityTransform{Position: [3]float64{1, 2, 3}, Rotation: [4]float64{0, 0, 0, 1}, Scale: [3]float64{1, 1, 1}},
+		Components: []byte(`{"shape":"cube"}`),
+	}); !errors.Is(err, ErrEntityForbidden) {
+		t.Fatalf("editor without active world session must be rejected, got %v", err)
 	}
 	created, err := store.CreateEntity(ctx, ownerID, first.WorldInstanceID, CreateEntityInput{
 		EntityType:"primitive",
@@ -131,6 +163,8 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 		t.Fatalf("read persisted entity event log: %v",err)
 	}
 	if eventCount != 3 { t.Fatalf("expected create/update/delete event log, got %d",eventCount) }
+
+	// A late heartbeat cannot revive an expired lease.
 	if _, err := db.ExecContext(ctx, `UPDATE world_sessions SET joined_at = now() - interval '2 minutes', lease_expires_at = now() - interval '1 second' WHERE id = $1`, one.SessionID); err != nil {
 		t.Fatalf("expire owner session for renewal guard test: %v", err)
 	}
@@ -138,4 +172,24 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 		t.Fatalf("expired session must not be renewed, got %v", err)
 	}
 
+	// Leaving is authenticated, idempotent, and revokes unused websocket tickets.
+	leaveEntry, err := store.EnterWorld(ctx, visitorID, w.ID, input)
+	if err != nil { t.Fatalf("re-enter before leave test: %v", err) }
+	if err := store.LeaveWorldSession(ctx, leaveEntry.SessionID, ownerID); !errors.Is(err, ErrRuntimeAccess) {
+		t.Fatalf("another user must not leave this session, got %v", err)
+	}
+	if err := store.LeaveWorldSession(ctx, leaveEntry.SessionID, visitorID); err != nil {
+		t.Fatalf("leave own world session: %v", err)
+	}
+	if err := store.LeaveWorldSession(ctx, leaveEntry.SessionID, visitorID); err != nil {
+		t.Fatalf("repeated leave should be idempotent: %v", err)
+	}
+	if _, err := store.ConsumeWorldSessionTicket(ctx, leaveEntry.WSTicket, leaveEntry.WorldInstanceID); !errors.Is(err, ErrRuntimeTicket) {
+		t.Fatalf("leave must revoke outstanding websocket ticket, got %v", err)
+	}
+	var leftStatus string
+	if err := db.QueryRowContext(ctx, `SELECT status FROM world_sessions WHERE id = $1`, leaveEntry.SessionID).Scan(&leftStatus); err != nil {
+		t.Fatalf("read left session status: %v", err)
+	}
+	if leftStatus != "left" { t.Fatalf("expected left session status, got %q", leftStatus) }
 }
