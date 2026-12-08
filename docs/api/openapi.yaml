@@ -910,6 +910,24 @@ paths:
       responses:
         "204": { description: Session marked left; repeated leave is idempotent }
         "403": { description: Session does not belong to caller }
+  /api/v1/sessions/{sessionID}/leave:
+    parameters:
+      - in: path
+        name: sessionID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Leave the authenticated user's active world session
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "204":
+          description: Session marked left and unused WebSocket tickets revoked
+        "403":
+          description: Session does not belong to the authenticated user
   /api/v1/worlds/{worldID}/enter:
     parameters:
       - in: path
