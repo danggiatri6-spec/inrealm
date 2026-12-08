@@ -28,10 +28,15 @@ type sceneCatalogPackageStore struct {
 	ownerID string
 	listed []ScenePackage
 	publishErr error
+	statusWorldID string
+	statusPackageID string
+	status string
+	statusErr error
 }
 func (f *sceneCatalogPackageStore) ListScenePackages(context.Context, string) ([]ScenePackage, error) {
 	return f.listed, nil
 }
+func (f *sceneCatalogPackageStore) SetScenePackageStatus(_ context.Context, ownerID, worldID, packageID, status string) error { f.ownerID, f.statusWorldID, f.statusPackageID, f.status = ownerID, worldID, packageID, status; return f.statusErr }
 func (f *sceneCatalogPackageStore) PublishScenePackage(_ context.Context, ownerID, _ string, in PublishScenePackageInput) (ScenePackage, error) {
 	f.ownerID, f.published = ownerID, in
 	if f.publishErr != nil { return ScenePackage{}, f.publishErr }
@@ -118,4 +123,41 @@ func TestPublishScenePackageMapsOwnerAuthorizationFailure(t *testing.T) {
 	sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden { t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body.String()) }
 	if !errors.Is(packages.publishErr, ErrScenePackageForbidden) { t.Fatal("test setup invalid") }
+}
+
+func TestSetScenePackageStatusUsesAuthenticatedOwner(t *testing.T) {
+	packages := &sceneCatalogPackageStore{}
+	packageID := "323e4567-e89b-42d3-a456-426614174000"
+	body := `{"status":"disabled"}`
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/worlds/"+sceneTestWorldID+"/scenes/"+packageID, strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent { t.Fatalf("expected 204, got %d: %s", rec.Code, rec.Body.String()) }
+	if packages.ownerID != sceneTestUserID || packages.statusWorldID != sceneTestWorldID || packages.statusPackageID != packageID || packages.status != "disabled" {
+		t.Fatalf("unexpected lifecycle arguments: %#v", packages)
+	}
+}
+
+func TestSetScenePackageStatusRejectsInvalidStatusAndUnknownFields(t *testing.T) {
+	for _, body := range []string{`{"status":"deleted"}`, `{"status":"disabled","owner_id":"attacker"}`} {
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/worlds/"+sceneTestWorldID+"/scenes/323e4567-e89b-42d3-a456-426614174000", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, &sceneCatalogPackageStore{}).ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest { t.Fatalf("expected 400 for %s, got %d: %s", body, rec.Code, rec.Body.String()) }
+	}
+}
+
+func TestSetScenePackageStatusMapsAuthorizationAndMissingPackage(t *testing.T) {
+	for _, tc := range []struct{name string; err error; want int}{
+		{"owner denied", ErrScenePackageForbidden, http.StatusForbidden},
+		{"missing package", ErrNotFound, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			packages := &sceneCatalogPackageStore{statusErr:tc.err}
+			req := httptest.NewRequest(http.MethodPatch, "/api/v1/worlds/"+sceneTestWorldID+"/scenes/323e4567-e89b-42d3-a456-426614174000", strings.NewReader(`{"status":"published"}`))
+			rec := httptest.NewRecorder()
+			sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
+			if rec.Code != tc.want { t.Fatalf("expected %d, got %d: %s", tc.want, rec.Code, rec.Body.String()) }
+		})
+	}
 }
