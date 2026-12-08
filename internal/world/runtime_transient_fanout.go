@@ -101,6 +101,12 @@ func (f *PostgresRuntimeTransientFanout) listen(ctx context.Context, onReady fun
 	if _, err := conn.Exec(ctx, "LISTEN "+runtimeTransientChannel); err != nil {
 		return fmt.Errorf("listen for runtime transient events: %w", err)
 	}
+	// LISTEN/NOTIFY is not durable. Re-advertise this process's currently
+	// connected members after every successful listener (re)connection so
+	// peers can rebuild presence they may have missed during an outage.
+	if err := f.publishLocalSnapshot(ctx); err != nil {
+		return fmt.Errorf("publish local presence snapshot after listener ready: %w", err)
+	}
 	onReady()
 	for {
 		notification, err := conn.WaitForNotification(ctx)
@@ -144,6 +150,21 @@ func (f *PostgresRuntimeTransientFanout) handleNotification(ctx context.Context,
 }
 
 func (f *PostgresRuntimeTransientFanout) Publish(ctx context.Context, event PresenceEvent) error {
+	return f.publishNotification(ctx, event, true)
+}
+
+// publishLocalSnapshot advertises only this process's connected members and
+// their latest avatar frames. It deliberately skips local echo: those clients
+// already own that state, and replaying their avatar frame would duplicate it.
+func (f *PostgresRuntimeTransientFanout) publishLocalSnapshot(ctx context.Context) error {
+	if f == nil || f.Hub == nil { return errors.New("runtime transient fanout is not configured") }
+	for _, event := range f.Hub.localSnapshotEventsAll() {
+		if err := f.publishNotification(ctx, event, false); err != nil { return err }
+	}
+	return nil
+}
+
+func (f *PostgresRuntimeTransientFanout) publishNotification(ctx context.Context, event PresenceEvent, localAvatarEcho bool) error {
 	if f == nil || strings.TrimSpace(f.DSN) == "" || f.Hub == nil {
 		return errors.New("runtime transient fanout is not configured")
 	}
@@ -152,25 +173,19 @@ func (f *PostgresRuntimeTransientFanout) Publish(ctx context.Context, event Pres
 	}
 	event.OriginNodeID = f.NodeID
 	payload, err := json.Marshal(event)
-	if err != nil {
-		return fmt.Errorf("encode runtime transient event: %w", err)
-	}
-	if len(payload) > maxRuntimeTransientBytes {
-		return errors.New("runtime transient event exceeds PostgreSQL notification payload limit")
-	}
+	if err != nil { return fmt.Errorf("encode runtime transient event: %w", err) }
+	if len(payload) > maxRuntimeTransientBytes { return errors.New("runtime transient event exceeds PostgreSQL notification payload limit") }
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	f.poolMu.RLock()
 	defer f.poolMu.RUnlock()
-	if f.pool == nil {
-		return errors.New("runtime transient publisher is not ready")
-	}
+	if f.pool == nil { return errors.New("runtime transient publisher is not ready") }
 	if _, err := f.pool.Exec(ctx, "SELECT pg_notify($1, $2)", runtimeTransientChannel, string(payload)); err != nil {
 		return fmt.Errorf("publish runtime transient event: %w", err)
 	}
 	// Presence join/leave is already broadcast by the local hub. Avatar state
 	// is delivered here because it bypasses the ordinary local broadcast path.
-	if event.Type == "avatar.state" && event.TargetNodeID == "" { f.Hub.publishRemoteTransient(event) }
+	if localAvatarEcho && event.Type == "avatar.state" && event.TargetNodeID == "" { f.Hub.publishRemoteTransient(event) }
 	return nil
 }
 
