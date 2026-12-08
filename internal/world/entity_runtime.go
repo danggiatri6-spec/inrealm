@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"strconv"
 	"time"
 
 	"github.com/danggiatri6-spec/inrealm/internal/identity"
@@ -300,8 +301,22 @@ func (h EntityHandler) update(w http.ResponseWriter,r *http.Request) {
 func (h EntityHandler) delete(w http.ResponseWriter,r *http.Request) {
 	instanceID,entityID:=r.PathValue("instanceID"),r.PathValue("entityID")
 	if !uuidPattern.MatchString(instanceID)||!uuidPattern.MatchString(entityID) { writeError(w,http.StatusBadRequest,"invalid_id","instanceID and entityID must be UUIDs");return }
-	baseRevision:=int64(0)
-	if err:=json.NewDecoder(http.MaxBytesReader(w,r.Body,4096)).Decode(&struct{BaseRevision *int64 `json:"base_revision"`}{BaseRevision:&baseRevision});err!=nil { writeError(w,http.StatusBadRequest,"invalid_json",err.Error());return }
+	baseRevision := int64(0)
+	if queryRevision := r.URL.Query().Get("base_revision"); queryRevision != "" {
+		parsed, parseErr := strconv.ParseInt(queryRevision, 10, 64)
+		if parseErr != nil || parsed < 1 {
+			writeError(w, http.StatusBadRequest, "invalid_base_revision", "base_revision must be a positive integer")
+			return
+		}
+		baseRevision = parsed
+	} else {
+		var input struct { BaseRevision int64 `json:"base_revision"` }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+		baseRevision = input.BaseRevision
+	}
 	p,_:=identity.FromContext(r.Context())
 	mutation,err:=h.Store.DeleteEntity(r.Context(),p.UserID,instanceID,entityID,baseRevision)
 	h.respondMutation(w,mutation,err)
