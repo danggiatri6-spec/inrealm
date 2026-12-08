@@ -361,10 +361,10 @@ func TestPostgresTransientFanoutSnapshotPublicationRestoresPeerState(t *testing.
 
 	// Model the remote node having missed both the join and avatar notification
 	// while its LISTEN connection was unavailable.
-	hubA.mu.Lock()
-	delete(hubA.presenceEvents, instanceID)
-	delete(hubA.avatarStates, instanceID)
-	hubA.mu.Unlock()
+	hubB.mu.Lock()
+	delete(hubB.presenceEvents, instanceID)
+	delete(hubB.avatarStates, instanceID)
+	hubB.mu.Unlock()
 
 	if err := fanoutA.publishLocalSnapshot(ctx); err != nil { t.Fatalf("publish reconnect snapshot: %v", err) }
 	deadline := time.NewTimer(3 * time.Second)
