@@ -19,7 +19,11 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const runtimeProtocolVersion = 1
+const (
+	runtimeProtocolVersion = 1
+	remotePresenceLease = 90 * time.Second
+	remotePresenceTombstoneTTL = 5 * time.Minute
+)
 
 type EnterWorldInput struct {
 	ScenePackageID string `json:"scene_package_id"`
@@ -219,6 +223,7 @@ type presenceClient struct {
 	principal PresencePrincipal
 	conn *websocket.Conn
 	joinedAt time.Time
+	lastSeenAt time.Time
 	writeMu sync.Mutex
 }
 
@@ -330,7 +335,9 @@ func (h *PresenceHub) join(c *presenceClient) {
 	existing := make([]PresenceEvent, 0, len(members)+len(h.presenceEvents[c.principal.WorldInstanceID]))
 	existingSessions := make(map[string]struct{}, len(members))
 	for _, member := range members {
-		existing = append(existing, PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:c.principal.WorldInstanceID, SessionID:member.principal.SessionID, UserID:member.principal.UserID, At:member.joinedAt})
+		lastSeen := member.lastSeenAt
+		if lastSeen.IsZero() { lastSeen = member.joinedAt }
+		existing = append(existing, PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:c.principal.WorldInstanceID, SessionID:member.principal.SessionID, UserID:member.principal.UserID, At:lastSeen})
 		existingSessions[member.principal.SessionID] = struct{}{}
 	}
 	for sessionID, event := range h.presenceEvents[c.principal.WorldInstanceID] {
@@ -340,6 +347,8 @@ func (h *PresenceHub) join(c *presenceClient) {
 	}
 	states := make([]PresenceEvent, 0, len(h.avatarStates[c.principal.WorldInstanceID]))
 	for _, state := range h.avatarStates[c.principal.WorldInstanceID] { states = append(states, state) }
+	if c.joinedAt.IsZero() { c.joinedAt = time.Now().UTC() }
+	if c.lastSeenAt.IsZero() { c.lastSeenAt = c.joinedAt }
 	previous := members[c.principal.SessionID]
 	members[c.principal.SessionID] = c
 	h.mu.Unlock()
@@ -367,6 +376,47 @@ func (h *PresenceHub) leave(c *presenceClient) bool {
 		h.broadcast(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.left", WorldInstanceID:c.principal.WorldInstanceID, SessionID:c.principal.SessionID, UserID:c.principal.UserID, At:time.Now().UTC()})
 	}
 	return removed
+}
+
+// touchLocalSession advances the process-local lease timestamp for a live
+// WebSocket. It is intentionally separate from the durable session lease.
+func (h *PresenceHub) touchLocalSession(sessionID string, at time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, members := range h.instances {
+		if client := members[sessionID]; client != nil {
+			client.lastSeenAt = at
+			return
+		}
+	}
+}
+
+// expireRemotePresence removes remote members whose last transient heartbeat
+// is older than the WebSocket lease. A leave event is broadcast locally so
+// connected Viewers do not retain avatars from a crashed backend node.
+func (h *PresenceHub) expireRemotePresence(now time.Time) {
+	var expired []PresenceEvent
+	h.mu.Lock()
+	for instanceID, bySession := range h.presenceEvents {
+		for sessionID, event := range bySession {
+			if event.Type == "presence.left" {
+				if now.Sub(event.At) > remotePresenceTombstoneTTL { delete(bySession, sessionID) }
+				continue
+			}
+			if (event.Type == "presence.joined" || event.Type == "presence.heartbeat") && now.Sub(event.At) > remotePresenceLease {
+				left := PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.left", WorldInstanceID:instanceID, SessionID:sessionID, UserID:event.UserID, At:now.UTC()}
+				bySession[sessionID] = left
+				if states := h.avatarStates[instanceID]; states != nil {
+					delete(states, sessionID)
+					if len(states) == 0 { delete(h.avatarStates, instanceID) }
+				}
+				expired = append(expired, left)
+			}
+		}
+		if len(bySession) == 0 { delete(h.presenceEvents, instanceID) }
+	}
+	h.mu.Unlock()
+	for _, event := range expired { h.broadcast(event) }
 }
 
 func (h *PresenceHub) disconnectSession(sessionID string) {
@@ -424,7 +474,14 @@ func (h *PresenceHub) publishRemoteTransient(event PresenceEvent) {
 			h.presenceEvents[event.WorldInstanceID] = bySession
 		}
 		current, exists := bySession[event.SessionID]
-		if exists && !event.At.After(current.At) {
+		if event.Type == "presence.heartbeat" {
+			if !exists || current.Type == "presence.left" || !event.At.After(current.At) {
+				accepted = false
+			} else {
+				current.At = event.At
+				bySession[event.SessionID] = current
+			}
+		} else if exists && !event.At.After(current.At) {
 			accepted = false
 		} else {
 			bySession[event.SessionID] = event
@@ -449,7 +506,7 @@ func (h *PresenceHub) publishRemoteTransient(event PresenceEvent) {
 		}
 	}
 	h.mu.Unlock()
-	if accepted { h.broadcast(event) }
+	if accepted && event.Type != "presence.heartbeat" { h.broadcast(event) }
 }
 
 // localSnapshotEvents returns a point-in-time copy of this process's connected
@@ -460,7 +517,9 @@ func (h *PresenceHub) localSnapshotEvents(instanceID string) []PresenceEvent {
 	defer h.mu.Unlock()
 	events := make([]PresenceEvent, 0, len(h.instances[instanceID])+len(h.avatarStates[instanceID]))
 	for _, member := range h.instances[instanceID] {
-		events = append(events, PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:instanceID, SessionID:member.principal.SessionID, UserID:member.principal.UserID, At:member.joinedAt})
+		lastSeen := member.lastSeenAt
+		if lastSeen.IsZero() { lastSeen = member.joinedAt }
+		events = append(events, PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:instanceID, SessionID:member.principal.SessionID, UserID:member.principal.UserID, At:lastSeen})
 	}
 	for _, state := range h.avatarStates[instanceID] { events = append(events, state) }
 	return events
@@ -623,6 +682,12 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 		}
 		if envelope.Type == "session.heartbeat" {
 			if err := h.Store.RenewWorldSession(r.Context(), principal); err != nil { return }
+			now := time.Now().UTC()
+			h.Hub.touchLocalSession(principal.SessionID, now)
+			h.Hub.expireRemotePresence(now)
+			if h.Fanout != nil {
+				_ = h.Fanout.Publish(r.Context(), PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.heartbeat", WorldInstanceID:principal.WorldInstanceID, SessionID:principal.SessionID, UserID:principal.UserID, At:now})
+			}
 			_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 			_ = client.send(PresenceEvent{ProtocolVersion: runtimeProtocolVersion, Type: "session.heartbeat.ack",
 				WorldInstanceID: principal.WorldInstanceID, SessionID: principal.SessionID,
