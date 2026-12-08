@@ -10,6 +10,8 @@ The Go backend includes PostgreSQL persistence and migrations, health/readiness 
 
 The scene package catalog stores versioned metadata and world-scoped visibility. Origin manifest URLs are withheld from catalog responses. Scene access is evaluated against owner status and explicit owner grants; subscription-backed entitlements and plan mappings exist as a dormant future capability, not as a payment integration. **For the initial product, purchases/payments remain inside Second Life; InRealm will not collect payments or integrate Stripe/Paddle.** No assumption is made that Second Life transaction data is automatically available to InRealm. A future entitlement adapter may be added only when a supported, verifiable SL-side purchase signal is defined. The current priority is short-lived, entitlement-checked manifest/asset delivery through private storage.
 
+The authenticated `POST /api/v1/worlds/{worldID}/scenes/{packageID}/download-grants` endpoint issues a five-minute Ed25519-signed capability only after rechecking world visibility and current scene entitlement. Its claims are bound to the user, world, immutable package version and manifest SHA-256. The response never includes the private origin URL and is marked `Cache-Control: no-store`. Configure `INREALM_SCENE_GRANT_SIGNING_KEY` with a base64-encoded 64-byte Ed25519 private key; generate a key pair with `go run ./cmd/scene-grant-keygen`, keep the private key only in InRealm, and provision the public key to the private delivery origin. The origin must verify the token and enforce the exact package/version for every requested object. This is grant issuance and verification logic only: an actual private CDN/object-storage adapter and byte-serving proxy are still pending. Do not forward InRealm access tokens to the delivery origin.
+
 The architecture starts as a modular monolith and allows selected modules to become independent services when scale and operational evidence justify it.
 ## Local development
 
@@ -57,6 +59,7 @@ For local API requests, provide a pre-existing users.id value in the X-InRealm-D
 - POST /api/v1/worlds/{worldID}/scenes — world owner registers a scene package version, its HTTPS manifest URL/SHA-256, and an optional `world_access` or `entitlement` access policy.
 - PATCH /api/v1/worlds/{worldID}/scenes/{packageID} — world owner disables or republishes an immutable scene version.
 - GET /api/v1/worlds/{worldID}/scenes/{packageID}/access — evaluate whether the authenticated user may access a published package.
+- POST /api/v1/worlds/{worldID}/scenes/{packageID}/download-grants — issue a five-minute package-scoped signed download capability after rechecking access; does not serve asset bytes.
 - POST /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements — world owner grants or renews an administrative user entitlement.
 - DELETE /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements/{userID} — revoke a world-owner-issued entitlement.\n- PUT /api/v1/worlds/{worldID}/plans/{planCode}/scene-packages — world owner replaces a subscription plan's scene-package allowlist; active subscriptions are reconciled transactionally.
 
