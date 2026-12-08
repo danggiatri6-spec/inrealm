@@ -25,8 +25,8 @@ func (h SceneClaimsHandler) redeem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	input.Key = strings.TrimSpace(input.Key)
-	if input.Key == "" || len(input.Key) > 64 {
+	input.Key = strings.TrimSpace(strings.ToUpper(input.Key))
+	if !sceneClaimKeyPattern.MatchString(input.Key) {
 		writeError(w, http.StatusBadRequest, "invalid_claim_key", "a valid scene claim key is required")
 		return
 	}
