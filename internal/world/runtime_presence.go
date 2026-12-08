@@ -158,6 +158,7 @@ func (s SQLStore) LeaveWorldSession(ctx context.Context, sessionID, userID strin
 }
 
 func (s SQLStore) RenewWorldSession(ctx context.Context, principal PresencePrincipal) error {
+	if err := s.checkRuntimeSessionAccess(ctx, principal.SessionID, principal.UserID); err != nil { return ErrRuntimeAccess }
 	result, err := s.DB.ExecContext(ctx, `UPDATE world_sessions
 		SET last_seen_at = now(), lease_expires_at = now() + interval '90 seconds'
 		WHERE id = $1 AND instance_id = $2 AND user_id = $3

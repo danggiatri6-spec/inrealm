@@ -59,9 +59,12 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	if _, err := store.GrantScenePackageAccess(ctx, ownerID, w.ID, restrictedPackage.ID, visitorID, nil); err != nil {
 		t.Fatalf("grant scene entitlement: %v", err)
 	}
-	if _, err := store.EnterWorld(ctx, visitorID, w.ID, EnterWorldInput{ScenePackageID:restrictedPackage.ID, RoomKey:"private", ProtocolVersion:runtimeProtocolVersion}); err != nil {
-		t.Fatalf("visitor with scene entitlement should enter: %v", err)
-	}
+	privateEntry, err := store.EnterWorld(ctx, visitorID, w.ID, EnterWorldInput{ScenePackageID:restrictedPackage.ID, RoomKey:"private", ProtocolVersion:runtimeProtocolVersion})
+	if err != nil { t.Fatalf("visitor with scene entitlement should enter: %v", err) }
+	if err := store.RevokeScenePackageAccess(ctx, ownerID, w.ID, restrictedPackage.ID, visitorID); err != nil { t.Fatalf("revoke scene entitlement: %v", err) }
+	privatePrincipal := PresencePrincipal{WorldInstanceID:privateEntry.WorldInstanceID, SessionID:privateEntry.SessionID, UserID:visitorID}
+	if err := store.RenewWorldSession(ctx, privatePrincipal); !errors.Is(err, ErrRuntimeAccess) { t.Fatalf("revoked scene entitlement must block heartbeat renewal: %v", err) }
+	if _, err := store.ResumeWorldSession(ctx, privateEntry.SessionID, visitorID); !errors.Is(err, ErrRuntimeAccess) { t.Fatalf("revoked scene entitlement must block session resume: %v", err) }
 
 	input := EnterWorldInput{ScenePackageID:pkg.ID, RoomKey:"main", ClientBuild:"integration-test", ProtocolVersion:runtimeProtocolVersion}
 	first, err := store.EnterWorld(ctx, ownerID, w.ID, input)
