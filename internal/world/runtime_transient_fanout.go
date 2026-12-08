@@ -61,6 +61,38 @@ func (f *PostgresRuntimeTransientFanout) Run(ctx context.Context) error {
 		f.poolMu.Unlock()
 		pool.Close()
 	}()
+
+	ready := false
+	retryDelay := 250 * time.Millisecond
+	const maxRetryDelay = 10 * time.Second
+	for {
+		err := f.listen(ctx, func() {
+			if !ready && f.Ready != nil {
+				close(f.Ready)
+			}
+			ready = true
+		})
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil {
+			return nil
+		}
+		timer := time.NewTimer(retryDelay)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() { <-timer.C }
+			return ctx.Err()
+		case <-timer.C:
+		}
+		retryDelay *= 2
+		if retryDelay > maxRetryDelay {
+			retryDelay = maxRetryDelay
+		}
+	}
+}
+
+func (f *PostgresRuntimeTransientFanout) listen(ctx context.Context, onReady func()) error {
 	conn, err := pgx.Connect(ctx, f.DSN)
 	if err != nil {
 		return fmt.Errorf("connect runtime transient listener: %w", err)
@@ -69,9 +101,7 @@ func (f *PostgresRuntimeTransientFanout) Run(ctx context.Context) error {
 	if _, err := conn.Exec(ctx, "LISTEN "+runtimeTransientChannel); err != nil {
 		return fmt.Errorf("listen for runtime transient events: %w", err)
 	}
-	if f.Ready != nil {
-		close(f.Ready)
-	}
+	onReady()
 	for {
 		notification, err := conn.WaitForNotification(ctx)
 		if err != nil {
@@ -80,28 +110,37 @@ func (f *PostgresRuntimeTransientFanout) Run(ctx context.Context) error {
 			}
 			return fmt.Errorf("wait for runtime transient event: %w", err)
 		}
-		if len(notification.Payload) > maxRuntimeTransientBytes {
-			continue
+		if err := f.handleNotification(ctx, notification.Payload); err != nil {
+			return err
 		}
-		var event PresenceEvent
-		if err := json.Unmarshal([]byte(notification.Payload), &event); err != nil {
-			continue
-		}
-		if !validRuntimeTransientEvent(event) || event.OriginNodeID == f.NodeID {
-			continue
-		}
-		if event.TargetNodeID != "" && event.TargetNodeID != f.NodeID { continue }
-		if event.Type == "presence.snapshot.request" {
-			for _, snapshotEvent := range f.Hub.localSnapshotEvents(event.WorldInstanceID) {
-				snapshotEvent.TargetNodeID = event.OriginNodeID
-				if err := f.Publish(ctx, snapshotEvent); err != nil {
-					return fmt.Errorf("reply to remote presence snapshot request: %w", err)
-				}
-			}
-			continue
-		}
-		f.Hub.publishRemoteTransient(event)
 	}
+}
+
+func (f *PostgresRuntimeTransientFanout) handleNotification(ctx context.Context, payload string) error {
+	if len(payload) > maxRuntimeTransientBytes {
+		return nil
+	}
+	var event PresenceEvent
+	if err := json.Unmarshal([]byte(payload), &event); err != nil {
+		return nil
+	}
+	if !validRuntimeTransientEvent(event) || event.OriginNodeID == f.NodeID {
+		return nil
+	}
+	if event.TargetNodeID != "" && event.TargetNodeID != f.NodeID {
+		return nil
+	}
+	if event.Type == "presence.snapshot.request" {
+		for _, snapshotEvent := range f.Hub.localSnapshotEvents(event.WorldInstanceID) {
+			snapshotEvent.TargetNodeID = event.OriginNodeID
+			if err := f.Publish(ctx, snapshotEvent); err != nil {
+				return fmt.Errorf("reply to remote presence snapshot request: %w", err)
+			}
+		}
+		return nil
+	}
+	f.Hub.publishRemoteTransient(event)
+	return nil
 }
 
 func (f *PostgresRuntimeTransientFanout) Publish(ctx context.Context, event PresenceEvent) error {
