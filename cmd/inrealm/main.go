@@ -139,6 +139,17 @@ func main() {
 		world.Handler{Store: store}.Register(mux, auth)
 		world.MembersHandler{Store: store}.Register(mux, auth)
 		world.ScenePackagesHandler{Worlds: store, Packages: store}.Register(mux, auth)
+
+		var sceneGrantSigner *world.SceneGrantSigner
+		if signingKey := strings.TrimSpace(os.Getenv("INREALM_SCENE_GRANT_SIGNING_KEY")); signingKey != "" {
+			var signerErr error
+			sceneGrantSigner, signerErr = world.NewSceneGrantSignerFromBase64(signingKey)
+			if signerErr != nil {
+				log.Fatalf("scene download grant signing key is invalid: %v", signerErr)
+			}
+			log.Printf("short-lived scene download grants enabled; publish the derived Ed25519 public key to the private delivery origin")
+		}
+		world.SceneDownloadGrantHandler{Worlds: store, Packages: store, Signer: sceneGrantSigner}.Register(mux, auth)
 	}
 	server := &http.Server{
 		Addr: addr, Handler: mux,
