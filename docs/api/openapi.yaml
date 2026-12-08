@@ -558,6 +558,51 @@ paths:
           description: Caller is not the world owner
         "404":
           description: Package or owner-issued entitlement not found
+  /api/v1/worlds/{worldID}/plans/{planCode}/scene-packages:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: planCode
+        required: true
+        schema:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
+    put:
+      summary: Replace the scene-package allowlist for a world subscription plan (world owner only)
+      description: The server reconciles active subscription-backed grants in the same transaction. Removed packages are revoked; newly mapped packages are granted to eligible active subscriptions. Only published entitlement-gated packages in this world may be mapped. Clients cannot set their own subscription plan.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [package_ids]
+              properties:
+                package_ids:
+                  type: array
+                  maxItems: 500
+                  uniqueItems: true
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        "204":
+          description: Plan mapping replaced and current subscriptions reconciled
+        "400":
+          description: Invalid plan code, package ID or package eligibility
+        "403":
+          description: Caller is not the world owner
+        "500":
+          description: Mapping could not be persisted
   /api/v1/worlds/{worldID}/members:
     parameters:
       - in: path
