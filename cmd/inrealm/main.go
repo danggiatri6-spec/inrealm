@@ -47,7 +47,15 @@ func main() {
 	oidcProvidersJSON := os.Getenv("INREALM_OIDC_PROVIDERS")
 	oidcClientSecret := os.Getenv("INREALM_OIDC_CLIENT_SECRET")
 	oidcRedirectURL := os.Getenv("INREALM_OIDC_REDIRECT_URL")
+	deviceClientID := strings.TrimSpace(os.Getenv("INREALM_DEVICE_CLIENT_ID"))
+	publicBaseURL := strings.TrimSpace(os.Getenv("INREALM_PUBLIC_BASE_URL"))
 	devAuth := os.Getenv("INREALM_DEV_AUTH") == "true"
+	if (deviceClientID == "") != (publicBaseURL == "") {
+		log.Fatal("INREALM_DEVICE_CLIENT_ID and INREALM_PUBLIC_BASE_URL must be configured together")
+	}
+	if deviceClientID != "" && (strings.TrimSpace(oidcIssuer) == "" || strings.TrimSpace(oidcClientID) == "") {
+		log.Fatal("native Viewer device authorization requires configured OIDC authentication")
+	}
 	if (strings.TrimSpace(oidcClientSecret) == "") != (strings.TrimSpace(oidcRedirectURL) == "") {
 		log.Fatal("INREALM_OIDC_CLIENT_SECRET and INREALM_OIDC_REDIRECT_URL must be configured together")
 	}
@@ -100,6 +108,9 @@ func main() {
 					break
 				}
 			}
+			if deviceClientID != "" && !oauthCodeFlowEnabled {
+				log.Fatal("native Viewer device authorization requires OIDC client secret and redirect URL configuration")
+			}
 			if oauthCodeFlowEnabled {
 				var cipherErr error
 				oauthStateCipher, cipherErr = identity.NewOAuthStateCipherFromBase64(os.Getenv("INREALM_OAUTH_STATE_ENCRYPTION_KEY"))
@@ -124,7 +135,22 @@ func main() {
 				Registry: oidcLinkRegistry,
 				Store: oidcIdentityStore,
 			}.Register(mux, auth)
-			identity.OAuthLoginHandler{Registry: oidcLinkRegistry, States: identity.SQLOAuthLoginStateStore{DB: db, Cipher: oauthStateCipher}, Identities: oidcIdentityStore, Sessions: sessionStore}.Register(mux)
+			var deviceAuthorizations identity.DeviceAuthorizationStore
+			if deviceClientID != "" {
+				deviceAuthorizations = identity.SQLDeviceAuthorizationStore{DB: db}
+				identity.DeviceAuthorizationHandler{
+					Store: deviceAuthorizations,
+					ClientID: deviceClientID,
+					PublicBaseURL: publicBaseURL,
+				}.Register(mux)
+			}
+			identity.OAuthLoginHandler{
+				Registry: oidcLinkRegistry,
+				States: identity.SQLOAuthLoginStateStore{DB: db, Cipher: oauthStateCipher},
+				Identities: oidcIdentityStore,
+				Sessions: sessionStore,
+				DeviceAuthorizations: deviceAuthorizations,
+			}.Register(mux)
 		}
 		if sessionStore != nil {
 			sessionAuth := identity.Authenticator{Resolver: identity.SessionResolver{Store: sessionStore}}
