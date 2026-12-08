@@ -40,15 +40,17 @@ func (s SQLStore) SetWorldPlanScenePackages(ctx context.Context, ownerID, worldI
     }
     if !owner { return ErrSceneEntitlementForbidden }
 
-    if len(packageIDs) > 0 {
-        var count int
+    for _, packageID := range packageIDs {
+        var valid bool
         if err := tx.QueryRowContext(ctx, `
-            SELECT count(*) FROM world_scene_packages
-            WHERE world_id=$1 AND id = ANY($2::uuid[]) AND status='published' AND access_policy='entitlement'
-        `, worldID, packageIDs).Scan(&count); err != nil {
-            return fmt.Errorf("validate plan scene packages: %w", err)
+            SELECT EXISTS(
+                SELECT 1 FROM world_scene_packages
+                WHERE world_id=$1 AND id=$2 AND status='published' AND access_policy='entitlement'
+            )
+        `, worldID, packageID).Scan(&valid); err != nil {
+            return fmt.Errorf("validate plan scene package: %w", err)
         }
-        if count != len(packageIDs) {
+        if !valid {
             return fmt.Errorf("%w: every package must be published, entitlement-gated and belong to this world", ErrInvalidSceneEntitlement)
         }
     }
