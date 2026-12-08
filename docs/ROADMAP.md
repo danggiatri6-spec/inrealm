@@ -57,6 +57,12 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [ ] Object create/edit/delete authorization.
 - [ ] Durable entity persistence and recovery.
 - [ ] Snapshot and delta resynchronization.
+- [ ] Terrain chunk identity, versioning and durable persistence.
+- [ ] Shared terrain elevation/query contract, including valid negative elevations for seabed and underground terrain.
+- [ ] Water-body definitions with spatial boundaries and surface configuration; no independently configured water depth.
+- [ ] Derived water depth from water surface elevation minus shared terrain elevation.
+- [ ] Terrain-edit invalidation of collision, water-depth and render/query caches.
+- [ ] Multi-client consistency tests for terrain versions, water-body membership and terrain edits.
 
 ## M4 — Realtime replication
 - [ ] Versioned WebSocket protocol.
@@ -64,12 +70,15 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [ ] Interest management by world, region and spatial cell.
 - [ ] AOI subscription and entity visibility policy.
 - [ ] Multi-client integration tests and load baselines.
+- [ ] Replicate terrain chunk/version changes and water-body configuration changes; do not replicate per-frame water animation.
+- [ ] Replicate avatar movement/water-state transitions needed for remote presentation.
 
 ## M5 — Assets and creator workflows
 - [ ] Asset metadata, ownership and permissions.
 - [ ] Object storage, upload validation and content hashing.
 - [ ] Scene/package references and dependency validation.
 - [ ] Creator-facing APIs.
+- [ ] Terrain heightfield/material asset references and validated chunk upload/download.
 
 ## M6 — Social and economy
 - [ ] Friends, groups and invitations.
@@ -86,3 +95,7 @@ A milestone is complete only when implementation, tests and documentation agree.
 ## Delivery rule
 
 Do not mark interfaces as completed features. Each feature needs a working vertical slice, tests, operational behavior and updated documentation. Prefer one complete end-to-end flow over disconnected service stubs.
+
+## Terrain and water contract
+
+The proposed cross-repository contract is documented in [Terrain and Water Runtime Contract](runtime/TERRAIN_WATER_RUNTIME_CONTRACT.md). It is a design baseline only; none of the unchecked runtime capabilities above should be treated as implemented until code, automated tests and an end-to-end multi-client validation exist.
