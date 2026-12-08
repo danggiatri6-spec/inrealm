@@ -136,3 +136,16 @@ func TestOriginRejectsAssetDigestMismatch(t *testing.T) {
 	recorder := request(t, handler, token, "/v1/worlds/"+testWorldID+"/packages/"+testPackageID+"/"+version+"/assets/scene/main.glb")
 	if recorder.Code != http.StatusUnprocessableEntity { t.Fatalf("tampered asset status = %d", recorder.Code) }
 }
+
+
+func TestOriginRejectsHEADRequests(t *testing.T) {
+	handler, _, version, _ := setupOrigin(t)
+	mux := http.NewServeMux()
+	handler.Register(mux)
+	req := httptest.NewRequest(http.MethodHead, "/v1/worlds/"+testWorldID+"/packages/"+testPackageID+"/"+version+"/manifest", nil)
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusMethodNotAllowed || recorder.Header().Get("Allow") != http.MethodGet {
+		t.Fatalf("HEAD response = %d, Allow=%q", recorder.Code, recorder.Header().Get("Allow"))
+	}
+}
