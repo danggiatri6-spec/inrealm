@@ -48,6 +48,7 @@ The origin verifies signature, issuer, audience, scope, expiry and signed world/
 - GLB: 512 MiB.
 - Collision CSV: 4 MiB.
 - Heightmap CSV: 16 MiB.
+- Ingestion rejects packages with more than 256 filesystem entries or more than 16 path segments; total staged bytes are capped at the sum of the per-file maxima.
 - All responses use `Cache-Control: private, no-store`. The origin computes and sets `Content-Length` from the opened regular file and rejects files whose size exceeds the manifest-type limit.
 - Manifest and asset files are integrity-checked before any response body is written.
 - Only the v1 manifest fields used by the Viewer package contract are accepted.
@@ -56,7 +57,7 @@ The origin verifies signature, issuer, audience, scope, expiry and signed world/
 ## Important limitations before production
 
 1. This adapter is local filesystem only. A production S3/R2/CDN adapter still needs private bucket policy, server-generated object keys, immutable object versioning and equivalent per-object authorization.
-2. A trusted local ingestion CLI is now available: `go run ./cmd/scene-ingest --source <package-dir> --root <storage-root> --world <world-uuid> --package <package-uuid> --version <version>`. It validates the exact v1 manifest, checks every declared asset digest and size, rejects symlinks and undeclared files, then atomically stages an immutable version directory. It does not expose an upload endpoint and must only be run by a trusted operator against a trusted local source directory. The owner then publishes catalog metadata with the same `package_id` and returned `manifest_sha256`, omitting `manifest_url`.
+2. A trusted local ingestion CLI is now available: `go run ./cmd/scene-ingest --source <package-dir> --root <storage-root> --world <world-uuid> --package <package-uuid> --version <version>`. It validates the exact v1 manifest, checks every declared asset digest and size, rejects symlinks and undeclared files, bounds filesystem entry count/path depth/total bytes, serializes publication with an exclusive per-version lock, then atomically stages an immutable version directory. It does not expose an upload endpoint and must only be run by a trusted operator against a trusted local source directory. The owner then publishes catalog metadata with the same `package_id` and returned `manifest_sha256`, omitting `manifest_url`.
 3. The service currently uses filesystem symlink resolution and containment checks. Keep the storage root writable only by trusted processes to prevent concurrent filesystem mutation/TOCTOU attacks; a hardened platform-specific open-beneath implementation should replace this before multi-tenant hostile-host deployment.
 4. TLS is expected at a trusted reverse proxy/load balancer; the Go listener itself is plain HTTP. Configure TLS, origin isolation, request rate limits, access logs with Authorization redaction, and network policy at deployment.
 5. Grants live for up to five minutes. Entitlement revocation after issuance is not immediate.
