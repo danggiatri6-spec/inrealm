@@ -188,6 +188,7 @@ func TestAvatarStateBroadcastValidationAndJoinSnapshot(t *testing.T) {
 	}
 
 	// Flight is a supported Viewer locomotion state and must be replicated too.
+	time.Sleep(25 * time.Millisecond)
 	flight := map[string]any{
 		"protocol_version": runtimeProtocolVersion, "type": "avatar.state", "sequence": 3,
 		"position": []float64{0.7, 0, 0.2}, "rotation": []float64{0, 0, 0, 1},
