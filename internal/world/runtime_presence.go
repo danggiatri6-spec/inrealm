@@ -23,6 +23,7 @@ const (
 	runtimeProtocolVersion = 1
 	remotePresenceLease = 90 * time.Second
 	remotePresenceTombstoneTTL = 5 * time.Minute
+	minAvatarStateInterval = 50 * time.Millisecond
 )
 
 type EnterWorldInput struct {
@@ -271,7 +272,7 @@ func validateAvatarState(in AvatarStateInput, principal PresencePrincipal, lastS
 	}
 	if hasLastPosition {
 		elapsed := now.Sub(lastAccepted).Seconds()
-		if elapsed < 0.01 {
+		if now.Sub(lastAccepted) < minAvatarStateInterval {
 			return PresenceEvent{}, false
 		}
 		dx := in.Position[0] - lastPosition[0]
