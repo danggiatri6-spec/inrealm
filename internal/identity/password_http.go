@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net"
 	"regexp"
 	"strings"
 	"time"
@@ -14,7 +15,28 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9_]{3,32}$`)
+var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9_]{3,32}package identity
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/crypto/bcrypt"
+)
+
+)
+
+// Fixed cost-10 bcrypt hash used to equalize the expensive path for unknown
+// and inactive accounts. It is intentionally constant and contains no user data.
+const passwordDummyHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
 
 // PasswordAuthHandler provides first-party username/password registration and
 // login. Passwords are bcrypt-hashed; only opaque session tokens leave the API.
@@ -100,7 +122,14 @@ func (h PasswordAuthHandler) login(w http.ResponseWriter, r *http.Request) {
 		JOIN users u ON u.id = pc.user_id
 		WHERE pc.username_key = $1
 	`, strings.ToLower(username)).Scan(&userID, &status, &passwordHash)
-	if err != nil || status != "active" || bcrypt.CompareHashAndPassword(passwordHash, []byte(input.Password)) != nil {
+	if err != nil || status != "active" {
+		// Do the same bcrypt work for unknown/inactive users to reduce username
+		// and account-state timing leakage. Never trust client-supplied proxy IPs.
+		_ = bcrypt.CompareHashAndPassword([]byte(passwordDummyHash), []byte(input.Password))
+		writeIdentityError(w, http.StatusUnauthorized, "invalid_credentials")
+		return
+	}
+	if bcrypt.CompareHashAndPassword(passwordHash, []byte(input.Password)) != nil {
 		writeIdentityError(w, http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
@@ -151,4 +180,20 @@ func writePasswordStoreError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeIdentityError(w, http.StatusInternalServerError, "account_creation_failed")
+}
+
+// allowPasswordAttempt applies independent database-backed 15-minute limits
+// for the direct peer address and normalized username. RemoteAddr is used
+// deliberately; X-Forwarded-For is ignored unless a trusted-proxy policy exists.
+func (h PasswordAuthHandler) allowPasswordAttempt(r *http.Request, action, usernameKey string, maxAttempts int) (bool, error) {
+	peer := strings.TrimSpace(r.RemoteAddr)
+	if host, _, err := net.SplitHostPort(peer); err == nil { peer = host }
+	if peer == "" { peer = "unknown" }
+	limiter := SQLDeviceAuthorizationStore{DB: h.DB}
+	now := time.Now()
+	ipOK, err := limiter.AllowVerificationAttempt(r.Context(), "password:"+action+":ip:"+peer, now)
+	if err != nil { return false, err }
+	userOK, err := limiter.AllowVerificationAttempt(r.Context(), "password:"+action+":username:"+usernameKey, now)
+	if err != nil { return false, err }
+	return ipOK && userOK, nil
 }
