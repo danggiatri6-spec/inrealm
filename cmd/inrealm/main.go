@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -25,6 +26,7 @@ func main() {
 	addr := os.Getenv("INREALM_HTTP_ADDR")
 	if addr == "" { addr = ":8080" }
 	var db *sql.DB
+	var runtimeHub *world.PresenceHub
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn != "" {
 		startupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -163,7 +165,8 @@ func main() {
 		}
 		store := world.SQLStore{DB: db}
 		world.Handler{Store: store}.Register(mux, auth)
-		runtimeHub := world.NewPresenceHub()
+		runtimeHub = world.NewPresenceHub()
+		runtimeHub.EnableDurableEventDispatch()
 		terrain.Handler{Store: terrain.SQLStore{DB: db}, Replicator: world.TerrainReplication{DB: db, Hub: runtimeHub}}.Register(mux, auth)
 		world.MembersHandler{Store: store}.Register(mux, auth)
 		world.ScenePackagesHandler{Worlds: store, Packages: store}.Register(mux, auth)
@@ -200,6 +203,21 @@ func main() {
 	}()
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if db != nil && runtimeHub != nil {
+		nodeID := strings.TrimSpace(os.Getenv("INREALM_NODE_ID"))
+		if nodeID == "" {
+			hostname, hostErr := os.Hostname()
+			if hostErr != nil || strings.TrimSpace(hostname) == "" { hostname = "inrealm" }
+			nodeID = hostname + "-" + strconv.Itoa(os.Getpid())
+		}
+		dispatcher := world.RuntimeEventDispatcher{DB: db, Hub: runtimeHub, NodeID: nodeID}
+		go func() {
+			if err := dispatcher.Run(stopCtx); err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("runtime event dispatcher stopped: %v", err)
+			}
+		}()
+		log.Printf("durable runtime event dispatcher started for node %s", nodeID)
+	}
 	<-stopCtx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
