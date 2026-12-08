@@ -46,6 +46,7 @@ type PresencePrincipal struct {
 type RuntimeStore interface {
 	EnterWorld(context.Context, string, string, EnterWorldInput) (EnterWorldResult, error)
 	ConsumeWorldSessionTicket(context.Context, string) (PresencePrincipal, error)
+	RenewWorldSession(context.Context, string) error
 }
 
 var (
@@ -120,6 +121,17 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 		WSTicket: ticket, WSTicketExpiresAt: expiresAt,
 		RealtimePath: "/api/v1/instances/" + instanceID + "/realtime",
 	}, nil
+}
+
+func (s SQLStore) RenewWorldSession(ctx context.Context, sessionID string) error {
+	result, err := s.DB.ExecContext(ctx, `UPDATE world_sessions
+		SET last_seen_at = now(), lease_expires_at = now() + interval '90 seconds'
+		WHERE id = $1 AND status = 'active'`, sessionID)
+	if err != nil { return fmt.Errorf("renew world session: %w", err) }
+	count, err := result.RowsAffected()
+	if err != nil { return fmt.Errorf("read renewed world session count: %w", err) }
+	if count != 1 { return ErrRuntimeAccess }
+	return nil
 }
 
 func (s SQLStore) ConsumeWorldSessionTicket(ctx context.Context, token string) (PresencePrincipal, error) {
@@ -392,6 +404,19 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 		messageType, message, err := conn.ReadMessage()
 		if err != nil { return }
 		if messageType != websocket.TextMessage { continue }
+		var envelope struct {
+			ProtocolVersion int    `json:"protocol_version"`
+			Type            string `json:"type"`
+		}
+		if err := json.Unmarshal(message, &envelope); err != nil { continue }
+		if envelope.ProtocolVersion != runtimeProtocolVersion { continue }
+		if envelope.Type == "session.heartbeat" {
+			if err := h.Store.RenewWorldSession(r.Context(), principal.SessionID); err != nil { return }
+			_ = client.send(PresenceEvent{ProtocolVersion: runtimeProtocolVersion, Type: "session.heartbeat.ack",
+				WorldInstanceID: principal.WorldInstanceID, SessionID: principal.SessionID,
+				UserID: principal.UserID, At: time.Now().UTC()})
+			continue
+		}
 		var input AvatarStateInput
 		if err := json.Unmarshal(message, &input); err != nil { continue }
 		now := time.Now()
