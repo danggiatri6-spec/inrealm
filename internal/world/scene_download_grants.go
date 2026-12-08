@@ -216,6 +216,8 @@ func (h SceneDownloadGrantHandler) issue(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not create scene download grant")
 		return
 	}
+	// Keep the advertised timestamp identical to the integer Unix expiry in the signed claims.
+	now = time.Unix(now.Unix(), 0).UTC()
 	expires := now.Add(sceneGrantTTL)
 	claims := SceneDownloadGrantClaims{
 		Issuer:sceneGrantIssuer, Audience:sceneGrantAudience, Subject:principal.UserID,
