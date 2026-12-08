@@ -452,3 +452,45 @@ func TestPresenceHubSnapshotContainsOnlyLocalMembersAndLatestAvatars(t *testing.
 		t.Fatalf("unexpected local avatar snapshot: %+v", events[1])
 	}
 }
+
+func TestRemotePresenceHeartbeatRenewsAndExpiresLease(t *testing.T) {
+	hub := NewPresenceHub()
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	sessionID := "22222222-2222-4222-8222-222222222222"
+	userID := "33333333-3333-4333-8333-333333333333"
+	now := time.Now().UTC()
+	joinedAt := now.Add(-2 * remotePresenceLease)
+	hub.publishRemoteTransient(PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion, Type: "presence.joined",
+		WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID, At: joinedAt,
+	})
+	hub.publishRemoteTransient(PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state",
+		WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID,
+		Sequence: 1, At: joinedAt, Payload: []byte(`{"position":[0,0,0]}`),
+	})
+	heartbeatAt := now.Add(-10 * time.Second)
+	hub.publishRemoteTransient(PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion, Type: "presence.heartbeat",
+		WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID, At: heartbeatAt,
+	})
+	hub.expireRemotePresence(now)
+
+	hub.mu.Lock()
+	presence, exists := hub.presenceEvents[instanceID][sessionID]
+	_, hasAvatar := hub.avatarStates[instanceID][sessionID]
+	hub.mu.Unlock()
+	if !exists || presence.Type != "presence.joined" || !presence.At.Equal(heartbeatAt) || !hasAvatar {
+		t.Fatalf("valid remote heartbeat did not renew presence lease: presence=%+v exists=%v avatar=%v", presence, exists, hasAvatar)
+	}
+
+	expiryTime := heartbeatAt.Add(remotePresenceLease + time.Second)
+	hub.expireRemotePresence(expiryTime)
+	hub.mu.Lock()
+	presence, exists = hub.presenceEvents[instanceID][sessionID]
+	_, hasAvatar = hub.avatarStates[instanceID][sessionID]
+	hub.mu.Unlock()
+	if !exists || presence.Type != "presence.left" || hasAvatar {
+		t.Fatalf("stale remote presence was not expired: presence=%+v exists=%v avatar=%v", presence, exists, hasAvatar)
+	}
+}
