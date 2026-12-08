@@ -165,7 +165,10 @@ func (s SQLSkyboxStore) PutSkyboxBinding(ctx context.Context, actorID, worldID s
 	`, worldID, actorID).Scan(&manager); checkErr != nil {
 		return SkyboxBinding{}, fmt.Errorf("check skybox management permission: %w", checkErr)
 	}
-	if !manager { return SkyboxBinding{}, ErrSkyboxForbidden }
+	if !manager {
+		access, accessErr := (SQLStore{DB:s.DB}).GetScenePackageAccess(ctx, actorID, worldID, in.ScenePackageID)
+		if accessErr != nil || !access.Allowed { return SkyboxBinding{}, ErrSkyboxForbidden }
+	}
 	if checkErr := s.DB.QueryRowContext(ctx, `
 		SELECT EXISTS(SELECT 1 FROM world_scene_packages
 		 WHERE id=$1 AND world_id=$2 AND status='published')
