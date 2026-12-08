@@ -1,0 +1,168 @@
+# InRealm World Runtime v1 — Contract
+
+**Status:** Draft for implementation. Shared instances, authoritative free movement, multiplayer replication and persistent object editing are all first-release requirements.
+
+## 1. Authority boundaries
+
+| System | Authority |
+|---|---|
+| Second Life | Native SL account/avatar/appearance, clothing, HUD, inventory, IM, friends and SL-native world state |
+| InRealm | Stable platform identity, world access, instances, sessions, authoritative movement, InRealm entities, permissions, persistence and replication |
+| HybridWorld Viewer | Rendering, camera, input sampling, local prediction, interpolation, editor UI and network client |
+| Object storage | Immutable scene and asset bytes |
+
+Viewer sends intent, not trusted final state. SL UUID may be linked as a verified external identity subject. SL local object IDs, circuit/session IDs and transient avatar object IDs are never InRealm primary keys. InRealm movement never writes SL authoritative Agent transforms.
+
+## 2. Domain model
+
+- **World**: durable product space and policy boundary.
+- **Scene version**: immutable published static environment and collision-data version.
+- **World instance**: one shared running execution. Users entering the same (world_id, room_key) resolve to the same instance; different room keys may create separate instances.
+- **World session**: one authenticated user's membership in an instance, with a renewable presence lease.
+- **Entity**: durable InRealm object with stable UUID and monotonic revision.
+- **Runtime epoch**: fencing generation incremented on runtime ownership change/restart.
+
+Instance resolution is by world + room key, never by user ID. The default room key is "main". Creation/resolution must be transactional so two simultaneous enters cannot create two active instances for the same room.
+
+## 3. Control-plane REST API
+
+All routes are under /api/v1 and require an InRealm access token. Errors use { "error": { "code": "...", "message": "...", "request_id": "..." } }.
+
+| Method/path | Purpose |
+|---|---|
+| POST /worlds/{worldID}/enter | Authorize, resolve/create shared instance, create/resume session, issue single-use WebSocket ticket |
+| POST /world-sessions/{sessionID}/resume | Resume valid session and rotate ticket |
+| DELETE /world-sessions/{sessionID} | Explicit leave and expire presence lease |
+| GET /world-sessions/{sessionID} | Read caller's session |
+| GET /world-instances/{instanceID}/snapshot | Authoritative initial/recovery snapshot for an authorized member |
+
+Enter request:
+```json
+{"room_key":"main","client_build":"viewer-build-id","protocol_version":1}
+```
+
+Enter response (illustrative):
+```json
+{"world_session_id":"uuid","world_instance_id":"uuid","runtime_epoch":1,"websocket_url":"wss://host/api/v1/realtime","websocket_ticket":"single-use-short-lived-ticket","ticket_expires_at":"RFC3339","snapshot":{"instance_sequence":1250,"scene_version_id":"uuid","coordinate_system":"declared-by-scene-version"}}
+```
+
+Ticket is single-use, short-lived, scoped to user/session/instance/protocol; store only its hash and consume atomically. It is not an SL token. Never put bearer tokens in URLs or logs.
+
+Scene versions are immutable. Each instance pins one scene version including collision data. Publishing a new version does not silently mutate active instances. Lifecycle: starting → running → sleeping; stopping/failed are exceptional states. Runtime lease + epoch fence stale workers. Sleep only after sessions expire and durable edits commit; wake restores snapshot/events before admitting users.
+
+## 4. WebSocket protocol v1
+
+Endpoint: wss://host/api/v1/realtime. First frame authenticates the single-use ticket. Reject expired/reused/mismatched tickets and unsupported protocol versions. Enforce message size/rate limits, ping/pong, write deadlines and bounded outbound queues.
+
+Common envelope:
+```json
+{"v":1,"type":"movement.input","message_id":"uuid","world_id":"uuid","instance_id":"uuid","session_id":"uuid","client_seq":42,"sent_at":"RFC3339","payload":{}}
+```
+Server messages also carry server_seq, server_tick and runtime_epoch. IDs in the envelope are checked against the authenticated ticket; client cannot switch scope by editing them. Server sequence/time are authoritative; client timestamp is diagnostic only.
+
+### Client → server
+| Type | Payload and rules |
+|---|---|
+| client.ready | last_server_seq, optional cached scene version; server sends snapshot or deltas |
+| movement.input | input_seq, move_x/move_y, look_yaw, jump_pressed, sprint_requested, crouch_requested; intent only, bounded values and monotonic sequence |
+| entity.create | op_id, asset_id, entity_type, initial transform and allowlisted properties |
+| entity.transform.preview | op_id, entity_id, base_revision, proposed transform; ephemeral only |
+| entity.transform.commit | op_id, entity_id, base_revision, transform; permission + revision check, persist before broadcast |
+| entity.delete | op_id, entity_id, base_revision; writes tombstone |
+| entity.property.patch | op_id, entity_id, base_revision, allowlisted property patch |
+| replication.ack | server_seq; flow control/resume cursor, never authority |
+| client.ping | nonce; liveness only |
+
+### Server → client
+| Type | Purpose |
+|---|---|
+| session.accepted | Session/instance/epoch accepted |
+| world.snapshot.begin/chunk/end | Atomic initial/recovery snapshot and cursor |
+| presence.joined/left/updated | User/session and avatar presentation reference |
+| movement.state | Authoritative transform, velocity, locomotion state and input ack |
+| entity.created/updated/deleted | Durable entity state/tombstone, revision and instance sequence |
+| entity.preview | Ephemeral collaborative transform preview with expiry |
+| command.accepted/rejected | Idempotent operation result or stable error/revision |
+| replication.delta | Ordered events between sequence cursors |
+| runtime.resync_required | Snapshot required after gap/overflow/epoch change |
+| session.revoked | Session/access ended |
+| server.pong | Liveness |
+
+Unknown types/fields in strict commands, oversized payloads and unsupported versions are rejected. Protocol changes require explicit compatibility policy.
+
+## 5. Movement authority
+
+Viewer predicts locally and sends input intent; it never submits a trusted final position. It tracks acknowledged input sequence and reconciles to server state.
+
+Initial server controller is a kinematic character controller, not general rigid-body physics. Target 20 Hz fixed simulation tick, validated by benchmarks. Server validates input range/sequence, speed and acceleration caps, jump/cooldown, movement mode, bounds, session state and collision, then computes position, velocity, grounded and locomotion state. It broadcasts authoritative state at bounded cadence. Clients interpolate remote avatars and reconcile their own prediction.
+
+Collision must use a server-readable, versioned collision artifact pinned to the exact scene version and shared semantically with Viewer. A client-only collision mesh is not authoritative. Coordinate system must declare units, handedness and up-axis; never assume Viewer/server defaults match.
+
+## 6. Entity authority and editing
+
+Entity has stable UUID, world/instance, owner, asset reference, transform, allowlisted components, permissions, revision and timestamps.
+
+- Create/delete/committed transform/property changes are durable commands.
+- Preview is ephemeral, permission-checked and expires; it is never saved.
+- Commit requires base_revision == current revision; otherwise reject revision_conflict and return current revision/cursor.
+- Every operation has idempotent op_id. Replay returns original result, never duplicate mutation.
+- Server checks membership, capability, entity scope, asset authorization, quotas, finite numeric values, bounds, scale and component schema.
+- Entity mutation, revision increment, op idempotency record and ordered event are committed in one PostgreSQL transaction. Broadcast only after commit.
+- Delete creates a tombstone; physical cleanup is asynchronous.
+- Undo is a new compensating command, not history rewriting. Optional edit leases improve UX but never replace authorization/revision checks.
+
+## 7. PostgreSQL logical schema
+
+PostgreSQL is durable system of record. UUIDs are generated by server/database. Enforce world/instance/session consistency with composite foreign keys where practical.
+
+### world_instances
+id UUID PK; world_id FK; room_key; scene_version_id FK; status (starting/running/sleeping/stopping/failed); runtime_epoch BIGINT; runtime_owner_id; runtime_lease_expires_at; last_event_sequence BIGINT; created_at/started_at/last_activity_at/updated_at. Enforce one active instance per (world_id, room_key) transactionally (partial unique index or room-slot row).
+
+### world_sessions
+id UUID PK; world_id FK; instance_id FK; user_id FK; status (active/suspended/left/revoked); joined_at/last_seen_at/lease_expires_at; last_client_input_seq; last_ack_server_sequence; client_build; protocol_version. Index active leases by instance and expiry.
+
+### world_session_checkpoints
+session_id PK/FK; instance_id FK; position xyz; rotation quaternion xyzw; velocity xyz; grounded; scene_version_id; checkpointed_at. Recovery hint only: server validates against pinned collision before restore.
+
+### world_entities
+id UUID PK; world_id FK; instance_id FK; owner_user_id FK nullable; asset_id nullable; entity_type; transform JSONB; components JSONB; permissions JSONB; revision BIGINT; created_at/updated_at/deleted_at. Index active entities by instance. Apply strict size/schema bounds.
+
+### world_instance_events
+instance_id FK; sequence BIGINT; event_id UUID; op_id UUID nullable; event_type; actor_user_id; entity_id; payload JSONB; created_at. PK(instance_id, sequence), unique event_id, unique (instance_id, op_id) when op_id non-null. Used for ordered deltas, idempotency and recovery.
+
+### world_instance_snapshots
+id UUID PK; instance_id FK; through_sequence BIGINT; snapshot_format_version; snapshot JSONB or object-storage reference; digest; created_at. Snapshot cursor is atomic.
+
+### supporting tables
+external_identity_links: unique (provider, provider_subject) → stable user_id; verify subject before linking.
+world_session_tickets: ticket_hash, session_id, instance_id, user_id, expires_at, consumed_at; consume atomically.
+Existing world_memberships and authorization_grants remain role/capability foundations. Define explicit capabilities: world.enter, world.move, entity.create, entity.edit, entity.delete, scene.publish, world.admin.
+
+Presence/socket maps are in memory initially. Redis is optional until multiple gateway/runtime processes need shared leases/fanout. Do not persist every movement frame. Persist entity edits immediately; checkpoint player transforms periodically and on clean leave.
+
+## 8. AOI, persistence and recovery
+
+Start with a uniform spatial grid, not an octree. Server computes AOI from authoritative position and visibility policy. Snapshot covers authorized AOI plus sequence cursor. AOI expansion is server-controlled. Delta gaps, queue overflow or epoch change force resync. Bounded queues may coalesce replaceable movement updates, but durable entity events must never be silently dropped.
+
+Runtime memory is a working set, not durable truth. Entity revision, idempotency and event sequence commit atomically. Publish after commit through an outbox/durable poller. Runtime lease and epoch fence stale workers. Restart loads snapshot then replays events; validates scene/event schema versions. Movement is ephemeral between checkpoints; reconnect restores validated checkpoint then resumes server simulation.
+
+## 9. Security and operations
+
+Every command checks authenticated session, current membership and capability. Enforce rate limits for movement/edit/preview/entry; finite numbers; normalized quaternion; positive bounded scale; coordinate bounds; entity/asset quotas; TLS; secret rotation; audit; metrics; trace IDs and redaction. Redis is not required for the first single-node runtime. No external payment provider: initial purchase/payment remains in SL and world runtime cannot depend on billing webhooks.
+
+## 10. First-release acceptance gates
+
+1. Two authenticated users entering the same world + room key receive the same instance ID.
+2. Different private room keys produce separate instances.
+3. Both can walk, turn, jump and collide using the same pinned collision version.
+4. Teleport/overspeed/wall-crossing attempts are rejected or corrected.
+5. Users see each other's presence, authoritative movement and locomotion state.
+6. One user creates an entity and the other receives it.
+7. Transform preview is visible to authorized peers; commit persists a new revision.
+8. Unauthorized create/edit/delete is rejected by server.
+9. Replayed op_id does not duplicate; stale base_revision is rejected.
+10. After leave and sleep, later entry restores entity state.
+11. Disconnect/reconnect and runtime restart resync without state divergence.
+12. Switching to SL leaves SL-native movement and object state untouched.
+
+These are target tests, not claims of current implementation.
