@@ -34,7 +34,10 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [ ] Account unlink and recovery.
 - [x] Versioned Resident/Commercial capability profile evaluator with deny-by-default tests.
 - [x] PostgreSQL authorization evaluator for membership roles, lifecycle, public visibility and resource-scoped grants; grants cannot exceed product capabilities or transfer ownership.
-- [ ] Persisted subscription/entitlement plans, grant revocation/expiry and end-to-end API/runtime enforcement.
+- [x] Persisted world subscriptions and per-scene entitlement grants with expiry, revocation and subscription-period checks.
+- [x] Authenticated scene access-decision API and owner-issued grant/revoke APIs.
+- [ ] Verified payment-provider webhooks, plan-to-package mapping and subscription lifecycle reconciliation.
+- [ ] Entitlement-gated signed manifest/asset delivery through a private CDN or object-storage origin.
 - [x] Versioned scene package metadata catalog scoped to worlds, with authenticated visibility and owner-only publishing.
 - [x] Owner-controlled scene package lifecycle: disable and republish immutable versions; disabled versions disappear from the catalog.
 - [x] Manifest URL must be HTTPS and its SHA-256 must be supplied as catalog metadata.

@@ -1,0 +1,123 @@
+package world
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/danggiatri6-spec/inrealm/internal/platform"
+)
+
+func TestSQLStoreSceneEntitlementsAndSubscriptionStatus(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := platform.OpenDatabase(ctx, dsn)
+	if err != nil { t.Fatalf("open test database: %v", err) }
+	defer db.Close()
+	if err := platform.Migrate(ctx, db); err != nil { t.Fatalf("apply migrations: %v", err) }
+
+	suffix := time.Now().UTC().Format("20060102150405.000000000")
+	createUser := func(label string) string {
+		t.Helper()
+		var id string
+		err := db.QueryRowContext(ctx,
+			"INSERT INTO users(email, display_name) VALUES ($1, $2) RETURNING id::text",
+			fmt.Sprintf("scene-entitlement-%s-%s@example.test", label, suffix), label).Scan(&id)
+		if err != nil { t.Fatalf("create %s: %v", label, err) }
+		return id
+	}
+	ownerID, residentID := createUser("owner"), createUser("resident")
+	store := SQLStore{DB:db}
+	world, err := store.Create(ctx, ownerID, CreateInput{
+		Slug:"scene-entitlement-" + suffix, Name:"Entitlement Test",
+		Type:TypeResident, Visibility:VisibilityPublic,
+	})
+	if err != nil { t.Fatalf("create world: %v", err) }
+	active := StateActive
+	if _, err := store.Update(ctx, ownerID, world.ID, UpdateInput{State:&active}); err != nil {
+		t.Fatalf("activate world: %v", err)
+	}
+	pkg, err := store.PublishScenePackage(ctx, ownerID, world.ID, PublishScenePackageInput{
+		SceneID:"paid_garden", Version:"1.0.0", Name:"Paid Garden", AccessPolicy:"entitlement",
+		ManifestURL:"https://assets.example.test/paid/manifest.json",
+		ManifestSHA256:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	})
+	if err != nil { t.Fatalf("publish scene package: %v", err) }
+
+	freePackage, err := store.PublishScenePackage(ctx, ownerID, world.ID, PublishScenePackageInput{
+		SceneID:"starter_meadow", Version:"1.0.0", Name:"Starter Meadow",
+		AccessPolicy:"world_access",
+		ManifestURL:"https://assets.example.test/free/manifest.json",
+		ManifestSHA256:"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+	})
+	if err != nil { t.Fatalf("publish world-access package: %v", err) }
+	freeAccess, err := store.GetScenePackageAccess(ctx, residentID, world.ID, freePackage.ID)
+	if err != nil || !freeAccess.Allowed || freeAccess.Reason != "world_access" {
+		t.Fatalf("world-access package should not require a separate grant: %#v, %v", freeAccess, err)
+	}
+
+	ownerAccess, err := store.GetScenePackageAccess(ctx, ownerID, world.ID, pkg.ID)
+	if err != nil || !ownerAccess.Allowed || ownerAccess.Reason != "world_owner" {
+		t.Fatalf("owner should bypass entitlement: %#v, %v", ownerAccess, err)
+	}
+	residentAccess, err := store.GetScenePackageAccess(ctx, residentID, world.ID, pkg.ID)
+	if err != nil || residentAccess.Allowed || residentAccess.Reason != "entitlement_required" {
+		t.Fatalf("resident should initially require entitlement: %#v, %v", residentAccess, err)
+	}
+
+	expiry := time.Now().UTC().Add(24*time.Hour)
+	grant, err := store.GrantScenePackageAccess(ctx, ownerID, world.ID, pkg.ID, residentID, &expiry)
+	if err != nil { t.Fatalf("grant owner entitlement: %v", err) }
+	residentAccess, err = store.GetScenePackageAccess(ctx, residentID, world.ID, pkg.ID)
+	if err != nil || !residentAccess.Allowed || residentAccess.Reason != "entitled" {
+		t.Fatalf("owner grant should allow access: %#v, %v", residentAccess, err)
+	}
+	if err := store.RevokeScenePackageAccess(ctx, ownerID, world.ID, pkg.ID, residentID); err != nil {
+		t.Fatalf("revoke owner entitlement: %v", err)
+	}
+	residentAccess, err = store.GetScenePackageAccess(ctx, residentID, world.ID, pkg.ID)
+	if err != nil || residentAccess.Allowed {
+		t.Fatalf("revoked grant must not allow access: %#v, %v", residentAccess, err)
+	}
+
+	periodStart, periodEnd := time.Now().UTC().Add(-time.Hour), time.Now().UTC().Add(48*time.Hour)
+	subscriptionInput := WorldSubscriptionInput{
+		UserID: residentID, WorldID: world.ID, Provider: "test-provider",
+		ProviderSubscriptionID: "sub-" + suffix, PlanCode: "resident_plus",
+		Status: "active", CurrentPeriodStart: periodStart, CurrentPeriodEnd: periodEnd,
+	}
+	subscription, err := store.UpsertWorldSubscription(ctx, subscriptionInput)
+	if err != nil { t.Fatalf("upsert active subscription: %v", err) }
+	if err := store.GrantSubscriptionScenePackage(ctx, subscription.ID, pkg.ID); err != nil {
+		t.Fatalf("grant subscription entitlement: %v", err)
+	}
+	residentAccess, err = store.GetScenePackageAccess(ctx, residentID, world.ID, pkg.ID)
+	if err != nil || !residentAccess.Allowed || residentAccess.ExpiresAt == nil {
+		t.Fatalf("active subscription should grant access until period end: %#v, %v", residentAccess, err)
+	}
+	subscriptionInput.Status = "canceled"
+	if _, err := store.UpsertWorldSubscription(ctx, subscriptionInput); err != nil {
+		t.Fatalf("cancel subscription through trusted store: %v", err)
+	}
+	residentAccess, err = store.GetScenePackageAccess(ctx, residentID, world.ID, pkg.ID)
+	if err != nil || residentAccess.Allowed {
+		t.Fatalf("canceled subscription must revoke access: %#v, %v", residentAccess, err)
+	}
+	conflictingInput := subscriptionInput
+	conflictingInput.UserID = ownerID
+	if _, err := store.UpsertWorldSubscription(ctx, conflictingInput); err != ErrSubscriptionIdentityConflict {
+		t.Fatalf("provider subscription reassignment must be rejected, got %v", err)
+	}
+	if err := store.SetScenePackageStatus(ctx, ownerID, world.ID, pkg.ID, "disabled"); err != nil {
+		t.Fatalf("disable package: %v", err)
+	}
+	if _, err := store.GetScenePackageAccess(ctx, residentID, world.ID, pkg.ID); err != ErrNotFound {
+		t.Fatalf("disabled package must be unavailable, got %v (grant id %s)", err, grant.ID)
+	}
+}

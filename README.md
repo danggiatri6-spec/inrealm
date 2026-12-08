@@ -8,7 +8,7 @@ It is intentionally separate from the Second Life viewer and from the reusable U
 
 The Go backend includes PostgreSQL persistence and migrations, health/readiness endpoints, an authenticated World Catalog API, OIDC discovery and signed ID-token verification. A first-party opaque-session layer is now present: access and refresh tokens are generated with cryptographic randomness and only SHA-256 digests are stored. OIDC authorization-code login issues a 15-minute access session plus a 30-day opaque refresh token. Refresh tokens rotate atomically; reuse of a rotated token revokes its entire token family and access session. Clients must serialize refresh requests. Sessions are accepted by API authentication and logout revokes the access session and its refresh family. Identity linking supports multiple explicitly configured OIDC issuers through a server-side provider registry.
 
-The scene package catalog stores versioned metadata and world-scoped visibility; binary packages remain in external HTTPS object storage and are downloaded by clients after verifying the manifest digest. The catalog does not yet proxy files, sign manifests, or validate remote package contents at publish time.
+The scene package catalog stores versioned metadata and world-scoped visibility. Private manifest origins are withheld from catalog responses. Scene access is evaluated against owner status, explicit owner grants and active subscription-backed entitlements. Payment-provider verification and production signed delivery remain separate follow-up work.
 
 The architecture starts as a modular monolith and allows selected modules to become independent services when scale and operational evidence justify it.
 
@@ -58,7 +58,10 @@ For local API requests, provide a pre-existing users.id value in the X-InRealm-D
 - POST /api/v1/worlds/{worldID}/members — owner/admin adds an existing active user with a non-owner role.
 - DELETE /api/v1/worlds/{worldID}/members/{userID} — owner/admin removes a member; owner membership is protected.
 - GET /api/v1/worlds/{worldID}/scenes — list published scene packages when the caller can view the world.
-- POST /api/v1/worlds/{worldID}/scenes — world owner registers a scene package version and its HTTPS manifest URL/SHA-256.
+- POST /api/v1/worlds/{worldID}/scenes — world owner registers a scene package version, manifest SHA-256 and `world_access` or `entitlement` access policy.
+- GET /api/v1/worlds/{worldID}/scenes/{packageID}/access — evaluate the authenticated user's scene access.
+- POST /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements — world owner grants administrative access.
+- DELETE /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements/{userID} — revoke owner-issued access.
 - PATCH /api/v1/worlds/{worldID}/scenes/{packageID} — world owner disables or republishes an immutable scene version; disabling hides it from the catalog but does not revoke already downloaded copies or external URLs.
 
 Example create request:
@@ -95,7 +98,8 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 
 - Account recovery and identity unlinking
 - Full authorization policy enforcement across every API/runtime operation, invitations and audit trail
-- Resident/Commercial entitlement enforcement
+- Payment-provider webhook verification and subscription lifecycle integration
+- Signed, expiring manifest/asset delivery through a private CDN or object-storage origin
 - World runtime, simulation and realtime replication
 - Assets, economy, marketplace and payments
 - Production deployment and multi-region operations

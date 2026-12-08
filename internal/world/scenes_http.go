@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/danggiatri6-spec/inrealm/internal/identity"
 )
@@ -22,6 +23,9 @@ func (h ScenePackagesHandler) Register(mux *http.ServeMux, auth identity.Authent
 	mux.Handle("GET /api/v1/worlds/{worldID}/scenes", auth.Middleware(http.HandlerFunc(h.list)))
 	mux.Handle("POST /api/v1/worlds/{worldID}/scenes", auth.Middleware(http.HandlerFunc(h.publish)))
 	mux.Handle("PATCH /api/v1/worlds/{worldID}/scenes/{packageID}", auth.Middleware(http.HandlerFunc(h.setStatus)))
+	mux.Handle("GET /api/v1/worlds/{worldID}/scenes/{packageID}/access", auth.Middleware(http.HandlerFunc(h.access)))
+	mux.Handle("POST /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements", auth.Middleware(http.HandlerFunc(h.grantAccess)))
+	mux.Handle("DELETE /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements/{userID}", auth.Middleware(http.HandlerFunc(h.revokeAccess)))
 }
 
 func (h ScenePackagesHandler) list(w http.ResponseWriter, r *http.Request) {
@@ -120,6 +124,100 @@ func (h ScenePackagesHandler) setStatus(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusForbidden, "forbidden", "only the world owner can change scene package status")
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not update scene package status")
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (h ScenePackagesHandler) access(w http.ResponseWriter, r *http.Request) {
+	worldID, packageID := r.PathValue("worldID"), r.PathValue("packageID")
+	if !uuidPattern.MatchString(worldID) || !uuidPattern.MatchString(packageID) {
+		writeError(w, http.StatusBadRequest, "invalid_id", "worldID and packageID must be UUIDs")
+		return
+	}
+	principal, _ := identity.FromContext(r.Context())
+	if _, err := h.Worlds.Get(r.Context(), principal.UserID, worldID); err != nil {
+		if errors.Is(err, ErrNotFound) { writeError(w, http.StatusNotFound, "not_found", "world not found or not visible") } else {
+			writeError(w, http.StatusInternalServerError, "internal_error", "could not authorize world access")
+		}
+		return
+	}
+	store, ok := h.Packages.(ScenePackageEntitlementStore)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "not_implemented", "scene entitlement checks are unavailable")
+		return
+	}
+	decision, err := store.GetScenePackageAccess(r.Context(), principal.UserID, worldID, packageID)
+	if errors.Is(err, ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "published scene package not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not evaluate scene entitlement")
+		return
+	}
+	writeJSON(w, http.StatusOK, decision)
+}
+
+func (h ScenePackagesHandler) grantAccess(w http.ResponseWriter, r *http.Request) {
+	worldID, packageID := r.PathValue("worldID"), r.PathValue("packageID")
+	if !uuidPattern.MatchString(worldID) || !uuidPattern.MatchString(packageID) {
+		writeError(w, http.StatusBadRequest, "invalid_id", "worldID and packageID must be UUIDs")
+		return
+	}
+	var in struct {
+		UserID string `json:"user_id"`
+		ExpiresAt *time.Time `json:"expires_at"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if !uuidPattern.MatchString(in.UserID) {
+		writeError(w, http.StatusBadRequest, "invalid_user_id", "user_id must be a UUID")
+		return
+	}
+	principal, _ := identity.FromContext(r.Context())
+	store, ok := h.Packages.(ScenePackageEntitlementStore)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "not_implemented", "scene entitlement management is unavailable")
+		return
+	}
+	item, err := store.GrantScenePackageAccess(r.Context(), principal.UserID, worldID, packageID, in.UserID, in.ExpiresAt)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "world, published scene package or active target user not found")
+	case errors.Is(err, ErrSceneEntitlementForbidden):
+		writeError(w, http.StatusForbidden, "forbidden", "only the world owner can grant scene access")
+	case errors.Is(err, ErrInvalidSceneEntitlement):
+		writeError(w, http.StatusBadRequest, "invalid_entitlement", err.Error())
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not grant scene entitlement")
+	default:
+		writeJSON(w, http.StatusCreated, item)
+	}
+}
+
+func (h ScenePackagesHandler) revokeAccess(w http.ResponseWriter, r *http.Request) {
+	worldID, packageID, userID := r.PathValue("worldID"), r.PathValue("packageID"), r.PathValue("userID")
+	if !uuidPattern.MatchString(worldID) || !uuidPattern.MatchString(packageID) || !uuidPattern.MatchString(userID) {
+		writeError(w, http.StatusBadRequest, "invalid_id", "worldID, packageID and userID must be UUIDs")
+		return
+	}
+	principal, _ := identity.FromContext(r.Context())
+	store, ok := h.Packages.(ScenePackageEntitlementStore)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "not_implemented", "scene entitlement management is unavailable")
+		return
+	}
+	err := store.RevokeScenePackageAccess(r.Context(), principal.UserID, worldID, packageID, userID)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "scene package or owner grant not found")
+	case errors.Is(err, ErrSceneEntitlementForbidden):
+		writeError(w, http.StatusForbidden, "forbidden", "only the world owner can revoke owner-issued scene access")
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not revoke scene entitlement")
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}

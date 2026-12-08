@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/danggiatri6-spec/inrealm/internal/identity"
 )
@@ -32,6 +33,26 @@ type sceneCatalogPackageStore struct {
 	statusPackageID string
 	status string
 	statusErr error
+	access ScenePackageAccess
+	accessErr error
+	grant SceneEntitlement
+	grantErr error
+	grantOwner string
+	grantWorld string
+	grantPackage string
+	grantUser string
+	grantExpiry *time.Time
+	revokeErr error
+	revokedUser string
+}
+func (f *sceneCatalogPackageStore) GetScenePackageAccess(context.Context, string, string, string) (ScenePackageAccess, error) { return f.access, f.accessErr }
+func (f *sceneCatalogPackageStore) GrantScenePackageAccess(_ context.Context, ownerID, worldID, packageID, userID string, expiresAt *time.Time) (SceneEntitlement, error) {
+	f.grantOwner, f.grantWorld, f.grantPackage, f.grantUser, f.grantExpiry = ownerID, worldID, packageID, userID, expiresAt
+	return f.grant, f.grantErr
+}
+func (f *sceneCatalogPackageStore) RevokeScenePackageAccess(_ context.Context, ownerID, worldID, packageID, userID string) error {
+	f.ownerID, f.statusWorldID, f.statusPackageID, f.revokedUser = ownerID, worldID, packageID, userID
+	return f.revokeErr
 }
 func (f *sceneCatalogPackageStore) ListScenePackages(context.Context, string) ([]ScenePackage, error) {
 	return f.listed, nil
@@ -53,7 +74,7 @@ func sceneCatalogTestHandler(worlds Store, packages ScenePackageStore) http.Hand
 }
 
 func TestListScenePackagesRequiresVisibleWorld(t *testing.T) {
-	packages := &sceneCatalogPackageStore{listed: []ScenePackage{{SceneID:"forest", Version:"1.0.0"}}}
+	packages := &sceneCatalogPackageStore{listed: []ScenePackage{{SceneID:"forest", Version:"1.0.0", ManifestURL:"https://private-origin.example.test/manifest.json"}}}
 	handler := sceneCatalogTestHandler(sceneCatalogWorldStore{visible:false}, packages)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/worlds/"+sceneTestWorldID+"/scenes", nil)
 	rec := httptest.NewRecorder()
@@ -62,13 +83,14 @@ func TestListScenePackagesRequiresVisibleWorld(t *testing.T) {
 }
 
 func TestListScenePackagesReturnsPublishedCatalog(t *testing.T) {
-	packages := &sceneCatalogPackageStore{listed: []ScenePackage{{SceneID:"forest", Version:"1.0.0"}}}
+	packages := &sceneCatalogPackageStore{listed: []ScenePackage{{SceneID:"forest", Version:"1.0.0", ManifestURL:"https://private-origin.example.test/manifest.json"}}}
 	handler := sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/worlds/"+sceneTestWorldID+"/scenes", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK { t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String()) }
 	if !strings.Contains(rec.Body.String(), "\"scene_id\":\"forest\"") { t.Fatalf("catalog item missing: %s", rec.Body.String()) }
+	if strings.Contains(rec.Body.String(), "manifest_url") || strings.Contains(rec.Body.String(), "private-origin.example.test") { t.Fatalf("catalog leaked private manifest origin: %s", rec.Body.String()) }
 }
 
 func TestPublishScenePackageUsesAuthenticatedPrincipal(t *testing.T) {
@@ -101,6 +123,7 @@ func TestPublishScenePackageRejectsNonHTTPSAndInvalidDigest(t *testing.T) {
 		{"backslash URL", func(in *PublishScenePackageInput){ in.ManifestURL = "https://assets.example.test\\\\@evil.test/manifest.json" }},
 		{"digest", func(in *PublishScenePackageInput){ in.ManifestSHA256 = "not-a-digest" }},
 		{"scene id", func(in *PublishScenePackageInput){ in.SceneID = "../escape" }},
+		{"access policy", func(in *PublishScenePackageInput){ in.AccessPolicy = "publicly_paid" }},
 	}
 	for _, tc := range cases { t.Run(tc.name, func(t *testing.T) {
 		in := base; tc.mutate(&in)
@@ -155,6 +178,70 @@ func TestSetScenePackageStatusMapsAuthorizationAndMissingPackage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			packages := &sceneCatalogPackageStore{statusErr:tc.err}
 			req := httptest.NewRequest(http.MethodPatch, "/api/v1/worlds/"+sceneTestWorldID+"/scenes/323e4567-e89b-42d3-a456-426614174000", strings.NewReader(`{"status":"published"}`))
+			rec := httptest.NewRecorder()
+			sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
+			if rec.Code != tc.want { t.Fatalf("expected %d, got %d: %s", tc.want, rec.Code, rec.Body.String()) }
+		})
+	}
+}
+
+func TestScenePackageAccessReturnsEntitlementDecision(t *testing.T) {
+	packages := &sceneCatalogPackageStore{access:ScenePackageAccess{Allowed:false, Reason:"entitlement_required"}}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/worlds/"+sceneTestWorldID+"/scenes/323e4567-e89b-42d3-a456-426614174000/access", nil)
+	rec := httptest.NewRecorder()
+	sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "entitlement_required") {
+		t.Fatalf("expected entitlement decision, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGrantScenePackageAccessUsesAuthenticatedOwnerAndValidatedTarget(t *testing.T) {
+	packages := &sceneCatalogPackageStore{grant:SceneEntitlement{ID:"423e4567-e89b-42d3-a456-426614174000"}}
+	body := `{"user_id":"523e4567-e89b-42d3-a456-426614174000","expires_at":"2030-01-01T00:00:00Z"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/worlds/"+sceneTestWorldID+"/scenes/323e4567-e89b-42d3-a456-426614174000/entitlements", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated { t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String()) }
+	if packages.grantOwner != sceneTestUserID || packages.grantUser != "523e4567-e89b-42d3-a456-426614174000" {
+		t.Fatalf("grant identity was not derived correctly: %#v", packages)
+	}
+	if packages.grantExpiry == nil || !packages.grantExpiry.Equal(time.Date(2030,1,1,0,0,0,0,time.UTC)) {
+		t.Fatalf("expiry not parsed: %#v", packages.grantExpiry)
+	}
+}
+
+func TestGrantScenePackageAccessRejectsInvalidTargetAndUnknownFields(t *testing.T) {
+	for _, body := range []string{
+		`{"user_id":"not-a-uuid"}`,
+		`{"user_id":"523e4567-e89b-42d3-a456-426614174000","role":"admin"}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/worlds/"+sceneTestWorldID+"/scenes/323e4567-e89b-42d3-a456-426614174000/entitlements", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, &sceneCatalogPackageStore{}).ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest { t.Fatalf("expected 400 for %s, got %d: %s", body, rec.Code, rec.Body.String()) }
+	}
+}
+
+func TestRevokeScenePackageAccessUsesAuthenticatedOwner(t *testing.T) {
+	packages := &sceneCatalogPackageStore{}
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/worlds/"+sceneTestWorldID+"/scenes/323e4567-e89b-42d3-a456-426614174000/entitlements/523e4567-e89b-42d3-a456-426614174000", nil)
+	rec := httptest.NewRecorder()
+	sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent { t.Fatalf("expected 204, got %d: %s", rec.Code, rec.Body.String()) }
+	if packages.ownerID != sceneTestUserID || packages.revokedUser != "523e4567-e89b-42d3-a456-426614174000" {
+		t.Fatalf("unexpected revoke arguments: %#v", packages)
+	}
+}
+
+func TestGrantScenePackageAccessMapsValidationAndPersistenceErrors(t *testing.T) {
+	for _, tc := range []struct{name string; err error; want int}{
+		{"invalid expiry", ErrInvalidSceneEntitlement, http.StatusBadRequest},
+		{"database failure", errors.New("database unavailable"), http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			packages := &sceneCatalogPackageStore{grantErr:tc.err}
+			body := `{"user_id":"523e4567-e89b-42d3-a456-426614174000"}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/worlds/"+sceneTestWorldID+"/scenes/323e4567-e89b-42d3-a456-426614174000/entitlements", strings.NewReader(body))
 			rec := httptest.NewRecorder()
 			sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
 			if rec.Code != tc.want { t.Fatalf("expected %d, got %d: %s", tc.want, rec.Code, rec.Body.String()) }
