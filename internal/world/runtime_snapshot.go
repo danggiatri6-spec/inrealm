@@ -174,6 +174,20 @@ func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID 
 		&snapshot.ID, &snapshot.WorldInstanceID, &snapshot.ThroughSequence,
 		&snapshot.SnapshotFormatVersion, &canonicalStoredPayload, &snapshot.PayloadSHA256, &snapshot.CreatedAt)
 	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("persist runtime snapshot: %w", err) }
+	// Keep the newest three checkpoints per instance. Recovery always selects
+	// the latest usable snapshot; older copies add storage cost without helping
+	// once a newer complete snapshot exists.
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM world_instance_snapshots
+		WHERE instance_id=$1 AND id NOT IN (
+			SELECT id FROM world_instance_snapshots
+			WHERE instance_id=$1
+			ORDER BY through_sequence DESC
+			LIMIT 3
+		)
+	`, instanceID); err != nil {
+		return RuntimeSnapshot{}, fmt.Errorf("prune superseded runtime snapshots: %w", err)
+	}
 	snapshot.SnapshotPayload = json.RawMessage(canonicalStoredPayload)
 	if err := tx.Commit(); err != nil { return RuntimeSnapshot{}, fmt.Errorf("commit runtime snapshot: %w", err) }
 	return snapshot, nil
