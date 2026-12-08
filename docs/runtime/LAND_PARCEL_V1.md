@@ -84,7 +84,7 @@ Movement, object placement, object entry, scripts and terraform commands must ca
 
 Land Impact is budgeted at both parcel and region/owner-pool levels; it is not a fixed number per parcel.
 
-- Each region stores its configured total `land_impact_capacity`. The schema default of 15,000 is a compatibility starting point, not a universal SL region type; operators must configure the correct capacity for the region profile (for example, different Mainland/private-region tiers).
+- Each region stores its configured total `land_impact_capacity`. The schema default of 22,500 matches the current Mainland full-region capacity profile. It is not universal: private full regions, Homesteads and other region tiers must set their actual configured total capacity.
 - Each region stores an `object_bonus` multiplier in the SL-supported range 1.000–10.000. It changes parcel-local capacity but never increases the region's total capacity.
 - Parcel area is the count of its assigned 4m × 4m cells multiplied by 16 m².
 - Base parcel capacity is proportional to area: region LI capacity × parcel area / 65,536 m². Apply the configured object bonus, then cap the parcel-local result at the region's total capacity. Use deterministic integer rounding compatible with SL-observed fixtures.
