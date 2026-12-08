@@ -196,7 +196,17 @@ func (h *Handler) readManifest(claims world.SceneDownloadGrantClaims) ([]byte, m
 	return data, m, nil
 }
 
+func requireGET(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return false
+	}
+	return true
+}
+
 func (h *Handler) manifest(w http.ResponseWriter, r *http.Request) {
+	if !requireGET(w, r) { return }
 	claims, ok := h.claims(w, r); if !ok { return }
 	data, _, err := h.readManifest(claims)
 	if err != nil { http.Error(w, "scene manifest unavailable or invalid", http.StatusNotFound); return }
@@ -209,6 +219,7 @@ func (h *Handler) manifest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) asset(w http.ResponseWriter, r *http.Request) {
+	if !requireGET(w, r) { return }
 	claims, ok := h.claims(w, r); if !ok { return }
 	assetPath := r.PathValue("assetPath")
 	if err := validateRelativeAsset(assetPath); err != nil { http.Error(w, "invalid asset path", http.StatusBadRequest); return }
