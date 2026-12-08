@@ -35,3 +35,34 @@ func TestParseEntityDeleteBaseRevision(t *testing.T) {
 		})
 	}
 }
+
+
+func TestParseEntityEventCursor(t *testing.T) {
+	tests := []struct {
+		name string
+		target string
+		wantAfter int64
+		wantLimit int
+		wantErr bool
+	}{
+		{name: "defaults", target: "/events", wantAfter: 0, wantLimit: 100},
+		{name: "cursor and limit", target: "/events?after=42&limit=250", wantAfter: 42, wantLimit: 250},
+		{name: "zero cursor", target: "/events?after=0", wantAfter: 0, wantLimit: 100},
+		{name: "negative cursor rejected", target: "/events?after=-1", wantErr: true},
+		{name: "invalid cursor rejected", target: "/events?after=abc", wantErr: true},
+		{name: "zero limit rejected", target: "/events?limit=0", wantErr: true},
+		{name: "oversized limit rejected", target: "/events?limit=501", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", tt.target, nil)
+			after, limit, err := parseEntityEventCursor(req)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err == nil && (after != tt.wantAfter || limit != tt.wantLimit) {
+				t.Fatalf("got after=%d limit=%d, want after=%d limit=%d", after, limit, tt.wantAfter, tt.wantLimit)
+			}
+		})
+	}
+}
