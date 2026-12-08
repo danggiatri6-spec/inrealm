@@ -198,7 +198,7 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	if err != nil { t.Fatalf("enter before checkpoint/resume: %v", err) }
 	checkpoint := WorldSessionCheckpointInput{
 		Position: [3]float64{12.5, 4.25, 1.75},
-		Rotation: [4]float64{0, 0, 0, 2},
+		Rotation: [4]float64{0, 0, 0, 0.8},
 		Velocity: [3]float64{1.5, -0.5, 0},
 		Grounded: true,
 	}
