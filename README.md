@@ -114,6 +114,7 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 - [Development roadmap](docs/ROADMAP.md)
 - [Creator source projects, Save As and SL-first delivery](docs/CREATOR_SOURCE_PROJECTS_AND_SL_DELIVERY_V1.md)
 - [Scene claim keys and customer Scene library](docs/api/SCENE_CLAIMS_V1.md)
+- [Customer-owned Scene deployments and SL position resolution](docs/api/SCENE_DEPLOYMENTS_V1.md)
 - [Private scene delivery v1 security contract](docs/SCENE_DELIVERY_V1.md)
 - [Private scene origin filesystem adapter](docs/PRIVATE_SCENE_ORIGIN_V1.md)
 - [Viewer HTTP/WebSocket integration protocol v1](docs/VIEWER_INTEGRATION_V1.md)
