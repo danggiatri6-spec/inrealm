@@ -14,6 +14,7 @@ import (
 
 type testTicketStore struct { tickets map[string]PresencePrincipal }
 func (s *testTicketStore) EnterWorld(context.Context,string,string,EnterWorldInput)(EnterWorldResult,error){ return EnterWorldResult{},nil }
+func (s *testTicketStore) RenewWorldSession(context.Context, PresencePrincipal) error { return nil }
 func (s *testTicketStore) ConsumeWorldSessionTicket(_ context.Context, ticket, expectedInstanceID string)(PresencePrincipal,error){
 	p,ok:=s.tickets[ticket]; if !ok || p.WorldInstanceID != expectedInstanceID { return PresencePrincipal{},ErrRuntimeTicket }; delete(s.tickets,ticket); return p,nil
 }
