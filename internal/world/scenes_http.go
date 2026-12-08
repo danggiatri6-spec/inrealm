@@ -19,6 +19,10 @@ type ScenePackageLifecycleStore interface {
 	SetScenePackageStatus(ctx context.Context, ownerID, worldID, packageID, status string) error
 }
 
+type WorldPlanScenePackageStore interface {
+	SetWorldPlanScenePackages(ctx context.Context, ownerID, worldID, planCode string, packageIDs []string) error
+}
+
 func (h ScenePackagesHandler) Register(mux *http.ServeMux, auth identity.Authenticator) {
 	mux.Handle("GET /api/v1/worlds/{worldID}/scenes", auth.Middleware(http.HandlerFunc(h.list)))
 	mux.Handle("POST /api/v1/worlds/{worldID}/scenes", auth.Middleware(http.HandlerFunc(h.publish)))
@@ -26,6 +30,7 @@ func (h ScenePackagesHandler) Register(mux *http.ServeMux, auth identity.Authent
 	mux.Handle("GET /api/v1/worlds/{worldID}/scenes/{packageID}/access", auth.Middleware(http.HandlerFunc(h.access)))
 	mux.Handle("POST /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements", auth.Middleware(http.HandlerFunc(h.grantAccess)))
 	mux.Handle("DELETE /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements/{userID}", auth.Middleware(http.HandlerFunc(h.revokeAccess)))
+	mux.Handle("PUT /api/v1/worlds/{worldID}/plans/{planCode}/scene-packages", auth.Middleware(http.HandlerFunc(h.setPlanPackages)))
 }
 
 func (h ScenePackagesHandler) list(w http.ResponseWriter, r *http.Request) {
@@ -218,6 +223,38 @@ func (h ScenePackagesHandler) revokeAccess(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusForbidden, "forbidden", "only the world owner can revoke owner-issued scene access")
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not revoke scene entitlement")
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (h ScenePackagesHandler) setPlanPackages(w http.ResponseWriter, r *http.Request) {
+	worldID, planCode := r.PathValue("worldID"), strings.TrimSpace(r.PathValue("planCode"))
+	if !uuidPattern.MatchString(worldID) {
+		writeError(w, http.StatusBadRequest, "invalid_world_id", "worldID must be a UUID")
+		return
+	}
+	var in struct {
+		PackageIDs []string `json:"package_ids"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	principal, _ := identity.FromContext(r.Context())
+	store, ok := h.Packages.(WorldPlanScenePackageStore)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "not_implemented", "plan package mapping is unavailable")
+		return
+	}
+	err := store.SetWorldPlanScenePackages(r.Context(), principal.UserID, worldID, planCode, in.PackageIDs)
+	switch {
+	case errors.Is(err, ErrSceneEntitlementForbidden):
+		writeError(w, http.StatusForbidden, "forbidden", "only the world owner can configure subscription plan packages")
+	case errors.Is(err, ErrInvalidSceneEntitlement):
+		writeError(w, http.StatusBadRequest, "invalid_plan_mapping", err.Error())
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not update subscription plan packages")
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
