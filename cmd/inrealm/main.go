@@ -190,6 +190,30 @@ func main() {
 			log.Printf("owner-authenticated scene upload quarantine intake enabled")
 		}
 	}
+	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if db != nil && runtimeHub != nil {
+		nodeID := strings.TrimSpace(os.Getenv("INREALM_NODE_ID"))
+		if nodeID == "" {
+			hostname, hostErr := os.Hostname()
+			if hostErr != nil || strings.TrimSpace(hostname) == "" { hostname = "inrealm" }
+			nodeID = hostname + "-" + strconv.Itoa(os.Getpid())
+		}
+		ready := make(chan struct{})
+		dispatcherErr := make(chan error, 1)
+		dispatcher := world.RuntimeEventDispatcher{DB: db, Hub: runtimeHub, NodeID: nodeID, Ready: ready}
+		go func() { dispatcherErr <- dispatcher.Run(stopCtx) }()
+		select {
+		case <-ready:
+			log.Printf("durable runtime event dispatcher initialized for node %s", nodeID)
+		case err := <-dispatcherErr:
+			log.Fatalf("runtime event dispatcher startup failed: %v", err)
+		case <-time.After(15 * time.Second):
+			log.Fatal("runtime event dispatcher did not initialize within 15 seconds")
+		case <-stopCtx.Done():
+			return
+		}
+	}
 	server := &http.Server{
 		Addr: addr, Handler: mux,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -201,23 +225,6 @@ func main() {
 			log.Fatalf("http server failed: %v", err)
 		}
 	}()
-	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if db != nil && runtimeHub != nil {
-		nodeID := strings.TrimSpace(os.Getenv("INREALM_NODE_ID"))
-		if nodeID == "" {
-			hostname, hostErr := os.Hostname()
-			if hostErr != nil || strings.TrimSpace(hostname) == "" { hostname = "inrealm" }
-			nodeID = hostname + "-" + strconv.Itoa(os.Getpid())
-		}
-		dispatcher := world.RuntimeEventDispatcher{DB: db, Hub: runtimeHub, NodeID: nodeID}
-		go func() {
-			if err := dispatcher.Run(stopCtx); err != nil && !errors.Is(err, context.Canceled) {
-				log.Printf("runtime event dispatcher stopped: %v", err)
-			}
-		}()
-		log.Printf("durable runtime event dispatcher started for node %s", nodeID)
-	}
 	<-stopCtx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
