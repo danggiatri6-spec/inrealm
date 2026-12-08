@@ -21,17 +21,17 @@ func TestSQLStorePlanMappingGrantsAndRevokesSubscriptionPackages(t *testing.T) {
     if err := platform.Migrate(ctx, db); err != nil { t.Fatalf("apply migrations: %v", err) }
 
     suffix := time.Now().UTC().Format("20060102150405.000000000")
-    createUser := func() string {
+    createUser := func(label string) string {
         t.Helper()
         var id string
         if err := db.QueryRowContext(ctx,
             "INSERT INTO users(email, display_name) VALUES ($1, 'plan mapping test') RETURNING id::text",
-            fmt.Sprintf("plan-mapping-%s@example.test", suffix)).Scan(&id); err != nil {
+            fmt.Sprintf("plan-mapping-%s-%s@example.test", label, suffix)).Scan(&id); err != nil {
             t.Fatalf("create user: %v", err)
         }
         return id
     }
-    ownerID, userID := createUser(), createUser()
+    ownerID, userID := createUser("owner"), createUser("subscriber")
     store := SQLStore{DB: db}
     w, err := store.Create(ctx, ownerID, CreateInput{
         Slug: "plan-mapping-" + suffix, Name: "Plan Mapping",
