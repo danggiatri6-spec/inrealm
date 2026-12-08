@@ -137,3 +137,18 @@ Resume retains the original session and instance, requires the same authenticate
 ### Replay/live cutover
 
 To avoid missing events while reconnecting, connect the WebSocket first and buffer its durable events, then fetch replay pages from the last applied sequence. Merge both sources by sequence, discard duplicates and apply only a contiguous sequence. ACK only after each contiguous event has been applied. Live WebSocket delivery can race the HTTP replay request, so clients must not apply replay and live frames independently.
+
+
+### Durable runtime snapshots
+
+A world owner or admin with an active session may request an on-demand snapshot:
+
+`POST /api/v1/instances/{instanceID}/snapshots`
+
+The snapshot is captured while holding the instance row lock, so entity/audio/terrain mutations that append durable events are ordered against its `through_sequence`. It contains active entities, current room audio (when initialized), and all terrain chunks for the world. Payloads are limited to 8 MiB; oversized worlds receive HTTP 413 and no partial snapshot is stored. The JSONB payload is SHA-256 checked on read.
+
+A session may fetch the latest snapshot with:
+
+`GET /api/v1/world-sessions/{sessionID}/snapshot`
+
+When event replay returns `snapshot_required=true`, inspect `snapshot_available`. If true, fetch and verify the snapshot, replace the corresponding local durable state, then replay from `snapshot_through_sequence`. If false, hydrate authoritative entities, audio and terrain from their state APIs. A snapshot is not generated automatically yet; operators or the world owner/admin must request one. There is no background snapshot scheduler or event-log pruning worker in this release.
