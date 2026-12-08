@@ -41,7 +41,7 @@ Request: POST /api/v1/worlds/{worldID}/enter with the InRealm access token and J
 
 The response includes world_instance_id, session_id, runtime_epoch, ws_ticket, ws_ticket_expires_at and realtime_path. Users entering the same world, scene package and room key resolve to the same instance.
 
-Connect to wss://<api-host><realtime_path> with Authorization: Bearer <ws_ticket>. The ticket is short-lived and single-use. It is not an SL credential. After connection, the server sends presence and current shared room-audio state.
+Connect to wss://<api-host><realtime_path> with Authorization: Bearer <ws_ticket>. The ticket is short-lived and single-use. It is not an SL credential. After connection, the server sends presence and current shared room-audio state. When leaving, call POST /api/v1/sessions/{sessionID}/leave with the InRealm access token; the server marks the lease left and revokes unused tickets, then the Viewer closes the WebSocket.
 
 ## 4. WebSocket v1 messages
 
