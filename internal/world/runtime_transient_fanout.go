@@ -111,7 +111,6 @@ func (f *PostgresRuntimeTransientFanout) Publish(ctx context.Context, event Pres
 		return errors.New("runtime transient publisher is not ready")
 	}
 	if _, err := f.pool.Exec(ctx, "SELECT pg_notify($1, $2)", runtimeTransientChannel, string(payload)); err != nil {
-		if event.Type == "avatar.state" { f.Hub.publishRemoteTransient(event) }
 		return fmt.Errorf("publish runtime transient event: %w", err)
 	}
 	// Presence join/leave is already broadcast by the local hub. Avatar state
