@@ -46,5 +46,3 @@ The deployment record connects the two without copying GLB or texture binaries a
 - Deployment-specific signed download grants for visitors, separate from purchase entitlement.
 - Rezzer/pod ownership challenge and parcel-owner verification.
 - InRealm Prim/resource metering, free-tier price bands, recurring billing, invoices and payment webhooks.
-- Hybrid Viewer automatic activation using the resolved deployment.
-- Deployment-specific signed download grants for visitors, separate from purchase entitlement.
