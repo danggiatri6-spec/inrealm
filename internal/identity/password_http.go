@@ -121,9 +121,13 @@ func (h PasswordAuthHandler) login(w http.ResponseWriter, r *http.Request) {
 		JOIN users u ON u.id = pc.user_id
 		WHERE pc.username_key = $1
 	`, strings.ToLower(username)).Scan(&userID, &status, &passwordHash)
-	if err != nil || status != "active" {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && status != "active") {
 		_ = bcrypt.CompareHashAndPassword([]byte(passwordDummyHash), []byte(input.Password))
 		writeIdentityError(w, http.StatusUnauthorized, "invalid_credentials")
+		return
+	}
+	if err != nil {
+		writeIdentityError(w, http.StatusServiceUnavailable, "password_auth_unavailable")
 		return
 	}
 	if bcrypt.CompareHashAndPassword(passwordHash, []byte(input.Password)) != nil {
