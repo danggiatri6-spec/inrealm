@@ -2,6 +2,8 @@ package world
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,7 +42,11 @@ func (f *PostgresRuntimeTransientFanout) Run(ctx context.Context) error {
 		return errors.New("runtime transient fanout requires a database DSN and presence hub")
 	}
 	if f.NodeID == "" {
-		f.NodeID = fmt.Sprintf("runtime-%d", time.Now().UnixNano())
+		var nodeNonce [16]byte
+		if _, err := rand.Read(nodeNonce[:]); err != nil {
+			return fmt.Errorf("generate transient fanout node ID: %w", err)
+		}
+		f.NodeID = "runtime-" + hex.EncodeToString(nodeNonce[:])
 	}
 	pool, err := pgxpool.New(ctx, f.DSN)
 	if err != nil {
