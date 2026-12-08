@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -9,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -25,6 +28,9 @@ func main() {
 	addr := os.Getenv("INREALM_HTTP_ADDR")
 	if addr == "" { addr = ":8080" }
 	var db *sql.DB
+	var runtimeHub *world.PresenceHub
+	var runtimeFanout *world.PostgresRuntimeTransientFanout
+	var fanoutReady chan struct{}
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn != "" {
 		startupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -163,7 +169,11 @@ func main() {
 		}
 		store := world.SQLStore{DB: db}
 		world.Handler{Store: store}.Register(mux, auth)
-		terrain.Handler{Store: terrain.SQLStore{DB: db}}.Register(mux, auth)
+		runtimeHub = world.NewPresenceHub()
+		runtimeHub.EnableDurableEventDispatch()
+		fanoutReady = make(chan struct{})
+		runtimeFanout = &world.PostgresRuntimeTransientFanout{DSN: dsn, Hub: runtimeHub, Ready: fanoutReady}
+		terrain.Handler{Store: terrain.SQLStore{DB: db}, Replicator: world.TerrainReplication{DB: db, Hub: runtimeHub}}.Register(mux, auth)
 		world.MembersHandler{Store: store}.Register(mux, auth)
 		world.ScenePackagesHandler{Worlds: store, Packages: store}.Register(mux, auth)
 
@@ -177,14 +187,92 @@ func main() {
 			log.Printf("short-lived scene download grants enabled; publish the derived Ed25519 public key to the private delivery origin")
 		}
 		world.SceneDownloadGrantHandler{Worlds: store, Packages: store, Signer: sceneGrantSigner}.Register(mux, auth)
-		runtimeHub := world.NewPresenceHub()
-		world.RuntimeHandler{Store: store, Audio: store, Hub: runtimeHub}.Register(mux, auth)
+		world.RuntimeHandler{Store: store, Audio: store, Hub: runtimeHub, Fanout: runtimeFanout}.Register(mux, auth)
 		world.EntityHandler{Store: store, Hub: runtimeHub}.Register(mux, auth)
 		if quarantineRoot := strings.TrimSpace(os.Getenv("INREALM_SCENE_QUARANTINE_ROOT")); quarantineRoot != "" {
 			uploadHandler, uploadErr := scenedelivery.NewUploadHandler(quarantineRoot, scenedelivery.SQLUploadStore{DB: db})
 			if uploadErr != nil { log.Fatalf("scene upload quarantine configuration failed: %v", uploadErr) }
 			uploadHandler.Register(mux, auth)
 			log.Printf("owner-authenticated scene upload quarantine intake enabled")
+		}
+	}
+	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if db != nil && runtimeHub != nil {
+		fanoutErr := make(chan error, 1)
+		go func() { fanoutErr <- runtimeFanout.Run(stopCtx) }()
+		select {
+		case <-fanoutReady:
+			log.Printf("cross-node runtime presence/avatar fanout is listening")
+		case err := <-fanoutErr:
+			log.Fatalf("runtime transient fanout startup failed: %v", err)
+		case <-time.After(10 * time.Second):
+			log.Fatal("runtime transient fanout did not initialize within 10 seconds")
+		case <-stopCtx.Done():
+			return
+		}
+		go func() {
+			if err := <-fanoutErr; err != nil && !errors.Is(err, context.Canceled) {
+				log.Fatalf("runtime transient fanout stopped unexpectedly: %v", err)
+			}
+		}()
+		snapshotScheduler := world.RuntimeSnapshotScheduler{
+			DB: db,
+			Store: world.SQLStore{DB: db},
+			Interval: 5 * time.Minute,
+			MinimumEvents: 250,
+			BatchSize: 25,
+		}
+		go func() {
+			if err := snapshotScheduler.Run(stopCtx); err != nil && !errors.Is(err, context.Canceled) {
+				log.Fatalf("runtime snapshot scheduler stopped unexpectedly: %v", err)
+			}
+		}()
+		if strings.EqualFold(strings.TrimSpace(os.Getenv("INREALM_RUNTIME_EVENT_RETENTION_ENABLED")), "true") {
+			retentionWorker := world.RuntimeEventRetentionWorker{
+				DB: db,
+				Store: world.SQLStore{DB: db},
+				Interval: 10 * time.Minute,
+				BatchSize: 25,
+			}
+			go func() {
+				if err := retentionWorker.Run(stopCtx); err != nil && !errors.Is(err, context.Canceled) {
+					log.Fatalf("runtime event retention worker stopped unexpectedly: %v", err)
+				}
+			}()
+			log.Printf("runtime event retention worker enabled; pruning is gated by snapshot, active-session ACK and all-node dispatcher watermarks")
+		}
+		nodePrefix := strings.TrimSpace(os.Getenv("INREALM_NODE_ID"))
+		if nodePrefix == "" {
+			hostname, hostErr := os.Hostname()
+			if hostErr != nil || strings.TrimSpace(hostname) == "" { hostname = "inrealm" }
+			nodePrefix = hostname
+		}
+		// A fresh boot nonce prevents a restarted process (including one that
+		// reuses the same PID) from inheriting a stale durable-dispatch cursor.
+		var bootID [16]byte
+		if _, err := rand.Read(bootID[:]); err != nil {
+			log.Fatalf("generate runtime dispatcher boot ID: %v", err)
+		}
+		nodeID := nodePrefix + "-" + strconv.Itoa(os.Getpid()) + "-" + hex.EncodeToString(bootID[:])
+		ready := make(chan struct{})
+		dispatcherErr := make(chan error, 1)
+		dispatcher := world.RuntimeEventDispatcher{DB: db, Hub: runtimeHub, NodeID: nodeID, Ready: ready}
+		go func() { dispatcherErr <- dispatcher.Run(stopCtx) }()
+		select {
+		case <-ready:
+			log.Printf("durable runtime event dispatcher initialized for node %s", nodeID)
+			go func() {
+				if err := <-dispatcherErr; err != nil && !errors.Is(err, context.Canceled) {
+					log.Fatalf("runtime event dispatcher stopped unexpectedly: %v", err)
+				}
+			}()
+		case err := <-dispatcherErr:
+			log.Fatalf("runtime event dispatcher startup failed: %v", err)
+		case <-time.After(15 * time.Second):
+			log.Fatal("runtime event dispatcher did not initialize within 15 seconds")
+		case <-stopCtx.Done():
+			return
 		}
 	}
 	server := &http.Server{
@@ -198,8 +286,6 @@ func main() {
 			log.Fatalf("http server failed: %v", err)
 		}
 	}()
-	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	<-stopCtx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

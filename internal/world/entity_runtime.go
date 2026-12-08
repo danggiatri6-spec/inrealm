@@ -126,7 +126,8 @@ func (s SQLStore) checkEntityEditor(ctx context.Context, tx *sql.Tx, userID, ins
 		JOIN world_sessions s ON s.instance_id = i.id AND s.user_id = m.user_id
 		WHERE i.id = $1 AND m.user_id = $2
 		  AND m.membership_role IN ('owner', 'admin', 'editor')
-		  AND s.status = 'active' AND s.lease_expires_at > now()`, instanceID, userID).Scan(&worldID)
+		  AND s.status = 'active' AND s.lease_expires_at > now()
+		FOR UPDATE OF i`, instanceID, userID).Scan(&worldID)
 	if errors.Is(err, sql.ErrNoRows) { return "", ErrEntityForbidden }
 	if err != nil { return "", fmt.Errorf("check entity edit permission: %w", err) }
 	return worldID, nil
