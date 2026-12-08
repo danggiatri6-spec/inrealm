@@ -15,6 +15,8 @@ type fakeLandRegionStore struct {
 	regionX int32
 	regionY int32
 	result LandRegionSnapshot
+	mutationResult LandMutationResult
+	mutationErr error
 	err error
 }
 
@@ -23,7 +25,17 @@ func (f *fakeLandRegionStore) GetLandRegion(_ context.Context, _ string, worldID
 	return f.result, f.err
 }
 
-func landTestHandler(store LandRegionStore) http.Handler {
+func (f *fakeLandRegionStore) CreateLandParcel(_ context.Context, _ string, worldID string, regionX, regionY int32, _ CreateLandParcelInput) (LandMutationResult, error) {
+	f.worldID, f.regionX, f.regionY = worldID, regionX, regionY
+	return f.mutationResult, f.mutationErr
+}
+
+func (f *fakeLandRegionStore) AllocateLandCells(_ context.Context, _ string, worldID string, regionX, regionY int32, _ AllocateLandCellsInput) (LandMutationResult, error) {
+	f.worldID, f.regionX, f.regionY = worldID, regionX, regionY
+	return f.mutationResult, f.mutationErr
+}
+
+func landTestHandler(store LandMutationStore) http.Handler {
 	mux := http.NewServeMux()
 	LandHandler{Store: store}.Register(mux, identity.Authenticator{Resolver: testResolver{}})
 	return mux
@@ -58,4 +70,45 @@ func TestGetLandRegionHidesPrivateWorldFromNonMembers(t *testing.T) {
 	rec := httptest.NewRecorder()
 	landTestHandler(store).ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound { t.Fatalf("expected 404, got %d", rec.Code) }
+}
+
+ 
+func TestValidateLandMutationCellsRejectsInvalidInput(t *testing.T) {
+	cases := []struct {
+		name string
+		revision int64
+		cells []LandCellCoordinate
+	}{
+		{"missing revision", 0, []LandCellCoordinate{{CellX:1, CellY:1}}},
+		{"empty cells", 1, nil},
+		{"out of range", 1, []LandCellCoordinate{{CellX:64, CellY:1}}},
+		{"duplicate cells", 1, []LandCellCoordinate{{CellX:1, CellY:1},{CellX:1, CellY:1}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateLandMutationCells(tc.revision, tc.cells); err == nil {
+				t.Fatal("expected invalid land mutation")
+			}
+		})
+	}
+}
+
+ 
+func TestCreateLandParcelRoute(t *testing.T) {
+	store := &fakeLandRegionStore{mutationResult: LandMutationResult{Revision:2,ParcelID:"223e4567-e89b-42d3-a456-426614174000"}}
+	body := `{"expected_revision":1,"name":"Garden","description":"Courtyard","cells":[{"cell_x":1,"cell_y":2}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/worlds/123e4567-e89b-42d3-a456-426614174000/land/regions/-1/3/parcels", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	landTestHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated { t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String()) }
+	if store.regionX != -1 || store.regionY != 3 { t.Fatalf("unexpected coordinates: %d,%d", store.regionX, store.regionY) }
+}
+
+func TestAllocateLandCellsMapsStaleRevisionToConflict(t *testing.T) {
+	store := &fakeLandRegionStore{mutationErr: ErrLandRevisionConflict}
+	body := `{"expected_revision":2,"parcel_id":"223e4567-e89b-42d3-a456-426614174000","cells":[{"cell_x":1,"cell_y":2}]}`
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/worlds/123e4567-e89b-42d3-a456-426614174000/land/regions/0/0/allocation", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	landTestHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict { t.Fatalf("expected 409, got %d: %s", rec.Code, rec.Body.String()) }
 }
