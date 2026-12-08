@@ -49,6 +49,10 @@ func parseChunkPath(r *http.Request) (string, int32, int32, bool) {
 }
 
 func (h Handler) getChunk(w http.ResponseWriter, r *http.Request) {
+	// Terrain is tenant-scoped data. Never let a shared proxy cache a response
+	// and replay it to a different authenticated tenant.
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Vary", "Authorization")
 	worldID, chunkX, chunkY, ok := parseChunkPath(r)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid_chunk_path", "worldID must be a UUID and chunk coordinates must be 32-bit integers")
@@ -69,6 +73,8 @@ func (h Handler) getChunk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) putChunk(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Vary", "Authorization")
 	worldID, chunkX, chunkY, ok := parseChunkPath(r)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid_chunk_path", "worldID must be a UUID and chunk coordinates must be 32-bit integers")
