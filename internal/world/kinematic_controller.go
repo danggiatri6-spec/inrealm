@@ -137,6 +137,10 @@ func (c *KinematicController) Step(in MovementIntent) KinematicState {
 	}
 	dt := runtimeTickSeconds
 	c.state.Yaw = normalizeYaw(in.LookYaw)
+	// Do not let a crouched avatar stand up through a ceiling or low obstacle.
+	if c.state.Crouched && !in.Crouch && !c.canOccupyHeight(c.state.Position, c.config.StandingHeight) {
+		in.Crouch = true
+	}
 	c.state.Crouched = in.Crouch
 	height := c.config.StandingHeight
 	if in.Crouch { height = c.config.CrouchingHeight }
@@ -271,6 +275,18 @@ func (c *KinematicController) blocksHorizontal(from, to RuntimeVector3, height f
 			(crossY && to.X+c.config.Radius>b.Min.X && to.X-c.config.Radius<b.Max.X) { return true }
 	}
 	return false
+}
+
+func (c *KinematicController) canOccupyHeight(p RuntimeVector3, height float64) bool {
+	for _, b := range c.colliders {
+		if !c.overlapXY(p, b) {
+			continue
+		}
+		if p.Z < b.Max.Z && p.Z+height > b.Min.Z {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *KinematicController) overlapXY(p RuntimeVector3, b RuntimeAABB) bool {
