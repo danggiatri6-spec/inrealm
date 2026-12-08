@@ -189,6 +189,34 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 		t.Fatalf("expected snapshot-required response for interior event gap, got %+v", interiorGap)
 	}
 
+	// A damaged newest checkpoint must not prevent recovery from an older
+	// checksum-valid checkpoint. Restore the payload afterward so the later
+	// destructive-retention assertions continue to exercise the intact latest
+	// snapshot path.
+	if _, err := db.ExecContext(ctx, `UPDATE world_instance_snapshots
+		SET snapshot_payload='{"tampered":true}'::jsonb WHERE id=$1`, snapshot.ID); err != nil {
+		t.Fatalf("corrupt newest runtime snapshot for fallback test: %v", err)
+	}
+	fallbackSnapshot, err := store.GetLatestRuntimeSnapshot(ctx, entry.SessionID, userID)
+	if err != nil {
+		t.Fatalf("read older checksum-valid runtime snapshot: %v", err)
+	}
+	if fallbackSnapshot.ID != loadedSnapshot.ID || fallbackSnapshot.ThroughSequence != loadedSnapshot.ThroughSequence {
+		t.Fatalf("snapshot retrieval did not fall back to the older intact checkpoint: got=%+v want=%+v", fallbackSnapshot, loadedSnapshot)
+	}
+	fallbackReplay, err := store.ReplayRuntimeEvents(ctx, entry.SessionID, userID, 0, 10)
+	if err != nil {
+		t.Fatalf("replay using older checksum-valid snapshot: %v", err)
+	}
+	if !fallbackReplay.SnapshotRequired || !fallbackReplay.SnapshotAvailable ||
+		fallbackReplay.SnapshotThroughSequence != loadedSnapshot.ThroughSequence || len(fallbackReplay.Events) != 0 {
+		t.Fatalf("event replay did not advertise the older intact recovery checkpoint: %+v", fallbackReplay)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE world_instance_snapshots
+		SET snapshot_payload=$2::jsonb WHERE id=$1`, snapshot.ID, string(snapshot.SnapshotPayload)); err != nil {
+		t.Fatalf("restore newest runtime snapshot after fallback test: %v", err)
+	}
+
 	ack, err := store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, 2)
 	if err != nil || ack != scheduledSequence { t.Fatalf("older ack must preserve retention-test cursor %d, got %d, %v", scheduledSequence, ack, err) }
 	ack, err = store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, 1)
