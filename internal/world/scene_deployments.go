@@ -142,12 +142,12 @@ func (s SQLSceneDeploymentStore) CreateSceneDeployment(ctx context.Context, owne
 		"JOIN world_memberships tm ON tm.world_id=target.id AND tm.user_id=$1 AND tm.membership_role IN ('owner','admin') " +
 		"JOIN world_scene_packages p ON p.id=$3 AND p.status='published' " +
 		"JOIN worlds source ON source.id=p.world_id AND source.lifecycle_state='active' " +
-		"WHERE p.access_policy='world_access' OR EXISTS (" +
+		"WHERE ((p.access_policy='world_access' AND (source.owner_user_id=$1 OR source.visibility='public' OR EXISTS(SELECT 1 FROM world_memberships sm WHERE sm.world_id=source.id AND sm.user_id=$1))) OR EXISTS (" +
 		"SELECT 1 FROM world_scene_entitlements e LEFT JOIN world_subscriptions sub ON sub.id=e.subscription_id " +
 		"WHERE e.user_id=$1 AND e.scene_package_id=p.id AND e.revoked_at IS NULL AND e.starts_at<=now() " +
 		"AND (e.expires_at IS NULL OR e.expires_at>now()) AND (e.source_type<>'subscription' OR (" +
 		"sub.id IS NOT NULL AND sub.status IN ('active','trialing') AND sub.current_period_start<=now() AND sub.current_period_end>now() " +
-		"AND EXISTS (SELECT 1 FROM world_plan_scene_packages mapping WHERE mapping.world_id=sub.world_id AND mapping.plan_code=sub.plan_code AND mapping.scene_package_id=p.id)))) " +
+		"AND EXISTS (SELECT 1 FROM world_plan_scene_packages mapping WHERE mapping.world_id=sub.world_id AND mapping.plan_code=sub.plan_code AND mapping.scene_package_id=p.id))))) " +
 		"RETURNING " + sceneDeploymentColumns
 	item, err := scanSceneDeployment(s.DB.QueryRowContext(ctx, query, ownerID, in.TargetWorldID,
 		in.SourcePackageID, in.Name, in.SkyboxID, in.GridID, in.RegionID, in.RegionHandle,
@@ -279,12 +279,12 @@ func (s SQLSceneDeploymentStore) ResolveSceneDeployment(ctx context.Context, use
 		"WHERE d.status='active' AND d.grid_id=$1 AND d.region_id=$2 AND d.region_handle=$3 " +
 		"AND $4>=d.min_x AND $4<d.max_x AND $5>=d.min_y AND $5<d.max_y AND $6>=d.min_z AND $6<d.max_z " +
 		"AND (target.owner_user_id=$7 OR target.visibility='public' OR EXISTS(SELECT 1 FROM world_memberships m WHERE m.world_id=target.id AND m.user_id=$7)) " +
-		"AND (p.access_policy='world_access' OR EXISTS (" +
+		"AND ((p.access_policy='world_access' AND (source.owner_user_id=d.owner_user_id OR source.visibility='public' OR EXISTS(SELECT 1 FROM world_memberships sm WHERE sm.world_id=source.id AND sm.user_id=d.owner_user_id))) OR EXISTS (" +
 		"SELECT 1 FROM world_scene_entitlements e LEFT JOIN world_subscriptions sub ON sub.id=e.subscription_id " +
 		"WHERE e.user_id=d.owner_user_id AND e.scene_package_id=p.id AND e.revoked_at IS NULL AND e.starts_at<=now() " +
 		"AND (e.expires_at IS NULL OR e.expires_at>now()) AND (e.source_type<>'subscription' OR (" +
 		"sub.id IS NOT NULL AND sub.status IN ('active','trialing') AND sub.current_period_start<=now() AND sub.current_period_end>now() " +
-		"AND EXISTS(SELECT 1 FROM world_plan_scene_packages mapping WHERE mapping.world_id=sub.world_id AND mapping.plan_code=sub.plan_code AND mapping.scene_package_id=p.id)))) " +
+		"AND EXISTS(SELECT 1 FROM world_plan_scene_packages mapping WHERE mapping.world_id=sub.world_id AND mapping.plan_code=sub.plan_code AND mapping.scene_package_id=p.id))))) " +
 		"ORDER BY d.id"
 	rows, err := s.DB.QueryContext(ctx, query, position.GridID, position.RegionID, position.RegionHandle,
 		position.X, position.Y, position.Z, userID)
