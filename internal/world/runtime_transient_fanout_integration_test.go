@@ -149,7 +149,7 @@ func TestPostgresTransientFanoutHydratesRemotePresenceSnapshot(t *testing.T) {
 			if receivedAvatar.Sequence != avatar.Sequence || receivedAvatar.UserID != avatar.UserID {
 				t.Fatalf("unexpected hydrated remote avatar: %+v", receivedAvatar)
 			}
-			return
+			break
 		}
 		select {
 		case <-ticker.C:
@@ -162,5 +162,40 @@ func TestPostgresTransientFanoutHydratesRemotePresenceSnapshot(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatalf("context ended before snapshot hydration: %v", ctx.Err())
 		}
+	}
+
+	heartbeatAt := time.Now().UTC()
+	if err := fanoutB.Publish(ctx, PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion, Type: "presence.heartbeat",
+		WorldInstanceID: instanceID, SessionID: remote.principal.SessionID,
+		UserID: remote.principal.UserID, At: heartbeatAt,
+	}); err != nil {
+		t.Fatalf("publish remote heartbeat: %v", err)
+	}
+	for {
+		hubA.mu.Lock()
+		presence := hubA.presenceEvents[instanceID][remote.principal.SessionID]
+		hubA.mu.Unlock()
+		if presence.Type == "presence.joined" && presence.At.Equal(heartbeatAt) { break }
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatal("requesting node did not receive remote heartbeat")
+		case err := <-errA:
+			t.Fatalf("node A listener stopped: %v", err)
+		case err := <-errB:
+			t.Fatalf("node B listener stopped: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("context ended before heartbeat delivery: %v", ctx.Err())
+		}
+	}
+
+	hubA.expireRemotePresence(heartbeatAt.Add(remotePresenceLease + time.Second))
+	hubA.mu.Lock()
+	expiredPresence := hubA.presenceEvents[instanceID][remote.principal.SessionID]
+	_, avatarStillPresent := hubA.avatarStates[instanceID][remote.principal.SessionID]
+	hubA.mu.Unlock()
+	if expiredPresence.Type != "presence.left" || avatarStillPresent {
+		t.Fatalf("remote heartbeat lease did not expire member/avatar: presence=%+v avatar_present=%v", expiredPresence, avatarStillPresent)
 	}
 }
