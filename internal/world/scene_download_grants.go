@@ -4,12 +4,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -135,7 +135,7 @@ func VerifySceneDownloadGrant(token string, publicKey ed25519.PublicKey, now tim
 	if claims.Issuer != sceneGrantIssuer || claims.Audience != sceneGrantAudience ||
 		claims.Scope != sceneGrantScope || claims.Subject == "" || claims.WorldID == "" ||
 		claims.PackageID == "" || claims.SceneID == "" || claims.Version == "" ||
-		!sha256HexPattern.MatchString(claims.ManifestSHA256) || claims.TokenID == "" ||
+		!sha256Pattern.MatchString(claims.ManifestSHA256) || claims.TokenID == "" ||
 		claims.IssuedAt > nowUnix+30 || claims.ExpiresAt <= nowUnix ||
 		claims.ExpiresAt <= claims.IssuedAt || claims.ExpiresAt-claims.IssuedAt > int64(sceneGrantTTL.Seconds()) {
 		return SceneDownloadGrantClaims{}, errors.New("scene download grant is expired or has invalid scope")
@@ -143,11 +143,6 @@ func VerifySceneDownloadGrant(token string, publicKey ed25519.PublicKey, now tim
 	return claims, nil
 }
 
-var sha256HexPattern = regexpMustCompileSHA256()
-
-func regexpMustCompileSHA256() *regexp.Regexp {
-	return regexp.MustCompile("^[0-9a-f]{64}$")
-}
 
 type SceneDownloadGrantHandler struct {
 	Worlds Store
@@ -242,7 +237,3 @@ func (h SceneDownloadGrantHandler) issue(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// Keep the digest claim tied to the exact immutable package manifest.
-func sceneManifestDigestValid(value string) bool {
-	return sha256Pattern.MatchString(value) && sha256.Sum256([]byte(value)) != ([32]byte{})
-}
