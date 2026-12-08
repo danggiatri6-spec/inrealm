@@ -94,7 +94,19 @@ func (h Handler) putChunk(w http.ResponseWriter, r *http.Request) {
 	}
 
 	principal, _ := identity.FromContext(r.Context())
-	chunk, err := h.Store.PutChunk(r.Context(), principal.UserID, worldID, chunkX, chunkY, input)
+	var chunk Chunk
+	var err error
+	atomicReplication := false
+	if store, ok := h.Store.(AtomicChunkStore); ok {
+		if writer, writerOK := h.Replicator.(ChunkEventWriter); writerOK {
+			chunk, err = store.PutChunkWithEvent(r.Context(), principal.UserID, worldID, chunkX, chunkY, input, writer)
+			atomicReplication = true
+		} else {
+			chunk, err = h.Store.PutChunk(r.Context(), principal.UserID, worldID, chunkX, chunkY, input)
+		}
+	} else {
+		chunk, err = h.Store.PutChunk(r.Context(), principal.UserID, worldID, chunkX, chunkY, input)
+	}
 	switch {
 	case errors.Is(err, ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "world not found")
@@ -105,7 +117,7 @@ func (h Handler) putChunk(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not save terrain chunk")
 	default:
-		if h.Replicator != nil {
+		if h.Replicator != nil && !atomicReplication {
 			if err := h.Replicator.PublishTerrainChunkUpdated(r.Context(), principal.UserID, worldID, chunkX, chunkY, chunk.Version, chunk.SamplesPerSide, chunk.ChunkWorldSize, chunk.SampleSpacing); err != nil {
 				// The terrain write is already durable. Do not turn a successful write into
 				// an apparent failure that could cause a stale-version retry.
