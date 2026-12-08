@@ -35,6 +35,7 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] Versioned Resident/Commercial capability profile evaluator with deny-by-default tests.
 - [x] PostgreSQL authorization evaluator for membership roles, lifecycle, public visibility and resource-scoped grants; grants cannot exceed product capabilities or transfer ownership.
 - [x] Persisted world subscriptions and per-scene entitlement grants with expiry, revocation and subscription-period checks.
+- [x] One-time Scene claim-key redemption: store only key digests, atomically claim once, grant purchase entitlement and list the authenticated user's claimed Scenes. Key issuance remains an internal verified-order fulfillment boundary; payment checkout is not implemented.
 - [x] Authenticated scene access-decision API and owner-issued grant/revoke APIs.
 - [x] Generic transactional verified-event ledger foundation with event-ID idempotency, payload-reuse conflict detection, stale-event protection and atomic subscription/entitlement reconciliation (not connected to a payment provider).
 - [ ] Optional Second Life purchase/entitlement verification adapter, only after a supported and verifiable SL-side transaction signal is identified. No external payment processor is planned for the initial product.
@@ -95,7 +96,9 @@ M2, M3 and M4 are one required first-release vertical slice. Do not defer one of
 
 ## M6 — Social and economy
 - [ ] Friends, groups and invitations.
-- [ ] Product catalog and commerce domain.
+- [ ] Product catalog, creator offers, order lifecycle and commerce domain.
+- [ ] Payment-provider checkout/webhook integration and verified purchase fulfillment that issues Scene claim keys.
+- [ ] Deployment subscriptions, authoritative InRealm Prim metering, invoices and usage snapshots.
 - [ ] Ledger-based transactions and audit trail.
 - [ ] External payment integration after legal and operational review.
 
