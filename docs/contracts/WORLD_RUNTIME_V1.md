@@ -35,6 +35,8 @@ All routes are under /api/v1 and require an InRealm access token. Errors use { "
 | DELETE /world-sessions/{sessionID} | Explicit leave and expire presence lease |
 | GET /world-sessions/{sessionID} | Read caller's session |
 | GET /world-instances/{instanceID}/snapshot | Authoritative initial/recovery snapshot for an authorized member |
+| GET /world-instances/{instanceID}/audio-state | Read the current shared room-audio state |
+| PUT /world-instances/{instanceID}/audio-state | Replace room-audio state using expected_revision; requires world.audio.manage and broadcasts the accepted state |
 
 Enter request:
 ```json
@@ -43,8 +45,10 @@ Enter request:
 
 Enter response (illustrative):
 ```json
-{"world_session_id":"uuid","world_instance_id":"uuid","runtime_epoch":1,"websocket_url":"wss://host/api/v1/realtime","websocket_ticket":"single-use-short-lived-ticket","ticket_expires_at":"RFC3339","snapshot":{"instance_sequence":1250,"scene_version_id":"uuid","coordinate_system":"declared-by-scene-version"}}
+{"world_session_id":"uuid","world_instance_id":"uuid","runtime_epoch":1,"websocket_url":"wss://host/api/v1/realtime","websocket_ticket":"single-use-short-lived-ticket","ticket_expires_at":"RFC3339","snapshot":{"instance_sequence":1250,"scene_version_id":"uuid","coordinate_system":"declared-by-scene-version","room_audio":{"audio_url":"https://media.example/audio.mp3","playing":true,"seek_ms":125000,"volume":0.7,"revision":3,"updated_at":"RFC3339"}}}
 ```
+
+Room audio is independent from SL voice/IM and from any SL audio transport. The backend stores only the room's shared playback state; it does not fetch, proxy, transcode or host the media URL. `audio_url` is empty for silence or an HTTPS media URL (maximum 2048 bytes, no credentials/userinfo). `seek_ms` is the playback position at `updated_at`; when `playing=true`, clients advance it using server time. `volume` is a normalized 0.0–1.0 value. The Viewer loads the media directly and must not send the URL to InRealm as an instruction to fetch it.
 
 Ticket is single-use, short-lived, scoped to user/session/instance/protocol; store only its hash and consume atomically. It is not an SL token. Never put bearer tokens in URLs or logs.
 
@@ -71,12 +75,14 @@ Server messages also carry server_seq, server_tick and runtime_epoch. IDs in the
 | entity.delete | op_id, entity_id, base_revision; writes tombstone |
 | entity.property.patch | op_id, entity_id, base_revision, allowlisted property patch |
 | replication.ack | server_seq; flow control/resume cursor, never authority |
+| room.audio.set | expected_revision, audio_url, playing, seek_ms, volume; requires world.audio.manage, persists before broadcast and rejects stale revisions |
 | client.ping | nonce; liveness only |
 
 ### Server → client
 | Type | Purpose |
 |---|---|
 | session.accepted | Session/instance/epoch accepted |
+| room.audio.state | Full authoritative audio_url/playing/seek_ms/volume/revision/updated_at state; sent in initial snapshot and broadcast after accepted changes |
 | world.snapshot.begin/chunk/end | Atomic initial/recovery snapshot and cursor |
 | presence.joined/left/updated | User/session and avatar presentation reference |
 | movement.state | Authoritative transform, velocity, locomotion state and input ack |
@@ -136,7 +142,7 @@ id UUID PK; instance_id FK; through_sequence BIGINT; snapshot_format_version; sn
 ### supporting tables
 Existing external identity linking tables/repositories remain canonical; do not create a duplicate identity-link table. Verify the provider subject before linking.
 world_session_tickets: ticket_hash, session_id, instance_id, user_id, expires_at, consumed_at; consume atomically.
-Existing world_memberships and authorization_grants remain role/capability foundations. Define explicit capabilities: world.enter, world.move, entity.create, entity.edit, entity.delete, scene.publish, world.admin.
+Existing world_memberships and authorization_grants remain role/capability foundations. Define explicit capabilities: world.enter, world.move, world.audio.manage, entity.create, entity.edit, entity.delete, scene.publish, world.admin.
 
 Presence/socket maps are in memory initially. Redis is optional until multiple gateway/runtime processes need shared leases/fanout. Do not persist every movement frame. Persist entity edits immediately; checkpoint player transforms periodically and on clean leave.
 
