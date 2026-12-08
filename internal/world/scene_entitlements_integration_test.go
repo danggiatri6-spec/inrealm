@@ -105,6 +105,27 @@ func TestSQLStoreSceneEntitlementsAndSubscriptionStatus(t *testing.T) {
 	if err != nil || !residentAccess.Allowed || residentAccess.ExpiresAt == nil {
 		t.Fatalf("active subscription should grant access until period end: %#v, %v", residentAccess, err)
 	}
+
+	// Simulate a stale grant surviving a concurrent mapping change. Access
+	// evaluation must independently enforce the current server-side mapping.
+	if err := store.SetWorldPlanScenePackages(ctx, ownerID, world.ID, "resident_plus", []string{}); err != nil {
+		t.Fatalf("remove package from plan mapping: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		UPDATE world_scene_entitlements
+		SET revoked_at = NULL
+		WHERE subscription_id = $1 AND scene_package_id = $2 AND source_type = 'subscription'
+	`, subscription.ID, pkg.ID); err != nil {
+		t.Fatalf("simulate stale subscription grant: %v", err)
+	}
+	residentAccess, err = store.GetScenePackageAccess(ctx, residentID, world.ID, pkg.ID)
+	if err != nil || residentAccess.Allowed {
+		t.Fatalf("subscription grant outside current plan mapping must be denied: %#v, %v", residentAccess, err)
+	}
+	if err := store.SetWorldPlanScenePackages(ctx, ownerID, world.ID, "resident_plus", []string{pkg.ID}); err != nil {
+		t.Fatalf("restore package to plan mapping: %v", err)
+	}
+
 	subscriptionInput.Status = "canceled"
 	if _, err := store.UpsertWorldSubscription(ctx, subscriptionInput); err != nil {
 		t.Fatalf("cancel subscription through trusted store: %v", err)
