@@ -15,6 +15,7 @@ type LandRegionStore interface {
 
 type SQLLandStore struct {
 	DB *sql.DB
+	Hub *PresenceHub
 }
 
 type LandParcel struct {
