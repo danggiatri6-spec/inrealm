@@ -16,7 +16,7 @@ import (
 
 type failingChunkEventWriter struct{}
 
-func (failingChunkEventWriter) PersistTerrainChunkUpdated(context.Context, *sql.Tx, string, Chunk) (func(), error) {
+func (failingChunkEventWriter) PersistTerrainChunkUpdated(context.Context, *sql.Tx, string, string, int32, int32, uint64, uint32, float64, float64) (func(), error) {
 	return nil, errors.New("simulated event persistence failure")
 }
 
