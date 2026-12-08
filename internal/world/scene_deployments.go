@@ -18,6 +18,7 @@ var (
 	ErrSceneDeploymentForbidden = errors.New("scene deployment access denied")
 	ErrSceneDeploymentConflict = errors.New("scene deployment already exists at this SL location")
 	ErrSceneDeploymentAmbiguous = errors.New("multiple scene deployments contain this SL position")
+	ErrSceneDeploymentStale = errors.New("scene deployment revision is stale")
 	ErrInvalidSceneDeployment = errors.New("invalid scene deployment")
 )
 
