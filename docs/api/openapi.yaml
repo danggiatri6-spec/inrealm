@@ -618,6 +618,71 @@ paths:
           description: Authentication required
         "404":
           description: World is not visible or package is not published in an active world
+  /api/v1/worlds/{worldID}/scenes/{packageID}/download-grants:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: packageID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Issue a five-minute signed capability for one published scene package
+      description: Requires current world visibility and scene entitlement. The Ed25519-signed token is intended for a private delivery origin that verifies the signature and enforces the exact world, package, version and manifest digest. This endpoint does not proxy or download bytes and never returns the private origin URL. The InRealm bearer token must not be forwarded to the delivery origin.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "201":
+          description: Short-lived package-scoped download grant
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, token_type, audience, scope, expires_at, package_id, version, manifest_sha256]
+                properties:
+                  token:
+                    type: string
+                    description: Ed25519-signed compact capability token
+                  token_type:
+                    type: string
+                    const: Bearer
+                  audience:
+                    type: string
+                    const: inrealm-scene-origin
+                  scope:
+                    type: string
+                    const: scene-package:read
+                  expires_at:
+                    type: string
+                    format: date-time
+                  package_id:
+                    type: string
+                    format: uuid
+                  version:
+                    type: string
+                  manifest_sha256:
+                    type: string
+                    pattern: "^[0-9a-f]{64}$"
+        "401":
+          description: Authentication required
+        "403":
+          description: Scene entitlement is missing or inactive
+        "404":
+          description: World is not visible or package is not published in an active world
+        "503":
+          description: Ed25519 grant signing key is not configured
   /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements:
     parameters:
       - in: path
