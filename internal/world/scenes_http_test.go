@@ -287,3 +287,13 @@ func TestSetWorldPlanScenePackagesMapsValidationAndPersistenceErrors(t *testing.
 		})
 	}
 }
+
+func TestSetWorldPlanScenePackagesRequiresPackageIDsField(t *testing.T) {
+	packages := &sceneCatalogPackageStore{}
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/worlds/"+sceneTestWorldID+"/plans/resident_plus/scene-packages", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when package_ids is omitted, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
