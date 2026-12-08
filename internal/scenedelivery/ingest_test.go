@@ -66,3 +66,17 @@ func TestIngestPackageRejectsSymlinks(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(source, "linked.glb")); err != nil { t.Skipf("symlink unavailable: %v", err) }
 	if _, err := IngestPackage(source, t.TempDir(), testWorldID, testPackageID, "1.0.0"); err == nil { t.Fatal("symlink unexpectedly accepted") }
 }
+
+
+func TestIngestPackageRejectsSymlinkedStorageParent(t *testing.T) {
+	if os.PathSeparator == '\\' { t.Skip("symlink behavior differs on Windows") }
+	source := t.TempDir()
+	makeIngestSource(t, source)
+	storage := t.TempDir()
+	inside := filepath.Join(storage, "alternate")
+	if err := os.Mkdir(inside, 0o750); err != nil { t.Fatal(err) }
+	if err := os.Symlink(inside, filepath.Join(storage, testWorldID)); err != nil { t.Skipf("symlink unavailable: %v", err) }
+	if _, err := IngestPackage(source, storage, testWorldID, testPackageID, "1.0.0"); err == nil {
+		t.Fatal("symlinked storage parent unexpectedly accepted")
+	}
+}
