@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -193,12 +195,19 @@ func main() {
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if db != nil && runtimeHub != nil {
-		nodeID := strings.TrimSpace(os.Getenv("INREALM_NODE_ID"))
-		if nodeID == "" {
+		nodePrefix := strings.TrimSpace(os.Getenv("INREALM_NODE_ID"))
+		if nodePrefix == "" {
 			hostname, hostErr := os.Hostname()
 			if hostErr != nil || strings.TrimSpace(hostname) == "" { hostname = "inrealm" }
-			nodeID = hostname + "-" + strconv.Itoa(os.Getpid())
+			nodePrefix = hostname
 		}
+		// A fresh boot nonce prevents a restarted process (including one that
+		// reuses the same PID) from inheriting a stale durable-dispatch cursor.
+		var bootID [16]byte
+		if _, err := rand.Read(bootID[:]); err != nil {
+			log.Fatalf("generate runtime dispatcher boot ID: %v", err)
+		}
+		nodeID := nodePrefix + "-" + strconv.Itoa(os.Getpid()) + "-" + hex.EncodeToString(bootID[:])
 		ready := make(chan struct{})
 		dispatcherErr := make(chan error, 1)
 		dispatcher := world.RuntimeEventDispatcher{DB: db, Hub: runtimeHub, NodeID: nodeID, Ready: ready}
