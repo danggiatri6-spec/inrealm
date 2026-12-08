@@ -192,8 +192,19 @@ func (s SQLStore) GetScenePackageAccess(ctx context.Context, userID, worldID, pa
 		  AND (e.expires_at IS NULL OR e.expires_at > now())
 		  AND (
 			e.source_type <> 'subscription'
-			OR (sub.id IS NOT NULL AND sub.status IN ('active', 'trialing')
-				AND sub.current_period_start <= now() AND sub.current_period_end > now())
+			OR (
+				sub.id IS NOT NULL
+				AND sub.status IN ('active', 'trialing')
+				AND sub.current_period_start <= now()
+				AND sub.current_period_end > now()
+				AND EXISTS (
+					SELECT 1
+					FROM world_plan_scene_packages mapping
+					WHERE mapping.world_id = sub.world_id
+					  AND mapping.plan_code = sub.plan_code
+					  AND mapping.scene_package_id = e.scene_package_id
+				)
+			)
 		  )
 		ORDER BY CASE WHEN e.expires_at IS NULL THEN sub.current_period_end ELSE e.expires_at END DESC NULLS FIRST
 		LIMIT 1
