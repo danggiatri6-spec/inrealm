@@ -165,7 +165,7 @@ func TestAvatarStateBroadcastValidationAndJoinSnapshot(t *testing.T) {
 		"motion_state": "run", "grounded": true,
 	}
 	if err := a.WriteJSON(teleport); err != nil { t.Fatalf("send invalid teleport: %v", err) }
-	time.Sleep(25 * time.Millisecond)
+	time.Sleep(60 * time.Millisecond)
 	validMove := map[string]any{
 		"protocol_version": runtimeProtocolVersion, "type": "avatar.state", "sequence": 2,
 		"position": []float64{0.5, 0, 0}, "rotation": []float64{0, 0, 0, 1},
@@ -492,5 +492,29 @@ func TestRemotePresenceHeartbeatRenewsAndExpiresLease(t *testing.T) {
 	hub.mu.Unlock()
 	if !exists || presence.Type != "presence.left" || hasAvatar {
 		t.Fatalf("stale remote presence was not expired: presence=%+v exists=%v avatar=%v", presence, exists, hasAvatar)
+	}
+}
+
+func TestAvatarStateRateLimitCapsAcceptedFramesAtTwentyHertz(t *testing.T) {
+	principal := PresencePrincipal{
+		WorldInstanceID: "11111111-1111-4111-8111-111111111111",
+		SessionID: "22222222-2222-4222-8222-222222222222",
+		UserID: "33333333-3333-4333-8333-333333333333",
+	}
+	base := time.Now().UTC()
+	input := AvatarStateInput{
+		ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state", Sequence: 1,
+		Position: [3]float64{0, 0, 0}, Rotation: [4]float64{0, 0, 0, 1},
+		MotionState: "idle", Grounded: true,
+	}
+	if _, ok := validateAvatarState(input, principal, 0, [3]float64{}, false, time.Time{}, base); !ok {
+		t.Fatal("first avatar frame should be accepted")
+	}
+	input.Sequence = 2
+	if _, ok := validateAvatarState(input, principal, 1, [3]float64{}, true, base, base.Add(minAvatarStateInterval-time.Millisecond)); ok {
+		t.Fatal("avatar frame inside the 50ms interval should be rate-limited")
+	}
+	if _, ok := validateAvatarState(input, principal, 1, [3]float64{}, true, base, base.Add(minAvatarStateInterval)); !ok {
+		t.Fatal("avatar frame at the 50ms interval should be accepted")
 	}
 }
