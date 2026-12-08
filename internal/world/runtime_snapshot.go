@@ -130,11 +130,13 @@ func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID 
 	terrainBytes := 0
 	for terrainRows.Next() {
 		var chunk RuntimeSnapshotTerrainChunk
+		var elevations string
 		if err := terrainRows.Scan(&chunk.ChunkX, &chunk.ChunkY, &chunk.SamplesPerSide,
-			&chunk.ChunkWorldSize, &chunk.SampleSpacing, &chunk.Elevations, &chunk.Version, &chunk.UpdatedAt); err != nil {
+			&chunk.ChunkWorldSize, &chunk.SampleSpacing, &elevations, &chunk.Version, &chunk.UpdatedAt); err != nil {
 			terrainRows.Close()
 			return RuntimeSnapshot{}, fmt.Errorf("scan snapshot terrain chunk: %w", err)
 		}
+		chunk.Elevations = json.RawMessage(elevations)
 		terrainBytes += len(chunk.Elevations)
 		if terrainBytes > runtimeSnapshotMaxBytes {
 			terrainRows.Close()
