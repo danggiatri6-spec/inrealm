@@ -36,6 +36,32 @@ type ScenePackageDownloadInfo struct {
 type SceneDownloadPackageStore interface {
 	GetScenePackageDownloadInfo(ctx context.Context, worldID, packageID string) (ScenePackageDownloadInfo, error)
 	GetScenePackageAccess(ctx context.Context, userID, worldID, packageID string) (ScenePackageAccess, error)
+	RecordSceneDownloadGrant(ctx context.Context, claims SceneDownloadGrantClaims) error
+}
+
+type SceneDownloadGrantRegistry interface {
+	IsSceneDownloadGrantActive(ctx context.Context, claims SceneDownloadGrantClaims, now time.Time) (bool, error)
+}
+
+// VerifySceneDownloadGrantWithRegistry adds online revocation checking to the
+// cryptographic and expiry checks. Private delivery origins MUST use this
+// function (or an equivalent registry check) rather than the stateless verifier.
+func VerifySceneDownloadGrantWithRegistry(ctx context.Context, token string, publicKey ed25519.PublicKey, now time.Time, registry SceneDownloadGrantRegistry) (SceneDownloadGrantClaims, error) {
+	claims, err := VerifySceneDownloadGrant(token, publicKey, now)
+	if err != nil {
+		return SceneDownloadGrantClaims{}, err
+	}
+	if registry == nil {
+		return SceneDownloadGrantClaims{}, errors.New("scene download grant registry is required")
+	}
+	active, err := registry.IsSceneDownloadGrantActive(ctx, claims, now)
+	if err != nil {
+		return SceneDownloadGrantClaims{}, fmt.Errorf("check scene download grant revocation: %w", err)
+	}
+	if !active {
+		return SceneDownloadGrantClaims{}, errors.New("scene download grant is revoked or unavailable")
+	}
+	return claims, nil
 }
 
 type SceneDownloadGrantClaims struct {
@@ -238,6 +264,12 @@ func (h SceneDownloadGrantHandler) issue(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusServiceUnavailable, "download_grants_unavailable", "scene download authorization is not configured")
 		return
 	}
+	// Persist the opaque jti before returning the bearer token. Delivery origins
+	// consult this registry on every request, making revocation effective immediately.
+	if err := h.Packages.RecordSceneDownloadGrant(r.Context(), claims); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "download_grants_unavailable", "scene download authorization registry is unavailable")
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	writeJSON(w, http.StatusCreated, sceneDownloadGrantResponse{
@@ -264,4 +296,52 @@ func (s SQLStore) GetScenePackageDownloadInfo(ctx context.Context, worldID, pack
 		return ScenePackageDownloadInfo{}, fmt.Errorf("load scene package download metadata: %w", err)
 	}
 	return item, nil
+}
+
+
+// RecordSceneDownloadGrant persists only the opaque token ID and its exact
+// authorization scope. The signed bearer token itself is never stored.
+func (s SQLStore) RecordSceneDownloadGrant(ctx context.Context, claims SceneDownloadGrantClaims) error {
+	_, err := s.DB.ExecContext(ctx, \`
+		INSERT INTO scene_download_grants
+			(token_id, user_id, world_id, scene_package_id, issued_at, expires_at)
+		SELECT $1, $2, $3, p.id, to_timestamp($4), to_timestamp($5)
+		FROM world_scene_packages p
+		JOIN worlds w ON w.id = p.world_id
+		WHERE p.id = $6 AND p.world_id = $3
+		  AND p.scene_id = $7 AND p.version = $8
+		  AND p.manifest_sha256 = $9 AND p.status = 'published'
+		  AND w.lifecycle_state = 'active'
+	\`, claims.TokenID, claims.Subject, claims.WorldID, claims.IssuedAt,
+		claims.ExpiresAt, claims.PackageID, claims.SceneID, claims.Version,
+		claims.ManifestSHA256)
+	if err != nil {
+		return fmt.Errorf("record scene download grant: %w", err)
+	}
+	return nil
+}
+
+// IsSceneDownloadGrantActive is the online revocation check required at the
+// private origin. It also binds the jti to every signed scope field.
+func (s SQLStore) IsSceneDownloadGrantActive(ctx context.Context, claims SceneDownloadGrantClaims, now time.Time) (bool, error) {
+	var active bool
+	err := s.DB.QueryRowContext(ctx, \`
+		SELECT EXISTS (
+			SELECT 1 FROM scene_download_grants g
+			JOIN world_scene_packages p ON p.id = g.scene_package_id
+			JOIN worlds w ON w.id = g.world_id
+			WHERE g.token_id = $1 AND g.user_id = $2 AND g.world_id = $3
+			  AND g.scene_package_id = $4 AND g.issued_at = to_timestamp($5)
+			  AND g.expires_at = to_timestamp($6) AND g.revoked_at IS NULL
+			  AND g.expires_at > $7 AND p.scene_id = $8 AND p.version = $9
+			  AND p.manifest_sha256 = $10 AND p.status = 'published'
+			  AND w.lifecycle_state = 'active'
+		)
+	\`, claims.TokenID, claims.Subject, claims.WorldID, claims.PackageID,
+		claims.IssuedAt, claims.ExpiresAt, now.UTC(), claims.SceneID,
+		claims.Version, claims.ManifestSHA256).Scan(&active)
+	if err != nil {
+		return false, fmt.Errorf("check scene download grant registry: %w", err)
+	}
+	return active, nil
 }
