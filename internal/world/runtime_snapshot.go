@@ -142,7 +142,13 @@ func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID 
 	encoded, err := json.Marshal(payload)
 	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("encode runtime snapshot: %w", err) }
 	if len(encoded) > runtimeSnapshotMaxBytes { return RuntimeSnapshot{}, ErrRuntimeSnapshotTooLarge }
-	sum := sha256.Sum256(encoded)
+	// Hash PostgreSQL's canonical jsonb text representation, not the original
+	// encoder bytes: jsonb normalizes whitespace and object-key ordering.
+	var canonicalPayload []byte
+	if err := tx.QueryRowContext(ctx, `SELECT $1::jsonb::text`, encoded).Scan(&canonicalPayload); err != nil {
+		return RuntimeSnapshot{}, fmt.Errorf("canonicalize runtime snapshot payload: %w", err)
+	}
+	sum := sha256.Sum256(canonicalPayload)
 	checksum := hex.EncodeToString(sum[:])
 
 	var snapshot RuntimeSnapshot
@@ -167,7 +173,7 @@ func (s SQLStore) GetLatestRuntimeSnapshot(ctx context.Context, sessionID, userI
 	var snapshot RuntimeSnapshot
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT snap.id::text,snap.instance_id::text,snap.through_sequence,
-		       snap.snapshot_format_version,snap.snapshot_payload,snap.payload_sha256,snap.created_at
+		       snap.snapshot_format_version,snap.snapshot_payload::text,snap.payload_sha256,snap.created_at
 		FROM world_instance_snapshots snap
 		JOIN world_sessions ws ON ws.instance_id=snap.instance_id
 		JOIN world_instances i ON i.id=snap.instance_id
