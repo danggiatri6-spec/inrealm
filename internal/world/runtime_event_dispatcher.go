@@ -74,6 +74,14 @@ func (d RuntimeEventDispatcher) Run(ctx context.Context) error {
 			"SELECT pg_advisory_unlock(hashtextextended($1, 0))", d.NodeID)
 	}()
 
+	// Remove cursor rows left by stopped process instances. A stale timestamp
+	// alone is not enough to prove a node is dead: quiet nodes may not advance
+	// their event cursors. Probe the same session advisory lock used by Run;
+	// only delete a node's rows when its dispatcher lock is no longer held.
+	if err := cleanupStaleRuntimeDispatchCursors(ctx, conn, d.NodeID); err != nil {
+		return fmt.Errorf("cleanup stale runtime dispatcher cursors: %w", err)
+	}
+
 	// On process start, seed existing instances at their current high-water mark.
 	// Their old sockets died with the previous process and reconnecting clients
 	// hydrate authoritative state. Instances created after this point start at 0
@@ -188,6 +196,68 @@ func (d RuntimeEventDispatcher) dispatchBatch(ctx context.Context, conn *sql.Con
 			return fmt.Errorf("check runtime event cursor update: %w", err)
 		} else if count != 1 {
 			return fmt.Errorf("runtime event cursor did not advance for %s/%d", stored.InstanceID, stored.Sequence)
+		}
+	}
+	return nil
+}
+
+// cleanupStaleRuntimeDispatchCursors removes abandoned per-process cursor rows.
+// Active nodes retain their session advisory lock even when no events arrive,
+// so idle-but-live dispatchers are never mistaken for stale nodes.
+func cleanupStaleRuntimeDispatchCursors(ctx context.Context, conn *sql.Conn, currentNodeID string) error {
+	rows, err := conn.QueryContext(ctx, `
+		SELECT node_id
+		FROM world_runtime_dispatch_cursors
+		WHERE updated_at < now() - interval '24 hours'
+		GROUP BY node_id
+		ORDER BY node_id
+	`)
+	if err != nil {
+		return fmt.Errorf("list stale dispatcher nodes: %w", err)
+	}
+	nodeIDs := make([]string, 0)
+	for rows.Next() {
+		var nodeID string
+		if err := rows.Scan(&nodeID); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan stale dispatcher node: %w", err)
+		}
+		if nodeID != currentNodeID {
+			nodeIDs = append(nodeIDs, nodeID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate stale dispatcher nodes: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close stale dispatcher node rows: %w", err)
+	}
+
+	for _, nodeID := range nodeIDs {
+		var locked bool
+		if err := conn.QueryRowContext(ctx,
+			"SELECT pg_try_advisory_lock(hashtextextended($1, 0))", nodeID,
+		).Scan(&locked); err != nil {
+			return fmt.Errorf("probe stale dispatcher lock for %q: %w", nodeID, err)
+		}
+		if !locked {
+			continue
+		}
+		_, deleteErr := conn.ExecContext(ctx,
+			"DELETE FROM world_runtime_dispatch_cursors WHERE node_id = $1", nodeID)
+		var unlocked bool
+		unlockErr := conn.QueryRowContext(ctx,
+			"SELECT pg_advisory_unlock(hashtextextended($1, 0))", nodeID,
+		).Scan(&unlocked)
+		if deleteErr != nil {
+			return fmt.Errorf("delete stale dispatcher cursors for %q: %w", nodeID, deleteErr)
+		}
+		if unlockErr != nil {
+			return fmt.Errorf("release stale dispatcher lock for %q: %w", nodeID, unlockErr)
+		}
+		if !unlocked {
+			return fmt.Errorf("stale dispatcher lock for %q was not held during cleanup", nodeID)
 		}
 	}
 	return nil
