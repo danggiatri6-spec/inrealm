@@ -51,18 +51,7 @@ func main() {
 	deviceClientID := strings.TrimSpace(os.Getenv("INREALM_DEVICE_CLIENT_ID"))
 	publicBaseURL := strings.TrimSpace(os.Getenv("INREALM_PUBLIC_BASE_URL"))
 	devAuth := os.Getenv("INREALM_DEV_AUTH") == "true"
-	if (deviceClientID == "") != (publicBaseURL == "") {
-		log.Fatal("INREALM_DEVICE_CLIENT_ID and INREALM_PUBLIC_BASE_URL must be configured together")
-	}
-	if deviceClientID != "" && (strings.TrimSpace(oidcIssuer) == "" || strings.TrimSpace(oidcClientID) == "") {
-		log.Fatal("native Viewer device authorization requires configured OIDC authentication")
-	}
-	if deviceClientID != "" {
-		parsedBaseURL, err := url.Parse(publicBaseURL)
-		if err != nil || parsedBaseURL == nil || parsedBaseURL.Scheme != "https" || parsedBaseURL.Host == "" || parsedBaseURL.User != nil || parsedBaseURL.Path != "" || parsedBaseURL.RawQuery != "" || parsedBaseURL.ForceQuery || parsedBaseURL.Fragment != "" {
-			log.Fatal("INREALM_PUBLIC_BASE_URL must be an HTTPS origin without a path, query or fragment")
-		}
-	}
+	if err := validateDeviceAuthorizationConfig(deviceClientID, publicBaseURL, oidcIssuer, oidcClientID, oidcClientSecret, oidcRedirectURL); err != nil { log.Fatal(err) }
 	if (strings.TrimSpace(oidcClientSecret) == "") != (strings.TrimSpace(oidcRedirectURL) == "") {
 		log.Fatal("INREALM_OIDC_CLIENT_SECRET and INREALM_OIDC_REDIRECT_URL must be configured together")
 	}
