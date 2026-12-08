@@ -14,7 +14,7 @@ Example:
 
 The URI is an identifier, not a network location and not a credential. It must not contain a host selected by a publisher, query, fragment, userinfo, port, percent-encoded path, backslash, empty path segment, or dot segment. The world UUID must match the world that owns the entity. Package UUIDs are canonical UUIDs. Version and each relative path segment are restricted to ASCII letters, digits, dot, underscore, hyphen, and plus; dot and dot-dot segments are forbidden.
 
-Runtime rejects arbitrary HTTPS asset URLs for authoritative `gltf_instance` entities. Primitive entities accept only the Viewer-supported shapes: box, sphere, cylinder, cone, and torus.
+Runtime rejects arbitrary HTTPS asset URLs for authoritative `gltf_instance` entities. Primitive entities accept only the Viewer-supported shapes: box, cube (legacy alias), sphere, cylinder, cone, and torus.
 
 ## Authorization and delivery
 
