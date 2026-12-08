@@ -79,6 +79,19 @@ func TestMySceneDeploymentsListsAuthenticatedUser(t *testing.T) {
 	if store.ownerID != sceneTestUserID { t.Fatalf("list must use authenticated principal, got %q", store.ownerID) }
 }
 
+
+func TestSceneDeploymentUpdateUsesAuthenticatedOwner(t *testing.T) {
+	store := &fakeSceneDeploymentStore{item: SceneDeployment{ID: "deployment-1", Revision: 2}}
+	mux := http.NewServeMux()
+	auth := identity.Authenticator{Resolver: testResolver{}}
+	SceneDeploymentsHandler{Store: store}.Register(mux, auth)
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/me/scene-deployments/123e4567-e89b-42d3-a456-426614174205", strings.NewReader(`{"expected_revision":1,"name":"Updated"}`))
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, req)
+	if response.Code != http.StatusOK { t.Fatalf("status=%d body=%s", response.Code, response.Body.String()) }
+	if store.ownerID != sceneTestUserID { t.Fatalf("update must use authenticated principal, got %q", store.ownerID) }
+}
+
 func TestSceneDeploymentDeleteUsesAuthenticatedOwner(t *testing.T) {
 	store := &fakeSceneDeploymentStore{}
 	mux := http.NewServeMux()
