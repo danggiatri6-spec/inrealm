@@ -32,8 +32,20 @@ func TestSQLLandStoreParcelMutationsUseOptimisticRegionRevision(t *testing.T) {
 		Slug: "land-mutation-" + suffix, Name: "Land Mutation", Type: TypeResident, Visibility: VisibilityPrivate,
 	})
 	if err != nil { t.Fatalf("create world: %v", err) }
+	active := StateActive
+	if _, err := worldStore.Update(ctx, ownerID, w.ID, UpdateInput{State:&active}); err != nil { t.Fatalf("activate world: %v", err) }
+	pkg, err := worldStore.PublishScenePackage(ctx, ownerID, w.ID, PublishScenePackageInput{
+		SceneID:"land-mutation", Version:"1", Name:"Land Mutation",
+		ManifestURL:"https://assets.example.test/land/manifest.json",
+		ManifestSHA256:"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+	})
+	if err != nil { t.Fatalf("publish scene package: %v", err) }
+	entry, err := worldStore.EnterWorld(ctx, ownerID, w.ID, EnterWorldInput{
+		ScenePackageID:pkg.ID, RoomKey:"land-mutation", ProtocolVersion:runtimeProtocolVersion,
+	})
+	if err != nil { t.Fatalf("enter world instance: %v", err) }
 
-	landStore := SQLLandStore{DB: db}
+	landStore := SQLLandStore{DB: db, Hub:NewPresenceHub()}
 	initial, err := landStore.GetLandRegion(ctx, ownerID, w.ID, 4, -2)
 	if err != nil { t.Fatalf("initialize region: %v", err) }
 	defaultParcelID := initial.Parcels[0].ID
@@ -78,4 +90,10 @@ func TestSQLLandStoreParcelMutationsUseOptimisticRegionRevision(t *testing.T) {
 	for _, cell := range final.Cells {
 		if cell.ParcelID != defaultParcelID { t.Fatalf("cell remained in archived parcel: %+v", cell) }
 	}
+	var landEventCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM world_instance_events
+		WHERE instance_id=$1 AND event_type='land.region.updated'`, entry.WorldInstanceID).Scan(&landEventCount); err != nil {
+		t.Fatalf("count durable land events: %v", err)
+	}
+	if landEventCount != 2 { t.Fatalf("expected two durable land mutation events, got %d", landEventCount) }
 }
