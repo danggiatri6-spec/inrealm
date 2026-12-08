@@ -18,6 +18,7 @@ import (
 const (
 	runtimeTransientChannel = "inrealm_runtime_transient"
 	maxRuntimeTransientBytes = 7900
+	runtimeTransientSnapshotBatchSize = 128
 )
 
 // RuntimeTransientFanout carries high-frequency presence and avatar frames
@@ -185,11 +186,17 @@ func (f *PostgresRuntimeTransientFanout) Publish(ctx context.Context, event Pres
 // their latest avatar frames. It deliberately skips local echo: those clients
 // already own that state, and replaying their avatar frame would duplicate it.
 func (f *PostgresRuntimeTransientFanout) publishLocalSnapshot(ctx context.Context) error {
-	if f == nil || f.Hub == nil { return errors.New("runtime transient fanout is not configured") }
-	for _, event := range f.Hub.localSnapshotEventsAll() {
-		if err := f.publishNotification(ctx, event, false); err != nil { return err }
+	if f == nil || f.Hub == nil {
+		return errors.New("runtime transient fanout is not configured")
 	}
-	return nil
+	return f.Hub.localSnapshotEventsAllBatched(runtimeTransientSnapshotBatchSize, func(events []PresenceEvent) error {
+		for _, event := range events {
+			if err := f.publishNotification(ctx, event, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (f *PostgresRuntimeTransientFanout) publishNotification(ctx context.Context, event PresenceEvent, localAvatarEcho bool) error {
