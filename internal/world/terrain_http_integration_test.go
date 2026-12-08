@@ -221,3 +221,108 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 		t.Fatalf("unexpected terrain invalidation payload: %+v", event)
 	}
 }
+
+
+// A tenant that knows another private world's UUID and chunk coordinates must
+// still be unable to read or overwrite its terrain through the real HTTP API.
+func TestTerrainHTTPRejectsCrossTenantPrivateWorldAccess(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := platform.OpenDatabase(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	defer db.Close()
+	if err := platform.Migrate(ctx, db); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	suffix := time.Now().UTC().Format("20060102150405.000000000")
+	createUser := func(email, displayName string) string {
+		t.Helper()
+		var userID string
+		if err := db.QueryRowContext(ctx,
+			"INSERT INTO users(email, display_name) VALUES($1,$2) RETURNING id::text",
+			email+"-"+suffix+"@example.test", displayName).Scan(&userID); err != nil {
+			t.Fatalf("create user %s: %v", displayName, err)
+		}
+		return userID
+	}
+	ownerID := createUser("terrain-owner", "Private Terrain Owner")
+	attackerID := createUser("terrain-attacker", "Unrelated Tenant")
+
+	worldStore := SQLStore{DB: db}
+	privateWorld, err := worldStore.Create(ctx, ownerID, CreateInput{
+		Slug: "private-terrain-" + suffix,
+		Name: "Private Tenant Terrain",
+		Type: TypeResident,
+		Visibility: VisibilityPrivate,
+	})
+	if err != nil {
+		t.Fatalf("create private world: %v", err)
+	}
+
+	terrainStore := terrain.SQLStore{DB: db}
+	original, err := terrainStore.PutChunk(ctx, ownerID, privateWorld.ID, 7, -4, terrain.PutChunkInput{
+		ExpectedVersion: 0,
+		SamplesPerSide: 2,
+		ChunkWorldSize: 10,
+		SampleSpacing: 10,
+		Elevations: []float64{-30, -30, -25, -25},
+	})
+	if err != nil {
+		t.Fatalf("seed private terrain chunk: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	terrain.Handler{Store: terrainStore}.Register(mux,
+		identity.Authenticator{Resolver: terrainIntegrationResolver{userID: attackerID}})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	getRequest, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		server.URL+"/api/v1/worlds/"+privateWorld.ID+"/terrain/chunks/7/-4", nil)
+	if err != nil {
+		t.Fatalf("create cross-tenant GET request: %v", err)
+	}
+	getResponse, err := server.Client().Do(getRequest)
+	if err != nil {
+		t.Fatalf("send cross-tenant GET request: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, getResponse.Body)
+	_ = getResponse.Body.Close()
+	if getResponse.StatusCode != http.StatusNotFound {
+		t.Fatalf("cross-tenant terrain GET status = %d, want 404", getResponse.StatusCode)
+	}
+
+	putBody := `{"expected_version":1,"samples_per_side":2,"chunk_world_size":10,"sample_spacing":10,"elevations":[100,100,100,100]}`
+	putRequest, err := http.NewRequestWithContext(ctx, http.MethodPut,
+		server.URL+"/api/v1/worlds/"+privateWorld.ID+"/terrain/chunks/7/-4",
+		strings.NewReader(putBody))
+	if err != nil {
+		t.Fatalf("create cross-tenant PUT request: %v", err)
+	}
+	putResponse, err := server.Client().Do(putRequest)
+	if err != nil {
+		t.Fatalf("send cross-tenant PUT request: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, putResponse.Body)
+	_ = putResponse.Body.Close()
+	if putResponse.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-tenant terrain PUT status = %d, want 403", putResponse.StatusCode)
+	}
+
+	unchanged, err := terrainStore.GetChunk(ctx, ownerID, privateWorld.ID, 7, -4)
+	if err != nil {
+		t.Fatalf("owner cannot read seeded terrain after rejected attack: %v", err)
+	}
+	if unchanged.Version != original.Version ||
+		len(unchanged.Elevations) != len(original.Elevations) ||
+		unchanged.Elevations[0] != -30 || unchanged.Elevations[2] != -25 {
+		t.Fatalf("unauthorized PUT modified private terrain: before=%+v after=%+v", original, unchanged)
+	}
+}
