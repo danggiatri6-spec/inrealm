@@ -103,6 +103,14 @@ func (s SQLStore) UpsertWorldSubscription(ctx context.Context, in WorldSubscript
 	if err != nil {
 		return WorldSubscription{}, fmt.Errorf("upsert verified world subscription: %w", err)
 	}
+	// Any billing-state transition invalidates outstanding bearer grants for
+	// this user's world. The user may obtain a fresh grant if access remains valid.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE scene_download_grants SET revoked_at = now()
+		WHERE user_id = $1 AND world_id = $2 AND revoked_at IS NULL
+	`, in.UserID, in.WorldID); err != nil {
+		return WorldSubscription{}, fmt.Errorf("revoke scene grants after subscription update: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return WorldSubscription{}, fmt.Errorf("commit verified subscription upsert: %w", err)
 	}
@@ -292,7 +300,12 @@ func (s SQLStore) GrantScenePackageAccess(ctx context.Context, ownerID, worldID,
 }
 
 func (s SQLStore) RevokeScenePackageAccess(ctx context.Context, ownerID, worldID, packageID, userID string) error {
-	result, err := s.DB.ExecContext(ctx, `
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin scene package entitlement revoke: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `
 		UPDATE world_scene_entitlements e
 		SET revoked_at = now()
 		FROM world_scene_packages p
@@ -308,10 +321,22 @@ func (s SQLStore) RevokeScenePackageAccess(ctx context.Context, ownerID, worldID
 	if err != nil {
 		return fmt.Errorf("read scene entitlement revoke result: %w", err)
 	}
-	if affected > 0 {
-		return nil
+	if affected == 0 {
+		return s.classifySceneEntitlementTarget(ctx, ownerID, worldID, packageID, userID)
 	}
-	return s.classifySceneEntitlementTarget(ctx, ownerID, worldID, packageID, userID)
+	// Revoke every outstanding token for this package/user. If another access
+	// path still authorizes the user, a new short-lived grant can be issued.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE scene_download_grants SET revoked_at = now()
+		WHERE user_id = $1 AND world_id = $2 AND scene_package_id = $3
+		  AND revoked_at IS NULL
+	`, userID, worldID, packageID); err != nil {
+		return fmt.Errorf("revoke outstanding scene download grants: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit scene package entitlement revoke: %w", err)
+	}
+	return nil
 }
 
 func (s SQLStore) classifySceneEntitlementTarget(ctx context.Context, ownerID, worldID, packageID, userID string) error {
