@@ -11,6 +11,8 @@ import (
 	"github.com/danggiatri6-spec/inrealm/internal/platform"
 )
 
+func stringPointer(value string) *string { return &value }
+
 func TestSQLCustomerSceneDeploymentUsesBuyerWorldAndSourcePackageLicense(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" { t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test") }
@@ -90,6 +92,26 @@ func TestSQLCustomerSceneDeploymentUsesBuyerWorldAndSourcePackageLicense(t *test
 	}
 	if _, err := store.CreateSceneDeployment(ctx, buyerID, input); !errors.Is(err, ErrSceneDeploymentConflict) {
 		t.Fatalf("same SL skybox must not be registered twice: %v", err)
+	}
+
+	minX, maxX := 60.0, 76.0
+	updated, err := store.UpdateSceneDeployment(ctx, buyerID, deployment.ID, UpdateSceneDeploymentInput{
+		ExpectedRevision: deployment.Revision, MinX: &minX, MaxX: &maxX,
+	})
+	if err != nil || updated.Revision != deployment.Revision+1 || updated.MinX != minX {
+		t.Fatalf("buyer should update deployment location with revision control: result=%+v err=%v", updated, err)
+	}
+	if _, err := store.UpdateSceneDeployment(ctx, buyerID, deployment.ID, UpdateSceneDeploymentInput{
+		ExpectedRevision: deployment.Revision, Name: stringPointer("stale update"),
+	}); !errors.Is(err, ErrSceneDeploymentStale) {
+		t.Fatalf("stale deployment update must fail: %v", err)
+	}
+	if _, err := store.ResolveSceneDeployment(ctx, buyerID, position); !errors.Is(err, ErrSceneDeploymentNotFound) {
+		t.Fatalf("old SL position must stop resolving after move: %v", err)
+	}
+	position.X = 68
+	if resolved, err := store.ResolveSceneDeployment(ctx, buyerID, position); err != nil || resolved.ID != deployment.ID {
+		t.Fatalf("updated SL position must resolve: result=%+v err=%v", resolved, err)
 	}
 	if err := store.DeleteSceneDeployment(ctx, strangerID, deployment.ID); !errors.Is(err, ErrSceneDeploymentNotFound) {
 		t.Fatalf("stranger must not delete buyer deployment: %v", err)
