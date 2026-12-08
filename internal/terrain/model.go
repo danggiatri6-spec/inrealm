@@ -2,6 +2,7 @@ package terrain
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
 
@@ -28,4 +29,12 @@ type PutChunkInput struct {
 type Store interface {
 	GetChunk(ctx context.Context, userID, worldID string, chunkX, chunkY int32) (Chunk, error)
 	PutChunk(ctx context.Context, userID, worldID string, chunkX, chunkY int32, input PutChunkInput) (Chunk, error)
+}
+
+type ChunkEventWriter interface {
+	PersistTerrainChunkUpdated(ctx context.Context, tx *sql.Tx, actorUserID, worldID string, chunkX, chunkY int32, version uint64, samplesPerSide uint32, chunkWorldSize, sampleSpacing float64) (func(), error)
+}
+
+type AtomicChunkStore interface {
+	PutChunkWithEvent(ctx context.Context, userID, worldID string, chunkX, chunkY int32, input PutChunkInput, writer ChunkEventWriter) (Chunk, error)
 }

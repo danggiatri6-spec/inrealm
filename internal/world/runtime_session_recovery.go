@@ -220,6 +220,7 @@ func (s SQLStore) ResumeWorldSession(ctx context.Context, sessionID, userID stri
 func (h RuntimeHandler) registerRecovery(mux *http.ServeMux, auth identity.Authenticator) {
 	mux.Handle("POST /api/v1/world-sessions/{sessionID}/checkpoint", auth.Middleware(http.HandlerFunc(h.checkpointSession)))
 	mux.Handle("POST /api/v1/world-sessions/{sessionID}/resume", auth.Middleware(http.HandlerFunc(h.resumeSession)))
+	h.registerEventRecovery(mux, auth)
 }
 
 func (h RuntimeHandler) recoveryStore() (RuntimeRecoveryStore, bool) {
