@@ -14,6 +14,7 @@ type SceneDeploymentsHandler struct { Store SceneDeploymentStore }
 func (h SceneDeploymentsHandler) Register(mux *http.ServeMux, auth identity.Authenticator) {
 	mux.Handle("POST /api/v1/me/scene-deployments", auth.Middleware(http.HandlerFunc(h.create)))
 	mux.Handle("GET /api/v1/me/scene-deployments", auth.Middleware(http.HandlerFunc(h.listMine)))
+	mux.Handle("PATCH /api/v1/me/scene-deployments/{deploymentID}", auth.Middleware(http.HandlerFunc(h.update)))
 	mux.Handle("DELETE /api/v1/me/scene-deployments/{deploymentID}", auth.Middleware(http.HandlerFunc(h.remove)))
 	mux.Handle("GET /api/v1/scene-deployments/resolve", auth.Middleware(http.HandlerFunc(h.resolve)))
 }
@@ -55,6 +56,35 @@ func (h SceneDeploymentsHandler) listMine(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h SceneDeploymentsHandler) update(w http.ResponseWriter, r *http.Request) {
+	deploymentID := r.PathValue("deploymentID")
+	if !uuidPattern.MatchString(deploymentID) {
+		writeError(w, http.StatusBadRequest, "invalid_deployment_id", "deploymentID must be a UUID")
+		return
+	}
+	var in UpdateSceneDeploymentInput
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	principal, _ := identity.FromContext(r.Context())
+	item, err := h.Store.UpdateSceneDeployment(r.Context(), principal.UserID, deploymentID, in)
+	switch {
+	case errors.Is(err, ErrInvalidSceneDeployment):
+		writeError(w, http.StatusBadRequest, "invalid_scene_deployment", "deployment update or SL bounds are invalid")
+	case errors.Is(err, ErrSceneDeploymentNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "Scene deployment not found")
+	case errors.Is(err, ErrSceneDeploymentStale):
+		writeError(w, http.StatusConflict, "revision_conflict", "deployment changed; reload before saving")
+	case errors.Is(err, ErrSceneDeploymentConflict):
+		writeError(w, http.StatusConflict, "deployment_conflict", "this SL Skybox is already registered")
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not update Scene deployment")
+	default:
+		writeJSON(w, http.StatusOK, item)
+	}
 }
 
 func (h SceneDeploymentsHandler) remove(w http.ResponseWriter, r *http.Request) {
