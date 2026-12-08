@@ -961,6 +961,96 @@ paths:
           description: Invalid request or unsupported protocol
         "403":
           description: World or scene access denied
+  /api/v1/world-sessions/{sessionID}/checkpoint:
+    parameters:
+      - in: path
+        name: sessionID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Save the active user's world-session movement checkpoint
+      description: Stores a bounded position, normalized quaternion, velocity and grounded state for the authenticated owner of an active, unexpired session in a running instance.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [position, rotation, velocity, grounded]
+              properties:
+                position:
+                  type: array
+                  minItems: 3
+                  maxItems: 3
+                  items: { type: number, minimum: -1000000, maximum: 1000000 }
+                rotation:
+                  type: array
+                  minItems: 4
+                  maxItems: 4
+                  items: { type: number, minimum: -1, maximum: 1 }
+                velocity:
+                  type: array
+                  minItems: 3
+                  maxItems: 3
+                  items: { type: number, minimum: -10000, maximum: 10000 }
+                grounded:
+                  type: boolean
+      responses:
+        "204":
+          description: Checkpoint saved
+        "400":
+          description: Invalid checkpoint values
+        "404":
+          description: Session not found or not owned by caller
+        "409":
+          description: Session lease expired
+  /api/v1/world-sessions/{sessionID}/resume:
+    parameters:
+      - in: path
+        name: sessionID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Resume an existing world session and issue a new one-use WebSocket ticket
+      description: Keeps the same session and instance. Only active or suspended sessions with an unexpired lease can resume; left, revoked and expired sessions cannot be revived. Any previous unconsumed ticket is revoked. The response includes the latest saved checkpoint when present.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Session resumed and a fresh one-use ticket issued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [world_instance_id, session_id, runtime_epoch, ws_ticket, ws_ticket_expires_at, realtime_path]
+                properties:
+                  world_instance_id: { type: string, format: uuid }
+                  session_id: { type: string, format: uuid }
+                  runtime_epoch: { type: integer, format: int64 }
+                  ws_ticket: { type: string }
+                  ws_ticket_expires_at: { type: string, format: date-time }
+                  realtime_path: { type: string }
+                  checkpoint:
+                    type: object
+                    properties:
+                      position: { type: array, items: { type: number }, minItems: 3, maxItems: 3 }
+                      rotation: { type: array, items: { type: number }, minItems: 4, maxItems: 4 }
+                      velocity: { type: array, items: { type: number }, minItems: 3, maxItems: 3 }
+                      grounded: { type: boolean }
+                      checkpointed_at: { type: string, format: date-time }
+        "404":
+          description: Session not found or not owned by caller
+        "409":
+          description: Session lease expired or instance unavailable
   /api/v1/instances/{instanceID}/audio-state:
     parameters:
       - in: path
