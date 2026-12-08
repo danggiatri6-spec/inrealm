@@ -74,6 +74,35 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	if first.WorldInstanceID != second.WorldInstanceID { t.Fatalf("users resolved to different instances: %s != %s", first.WorldInstanceID, second.WorldInstanceID) }
 	if first.SessionID == second.SessionID { t.Fatal("different users received the same session id") }
 
+	// A terrain edit is replicated as a bounded, durable invalidation to each
+	// running instance of the world, not just the instance performing the edit.
+	otherRoom, err := store.EnterWorld(ctx, ownerID, w.ID, EnterWorldInput{
+		ScenePackageID: pkg.ID, RoomKey: "side", ClientBuild: "integration-test",
+		ProtocolVersion: runtimeProtocolVersion,
+	})
+	if err != nil { t.Fatalf("enter second room instance: %v", err) }
+	if otherRoom.WorldInstanceID == first.WorldInstanceID {
+		t.Fatal("different room keys must resolve to different instances")
+	}
+	replicator := TerrainReplication{DB: db, Hub: NewPresenceHub()}
+	if err := replicator.PublishTerrainChunkUpdated(ctx, ownerID, w.ID, -1, 2, 7, 2, 10, 10); err != nil {
+		t.Fatalf("publish terrain update: %v", err)
+	}
+	for _, instanceID := range []string{first.WorldInstanceID, otherRoom.WorldInstanceID} {
+		var eventCount int
+		var eventPayload []byte
+		if err := db.QueryRowContext(ctx, `SELECT count(*), (array_agg(payload))[1] FROM world_instance_events
+			WHERE instance_id = $1 AND event_type = 'terrain.chunk.updated'`, instanceID).Scan(&eventCount, &eventPayload); err != nil {
+			t.Fatalf("read terrain event for instance %s: %v", instanceID, err)
+		}
+		if eventCount != 1 { t.Fatalf("instance %s terrain event count = %d, want 1", instanceID, eventCount) }
+		var payload terrainChunkUpdatedPayload
+		if err := json.Unmarshal(eventPayload, &payload); err != nil { t.Fatalf("decode terrain event payload: %v", err) }
+		if payload.WorldID != w.ID || payload.ChunkX != -1 || payload.ChunkY != 2 || payload.TerrainVersion != 7 || !payload.FetchRequired {
+			t.Fatalf("unexpected terrain invalidation payload for %s: %+v", instanceID, payload)
+		}
+	}
+
 	audioMutation, err := store.SetRoomAudioState(ctx, ownerID, first.WorldInstanceID, RoomAudioInput{
 		ExpectedRevision: 1, AudioURL: "https://media.example.test/room.mp3", Playing: true, SeekMS: 125000, Volume: 0.7,
 	})
