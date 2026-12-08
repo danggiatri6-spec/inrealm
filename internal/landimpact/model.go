@@ -31,11 +31,9 @@ type Input struct {
 	Profile Profile
 	PrimCount uint32
 	HasMesh bool
-	PhysicsShape PhysicsShape
+	PhysicsShape PhysicsShape // Shape used by any non-root prim; non-Prim triggers modern LI.
+	RootPhysicsShape PhysicsShape // Root prim must remain Prim or Convex Hull.
 	UsesNormalOrSpecularMap bool
-	IsAnimesh bool
-	IsSculpted bool
-
 	// WeightsAvailable is true only when all three weights were produced by a
 	// trusted source using the declared profile/version.
 	WeightsAvailable bool
