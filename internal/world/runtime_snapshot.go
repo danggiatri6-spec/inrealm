@@ -99,9 +99,15 @@ func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID 
 	entityRows, err := tx.QueryContext(ctx, `SELECT `+entityReturning+`
 		FROM world_entities WHERE instance_id=$1 AND deleted_at IS NULL ORDER BY created_at,id`, instanceID)
 	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("query snapshot entities: %w", err) }
+	entityBytes := 0
 	for entityRows.Next() {
 		entity, scanErr := scanEntity(entityRows)
 		if scanErr != nil { entityRows.Close(); return RuntimeSnapshot{}, fmt.Errorf("scan snapshot entity: %w", scanErr) }
+		entityBytes += len(entity.Components)
+		if entityBytes > runtimeSnapshotMaxBytes {
+			entityRows.Close()
+			return RuntimeSnapshot{}, ErrRuntimeSnapshotTooLarge
+		}
 		payload.Entities = append(payload.Entities, entity)
 	}
 	if err := entityRows.Err(); err != nil { entityRows.Close(); return RuntimeSnapshot{}, fmt.Errorf("iterate snapshot entities: %w", err) }
