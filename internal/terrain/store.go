@@ -71,7 +71,7 @@ func (s SQLStore) GetChunk(
 			)
 		  )
 	`
-	chunk, err := scanChunk(s.DB.QueryRowContext(ctx, query, worldID, userID, chunkX, chunkY))
+	chunk, err := scanChunk(tx.QueryRowContext(ctx, query, worldID, userID, chunkX, chunkY))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Chunk{}, ErrNotFound
 	}
@@ -87,11 +87,27 @@ func (s SQLStore) PutChunk(
 	chunkX, chunkY int32,
 	input PutChunkInput,
 ) (Chunk, error) {
+	return s.PutChunkWithEvent(ctx, userID, worldID, chunkX, chunkY, input, nil)
+}
+
+func (s SQLStore) PutChunkWithEvent(
+	ctx context.Context,
+	userID, worldID string,
+	chunkX, chunkY int32,
+	input PutChunkInput,
+	writer ChunkEventWriter,
+) (Chunk, error) {
 	if err := validateChunkInput(input); err != nil { return Chunk{}, err }
 	elevationsJSON, err := json.Marshal(input.Elevations)
 	if err != nil {
 		return Chunk{}, fmt.Errorf("encode terrain elevations: %w", err)
 	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Chunk{}, fmt.Errorf("begin terrain chunk transaction: %w", err)
+	}
+	defer tx.Rollback()
 
 	query := `
 		INSERT INTO world_terrain_chunks (
@@ -133,7 +149,7 @@ func (s SQLStore) PutChunk(
 		input.ChunkWorldSize, input.SampleSpacing, string(elevationsJSON), userID, input.ExpectedVersion))
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists, allowed bool
-		if checkErr := s.DB.QueryRowContext(ctx, `
+		if checkErr := tx.QueryRowContext(ctx, `
 			SELECT
 				EXISTS(SELECT 1 FROM worlds WHERE id = $1),
 				EXISTS(
@@ -163,6 +179,19 @@ func (s SQLStore) PutChunk(
 	}
 	if err != nil {
 		return Chunk{}, fmt.Errorf("save terrain chunk: %w", err)
+	}
+	var afterCommit func()
+	if writer != nil {
+		afterCommit, err = writer.PersistTerrainChunkUpdated(ctx, tx, userID, chunk)
+		if err != nil {
+			return Chunk{}, fmt.Errorf("persist terrain update event: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Chunk{}, fmt.Errorf("commit terrain chunk and event: %w", err)
+	}
+	if afterCommit != nil {
+		afterCommit()
 	}
 	return chunk, nil
 }
