@@ -8,7 +8,7 @@ It is intentionally separate from the Second Life viewer and from the reusable U
 
 The Go backend includes PostgreSQL persistence and migrations, health/readiness endpoints, an authenticated World Catalog API, OIDC discovery and signed ID-token verification. A first-party opaque-session layer is now present: access and refresh tokens are generated with cryptographic randomness and only SHA-256 digests are stored. OIDC authorization-code login issues a 15-minute access session plus a 30-day opaque refresh token. Refresh tokens rotate atomically; reuse of a rotated token revokes its entire token family and access session. Clients must serialize refresh requests. Sessions are accepted by API authentication and logout revokes the access session and its refresh family. Identity linking supports multiple explicitly configured OIDC issuers through a server-side provider registry.
 
-The scene package catalog stores versioned metadata and world-scoped visibility. Origin manifest URLs are withheld from catalog responses. Scene access is evaluated against owner status, explicit owner grants, and active subscription-backed entitlements. Server-controlled world-plan mappings now define which published entitlement-gated scene packages each subscription plan unlocks; changing a mapping reconciles existing subscription grants. Subscription rows and entitlement grants are persisted. A transactional verified-event ledger now provides webhook idempotency, payload-reuse detection, out-of-order event protection and atomic subscription/entitlement reconciliation. Provider-specific signature/timestamp/replay verification and signed CDN/object-storage delivery are not yet implemented.
+The scene package catalog stores versioned metadata and world-scoped visibility. Origin manifest URLs are withheld from catalog responses. Scene access is evaluated against owner status and explicit owner grants; subscription-backed entitlements and plan mappings exist as a dormant future capability, not as a payment integration. **For the initial product, purchases/payments remain inside Second Life; InRealm will not collect payments or integrate Stripe/Paddle.** No assumption is made that Second Life transaction data is automatically available to InRealm. A future entitlement adapter may be added only when a supported, verifiable SL-side purchase signal is defined. The current priority is short-lived, entitlement-checked manifest/asset delivery through private storage.
 
 The architecture starts as a modular monolith and allows selected modules to become independent services when scale and operational evidence justify it.
 ## Local development
@@ -94,8 +94,8 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 
 - Account recovery and identity unlinking
 - Full authorization policy enforcement across every API/runtime operation, invitations and audit trail
-- Provider-specific webhook signature, timestamp-window and replay verification; the internal verified-event transaction layer is implemented but must only be called after provider verification
+- SL-side purchase/entitlement verification adapter, only if a supported and verifiable transaction signal becomes available; no external payment processor is planned for the initial product
 - Signed, expiring manifest/asset delivery through a private CDN or object-storage origin
 - World runtime, simulation and realtime replication
-- Assets, economy, marketplace and payments
+- Assets, economy and marketplace (payments remain in Second Life for the initial product)
 - Production deployment and multi-region operations
