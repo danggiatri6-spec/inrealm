@@ -79,6 +79,9 @@ func main() {
 		var oidcLinkRegistry *identity.OIDCProviderRegistry
 		var oidcIdentityStore identity.IdentityStore
 		var sessionStore identity.SessionStore
+		passwordSessions := identity.SQLSessionStore{DB: db}
+		sessionStore = passwordSessions
+		identity.PasswordAuthHandler{DB: db, Sessions: passwordSessions}.Register(mux)
 		if oidcIssuer != "" || oidcClientID != "" {
 			oidcCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			oidcResolver, err := identity.NewOIDCResolver(oidcCtx, oidcIssuer, oidcClientID, identity.SQLIdentityStore{DB: db})
