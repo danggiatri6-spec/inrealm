@@ -2,7 +2,9 @@ package world
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -120,13 +122,21 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 		result.SnapshotRequired = true
 		if oldest.Valid { result.OldestSequence = oldest.Int64 }
 		var snapshotSequence sql.NullInt64
+		var snapshotPayload, snapshotChecksum string
 		if err := tx.QueryRowContext(ctx, `
-			SELECT MAX(through_sequence) FROM world_instance_snapshots
+			SELECT through_sequence, snapshot_payload::text, payload_sha256
+			FROM world_instance_snapshots
 			WHERE instance_id=$1 AND through_sequence >= $2 AND through_sequence <= $3
-		`, result.WorldInstanceID, after, result.LatestSequence).Scan(&snapshotSequence); err != nil {
+			ORDER BY through_sequence DESC LIMIT 1
+		`, result.WorldInstanceID, after, result.LatestSequence).Scan(
+			&snapshotSequence, &snapshotPayload, &snapshotChecksum); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return RuntimeEventReplay{}, fmt.Errorf("find runtime recovery snapshot: %w", err)
 		}
 		if snapshotSequence.Valid {
+			// A snapshot is advertised as usable only after verifying the same
+			// canonical JSONB bytes that the snapshot endpoint returns.
+			sum := sha256.Sum256([]byte(snapshotPayload))
+			checksumValid := hex.EncodeToString(sum[:]) == snapshotChecksum
 			var postSnapshotCount int64
 			if err := tx.QueryRowContext(ctx, `
 				SELECT COUNT(*) FROM world_instance_events
@@ -134,7 +144,7 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 			`, result.WorldInstanceID, snapshotSequence.Int64, result.LatestSequence).Scan(&postSnapshotCount); err != nil {
 				return RuntimeEventReplay{}, fmt.Errorf("verify events after runtime snapshot: %w", err)
 			}
-			if postSnapshotCount == result.LatestSequence-snapshotSequence.Int64 {
+			if checksumValid && postSnapshotCount == result.LatestSequence-snapshotSequence.Int64 {
 				result.SnapshotAvailable = true
 				result.SnapshotThroughSequence = snapshotSequence.Int64
 			}
