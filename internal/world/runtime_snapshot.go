@@ -243,7 +243,7 @@ func (s SQLStore) GetLatestRuntimeSnapshot(ctx context.Context, sessionID, userI
 	if hex.EncodeToString(sum[:]) != snapshot.PayloadSHA256 {
 		return RuntimeSnapshot{}, errors.New("runtime snapshot checksum mismatch")
 	}
-	return snapshot, true, nil
+	return snapshot, nil
 }
 
 func (h RuntimeHandler) registerRuntimeSnapshots(mux *http.ServeMux, auth identity.Authenticator) {
