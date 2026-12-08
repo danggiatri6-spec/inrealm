@@ -1,0 +1,144 @@
+package scenedelivery
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/danggiatri6-spec/inrealm/internal/world"
+)
+
+// IngestPackage validates a complete package directory and atomically stages an
+// immutable copy at <root>/<world>/<package>/<version>. The source must be a
+// trusted local directory; this function never fetches publisher URLs.
+func IngestPackage(sourceDir, storageRoot, worldID, packageID, version string) (string, error) {
+	if !uuidRE.MatchString(worldID) || !uuidRE.MatchString(packageID) || !versionRE.MatchString(version) {
+		return "", errors.New("invalid world, package or version identifier")
+	}
+	sourceAbs, err := filepath.Abs(sourceDir)
+	if err != nil { return "", fmt.Errorf("resolve source directory: %w", err) }
+	sourceInfo, err := os.Lstat(sourceAbs)
+	if err != nil { return "", fmt.Errorf("stat source directory: %w", err) }
+	if !sourceInfo.IsDir() || sourceInfo.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("source package must be a real directory, not a symlink")
+	}
+
+	manifestPath := filepath.Join(sourceAbs, "scene_manifest.json")
+	manifestInfo, err := os.Lstat(manifestPath)
+	if err != nil { return "", fmt.Errorf("stat scene manifest: %w", err) }
+	if !manifestInfo.Mode().IsRegular() || manifestInfo.Size() <= 0 || manifestInfo.Size() > maxManifestBytes {
+		return "", errors.New("scene manifest must be a non-empty regular file no larger than 64 KiB")
+	}
+	manifestBytes, err := os.ReadFile(manifestPath)
+	if err != nil { return "", fmt.Errorf("read scene manifest: %w", err) }
+	manifestDigest := sha256.Sum256(manifestBytes)
+	manifestSHA := hex.EncodeToString(manifestDigest[:])
+
+	claims := world.SceneDownloadGrantClaims{
+		WorldID: worldID, PackageID: packageID, Version: version,
+		ManifestSHA256: manifestSHA, Scope: "scene-package:read",
+	}
+	manifest, err := decodeManifest(manifestBytes, claims)
+	if err != nil { return "", fmt.Errorf("validate scene manifest: %w", err) }
+
+	declared := map[string]int64{
+		"scene_manifest.json": maxManifestBytes,
+		manifest.SceneFile: maxGLBBytes,
+	}
+	if manifest.CollisionFile != "" { declared[manifest.CollisionFile] = maxCollisionBytes }
+	if manifest.HeightmapFile != "" { declared[manifest.HeightmapFile] = maxHeightmapBytes }
+
+	actual := make(map[string]struct{})
+	err = filepath.WalkDir(sourceAbs, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil { return walkErr }
+		if path == sourceAbs { return nil }
+		rel, err := filepath.Rel(sourceAbs, path)
+		if err != nil { return err }
+		rel = filepath.ToSlash(rel)
+		if entry.Type()&os.ModeSymlink != 0 { return fmt.Errorf("package contains symlink: %s", rel) }
+		if entry.IsDir() { return nil }
+		info, err := entry.Info()
+		if err != nil { return err }
+		if !info.Mode().IsRegular() { return fmt.Errorf("package contains non-regular file: %s", rel) }
+		if _, ok := declared[rel]; !ok { return fmt.Errorf("package contains undeclared file: %s", rel) }
+		actual[rel] = struct{}{}
+		return nil
+	})
+	if err != nil { return "", fmt.Errorf("inspect package files: %w", err) }
+	for name := range declared {
+		if _, ok := actual[name]; !ok { return "", fmt.Errorf("declared package file is missing: %s", name) }
+	}
+
+	rootAbs, err := filepath.Abs(storageRoot)
+	if err != nil { return "", fmt.Errorf("resolve storage root: %w", err) }
+	if err := os.MkdirAll(rootAbs, 0o750); err != nil { return "", fmt.Errorf("create storage root: %w", err) }
+	rootInfo, err := os.Lstat(rootAbs)
+	if err != nil || !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("storage root must be a real directory, not a symlink")
+	}
+	rootResolved, err := filepath.EvalSymlinks(rootAbs)
+	if err != nil { return "", fmt.Errorf("resolve storage root symlinks: %w", err) }
+
+	stagingRoot, err := os.MkdirTemp(rootResolved, ".scene-ingest-")
+	if err != nil { return "", fmt.Errorf("create staging directory: %w", err) }
+	defer os.RemoveAll(stagingRoot)
+	stagedVersion := filepath.Join(stagingRoot, worldID, packageID, version)
+	if err := os.MkdirAll(stagedVersion, 0o750); err != nil { return "", fmt.Errorf("create staged package: %w", err) }
+
+	for name, limit := range declared {
+		if err := copyVerifiedFile(filepath.Join(sourceAbs, filepath.FromSlash(name)), filepath.Join(stagedVersion, filepath.FromSlash(name)), limit, expectedDigest(name, manifest, manifestSHA)); err != nil {
+			return "", fmt.Errorf("stage %s: %w", name, err)
+		}
+	}
+
+	finalDir := filepath.Join(rootResolved, worldID, packageID, version)
+	if _, err := os.Lstat(finalDir); err == nil { return "", errors.New("package version already exists; published versions are immutable") } else if !os.IsNotExist(err) { return "", fmt.Errorf("check package destination: %w", err) }
+	parent := filepath.Dir(finalDir)
+	if err := os.MkdirAll(parent, 0o750); err != nil { return "", fmt.Errorf("create package parent: %w", err) }
+	parentResolved, err := filepath.EvalSymlinks(parent)
+	if err != nil { return "", fmt.Errorf("resolve package parent: %w", err) }
+	rel, err := filepath.Rel(rootResolved, parentResolved)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", errors.New("package destination resolves outside storage root")
+	}
+	if err := os.Rename(stagedVersion, finalDir); err != nil { return "", fmt.Errorf("atomically publish package directory: %w", err) }
+	return manifestSHA, nil
+}
+
+func expectedDigest(name string, m manifestV1, manifestSHA string) string {
+	switch name {
+	case "scene_manifest.json": return manifestSHA
+	case m.SceneFile: return m.SceneSHA256
+	case m.CollisionFile: return m.CollisionSHA256
+	case m.HeightmapFile: return m.HeightmapSHA256
+	default: return ""
+	}
+}
+
+func copyVerifiedFile(source, destination string, max int64, expected string) error {
+	if expected == "" { return errors.New("expected SHA-256 digest is missing") }
+	in, err := os.Open(source)
+	if err != nil { return err }
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil { return err }
+	if !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > max {
+		return errors.New("source file is not regular or exceeds its size limit")
+	}
+	if err := os.MkdirAll(filepath.Dir(destination), 0o750); err != nil { return err }
+	out, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+	if err != nil { return err }
+	hash := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(out, hash), io.LimitReader(in, max+1))
+	closeErr := out.Close()
+	if copyErr != nil { return copyErr }
+	if closeErr != nil { return closeErr }
+	if written != info.Size() || written > max { return errors.New("file size changed during staging or exceeded its limit") }
+	if hex.EncodeToString(hash.Sum(nil)) != expected { return errors.New("SHA-256 digest mismatch") }
+	return nil
+}
