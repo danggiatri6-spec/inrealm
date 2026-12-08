@@ -18,6 +18,7 @@ func (s *testTicketStore) ConsumeWorldSessionTicket(_ context.Context, ticket, e
 	p,ok:=s.tickets[ticket]; if !ok || p.WorldInstanceID != expectedInstanceID { return PresencePrincipal{},ErrRuntimeTicket }; delete(s.tickets,ticket); return p,nil
 }
 func (s *testTicketStore) RenewWorldSession(context.Context, PresencePrincipal) error { return nil }
+func (s *testTicketStore) LeaveWorldSession(context.Context, string, string) error { return nil }
 
 
 func readPresence(t *testing.T, conn *websocket.Conn) PresenceEvent {
