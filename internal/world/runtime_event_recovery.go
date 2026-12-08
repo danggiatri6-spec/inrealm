@@ -103,10 +103,15 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 
 	if after > result.LatestSequence { return RuntimeEventReplay{}, ErrRuntimeAckAhead }
 	var oldest sql.NullInt64
-	if err := s.DB.QueryRowContext(ctx, `SELECT MIN(sequence) FROM world_instance_events WHERE instance_id=$1`, result.WorldInstanceID).Scan(&oldest); err != nil {
-		return RuntimeEventReplay{}, fmt.Errorf("load oldest runtime event: %w", err)
+	var retainedCount int64
+	if err := s.DB.QueryRowContext(ctx, `
+		SELECT MIN(sequence), COUNT(*)
+		FROM world_instance_events
+		WHERE instance_id=$1 AND sequence>$2 AND sequence<=$3
+	`, result.WorldInstanceID, after, result.LatestSequence).Scan(&oldest, &retainedCount); err != nil {
+		return RuntimeEventReplay{}, fmt.Errorf("load retained runtime event bounds: %w", err)
 	}
-	if result.LatestSequence > after && (!oldest.Valid || oldest.Int64 > after+1) {
+	if result.LatestSequence > after && (!oldest.Valid || oldest.Int64 != after+1 || retainedCount != result.LatestSequence-after) {
 		result.SnapshotRequired = true
 		if oldest.Valid { result.OldestSequence = oldest.Int64 }
 		return result, nil
