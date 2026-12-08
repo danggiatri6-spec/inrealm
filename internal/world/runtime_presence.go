@@ -60,8 +60,6 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 	if _, err := s.Get(ctx, userID, worldID); err != nil { return EnterWorldResult{}, ErrRuntimeAccess }
 	access, err := s.GetScenePackageAccess(ctx, userID, worldID, in.ScenePackageID)
 	if err != nil || !access.Allowed { return EnterWorldResult{}, ErrRuntimeAccess }
-	access, err := s.GetScenePackageAccess(ctx, userID, worldID, in.ScenePackageID)
-	if err != nil || !access.Allowed { return EnterWorldResult{}, ErrRuntimeAccess }
 	in.RoomKey = strings.TrimSpace(in.RoomKey)
 	if in.RoomKey == "" { in.RoomKey = "main" }
 	if len(in.RoomKey) > 64 { return EnterWorldResult{}, errors.New("room_key exceeds 64 characters") }
@@ -164,13 +162,13 @@ func (s SQLStore) ConsumeWorldSessionTicket(ctx context.Context, token, expected
 		&p.WorldInstanceID, &p.SessionID, &p.UserID)
 	if errors.Is(err, sql.ErrNoRows) { return PresencePrincipal{}, ErrRuntimeTicket }
 	if err != nil { return PresencePrincipal{}, fmt.Errorf("consume websocket ticket: %w", err) }
-	if _, err := tx.ExecContext(ctx, `UPDATE world_sessions SET last_seen_at = now(),
+	renewed, err := tx.ExecContext(ctx, `UPDATE world_sessions SET last_seen_at = now(),
 		lease_expires_at = now() + interval '90 seconds'
 		WHERE id = $1 AND instance_id = $2 AND user_id = $3
 		  AND status = 'active' AND lease_expires_at > now()`,
-		p.SessionID, p.WorldInstanceID, p.UserID); err != nil {
-		return PresencePrincipal{}, fmt.Errorf("renew world session: %w", err)
-	}
+		p.SessionID, p.WorldInstanceID, p.UserID)
+	if err != nil { return PresencePrincipal{}, fmt.Errorf("renew world session: %w", err) }
+	if count, err := renewed.RowsAffected(); err != nil { return PresencePrincipal{}, err } else if count != 1 { return PresencePrincipal{}, ErrRuntimeTicket }
 	if err := tx.Commit(); err != nil { return PresencePrincipal{}, err }
 	return p, nil
 }

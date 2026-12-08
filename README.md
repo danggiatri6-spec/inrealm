@@ -113,6 +113,7 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 - [Development roadmap](docs/ROADMAP.md)
 - [Private scene delivery v1 security contract](docs/SCENE_DELIVERY_V1.md)
 - [Private scene origin filesystem adapter](docs/PRIVATE_SCENE_ORIGIN_V1.md)
+- [Viewer HTTP/WebSocket integration protocol v1](docs/VIEWER_INTEGRATION_V1.md)
 - [ADR 0001: Modular monolith](docs/decisions/0001-modular-monolith.md)
 - [ADR 0002: PostgreSQL system of record](docs/decisions/0002-postgresql-system-of-record.md)
 

@@ -89,6 +89,9 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	}); !errors.Is(err, ErrRoomAudioRevision) { t.Fatalf("stale room audio revision must conflict: %v", err) }
 
 
+	if _, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket, "22222222-2222-4222-8222-222222222222"); !errors.Is(err, ErrRuntimeTicket) {
+		t.Fatalf("ticket must not be consumable on a different instance: %v", err)
+	}
 	one, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket, first.WorldInstanceID)
 	if err != nil { t.Fatalf("consume first websocket ticket: %v", err) }
 	two, err := store.ConsumeWorldSessionTicket(ctx, second.WSTicket, second.WorldInstanceID)
