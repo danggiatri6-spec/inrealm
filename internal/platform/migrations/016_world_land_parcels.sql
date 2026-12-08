@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS world_land_regions (
     region_x INTEGER NOT NULL,
     region_y INTEGER NOT NULL,
     revision BIGINT NOT NULL DEFAULT 1 CHECK (revision > 0),
-    land_impact_capacity BIGINT NOT NULL DEFAULT 15000 CHECK (land_impact_capacity > 0),
+    land_impact_capacity BIGINT NOT NULL DEFAULT 22500 CHECK (land_impact_capacity > 0),
     object_bonus NUMERIC(4,3) NOT NULL DEFAULT 1.000 CHECK (object_bonus >= 1.000 AND object_bonus <= 10.000),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
