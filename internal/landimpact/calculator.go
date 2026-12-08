@@ -33,6 +33,9 @@ func Calculate(input Input) (Result, error) {
 	}
 	if input.RootPhysicsShape == "" {
 		input.RootPhysicsShape = PhysicsShapePrim
+		if input.PrimCount == 1 {
+			input.RootPhysicsShape = input.PhysicsShape
+		}
 	}
 	if input.RootPhysicsShape != PhysicsShapePrim && input.RootPhysicsShape != PhysicsShapeConvexHull {
 		return Result{}, fmt.Errorf("%w: root prim must use Prim or Convex Hull physics", ErrInvalidInput)
