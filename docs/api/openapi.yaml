@@ -388,10 +388,32 @@ paths:
           description: External identity is already linked
         "503":
           description: Identity linking is not configured
+  /api/v1/me/scene-deployments:
+    get:
+      summary: List SL Scene deployments created by the authenticated user
+      description: Returns the caller's own Skybox registrations, including the selected package and exact SL Grid/Region/XYZ volume. The list remains available to manage or remove a deployment even if its package entitlement later expires.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: User-owned SL Scene deployments
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SkyboxBinding"
+        "401":
+          description: Authentication required
   /api/v1/skyboxes/resolve:
     get:
       summary: Resolve the registered Skybox volume containing an SL avatar position
-      description: Requires an InRealm bearer token. The exact grid, region UUID and region handle plus region-local XYZ position must match one active binding. World visibility/membership and scene-package entitlement are checked for the authenticated principal. Overlapping matches fail closed.
+      description: Requires an InRealm bearer token. The exact grid, region UUID and region handle plus region-local XYZ position must match one active binding. The authenticated principal must have access to the exact published Scene Package; package purchase does not grant access to the publisher's private World. Overlapping matches fail closed.
       security:
         - bearerAuth: []
         - developmentUserHeader: []
@@ -440,7 +462,7 @@ paths:
         schema: { type: string, format: uuid }
     post:
       summary: Register a Skybox volume for a published InRealm scene package
-      description: Only the world owner or admin may register. The world must be active and the selected scene package must be published in the same world. SL coordinates are region-local metres; X/Y bounds are within 256m and max bounds are exclusive.
+      description: The world owner/admin or a user with an active entitlement to the exact published Scene Package may register their own SL deployment. The world must be active and the package must belong to that world. SL coordinates are region-local metres; X/Y bounds are within 256m and max bounds are exclusive.
       security:
         - bearerAuth: []
         - developmentUserHeader: []
@@ -481,7 +503,7 @@ paths:
           description: This Skybox object is already registered on the grid
     delete:
       summary: Remove a Skybox binding
-      description: Only the world owner or admin may remove a binding. The world and scene package are not deleted.
+      description: The user who created the deployment or the world owner/admin may remove the binding. The world and scene package are not deleted.
       security:
         - bearerAuth: []
         - developmentUserHeader: []
@@ -1574,11 +1596,12 @@ components:
           format: date-time
     SkyboxBinding:
       type: object
-      required: [id, skybox_id, world_id, scene_package_id, room_key, grid_id, region_id, region_handle, min_x, min_y, min_z, max_x, max_y, max_z, revision, active, created_at, updated_at]
+      required: [id, skybox_id, world_id, created_by_user_id, scene_package_id, room_key, grid_id, region_id, region_handle, min_x, min_y, min_z, max_x, max_y, max_z, revision, active, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         skybox_id: { type: string, format: uuid }
         world_id: { type: string, format: uuid }
+        created_by_user_id: { type: string, format: uuid }
         scene_package_id: { type: string, format: uuid }
         room_key: { type: string }
         grid_id: { type: string }
