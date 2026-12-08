@@ -83,7 +83,9 @@ func validateCreatorSceneDocument(document json.RawMessage) (string, error) {
 	if raw, ok := object["schema_version"]; !ok || json.Unmarshal(raw, &schemaVersion) != nil {
 		return "", errors.New("document.schema_version is required and must be a string")
 	}
-	schemaVersion = strings.TrimSpace(schemaVersion)
+	if schemaVersion != strings.TrimSpace(schemaVersion) {
+		return "", errors.New("document.schema_version must not contain surrounding whitespace")
+	}
 	if schemaVersion == "" || len(schemaVersion) > 32 {
 		return "", errors.New("document.schema_version must be 1 to 32 characters")
 	}
