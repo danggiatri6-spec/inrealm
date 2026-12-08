@@ -35,7 +35,7 @@ func (f *fakeLandRegionStore) AllocateLandCells(_ context.Context, _ string, wor
 	return f.mutationResult, f.mutationErr
 }
 
-func landTestHandler(store LandRegionStore) http.Handler {
+func landTestHandler(store LandMutationStore) http.Handler {
 	mux := http.NewServeMux()
 	LandHandler{Store: store}.Register(mux, identity.Authenticator{Resolver: testResolver{}})
 	return mux
@@ -91,4 +91,24 @@ func TestValidateLandMutationCellsRejectsInvalidInput(t *testing.T) {
 			}
 		})
 	}
+}
+
+ 
+func TestCreateLandParcelRoute(t *testing.T) {
+	store := &fakeLandRegionStore{mutationResult: LandMutationResult{Revision:2,ParcelID:"223e4567-e89b-42d3-a456-426614174000"}}
+	body := `{"expected_revision":1,"name":"Garden","description":"Courtyard","cells":[{"cell_x":1,"cell_y":2}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/worlds/123e4567-e89b-42d3-a456-426614174000/land/regions/-1/3/parcels", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	landTestHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated { t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String()) }
+	if store.regionX != -1 || store.regionY != 3 { t.Fatalf("unexpected coordinates: %d,%d", store.regionX, store.regionY) }
+}
+
+func TestAllocateLandCellsMapsStaleRevisionToConflict(t *testing.T) {
+	store := &fakeLandRegionStore{mutationErr: ErrLandRevisionConflict}
+	body := `{"expected_revision":2,"parcel_id":"223e4567-e89b-42d3-a456-426614174000","cells":[{"cell_x":1,"cell_y":2}]}`
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/worlds/123e4567-e89b-42d3-a456-426614174000/land/regions/0/0/allocation", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	landTestHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict { t.Fatalf("expected 409, got %d: %s", rec.Code, rec.Body.String()) }
 }
