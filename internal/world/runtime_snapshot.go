@@ -160,7 +160,7 @@ func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID 
 		SET snapshot_payload=EXCLUDED.snapshot_payload,
 		    payload_sha256=EXCLUDED.payload_sha256
 		RETURNING id::text,instance_id::text,through_sequence,snapshot_format_version,
-		          snapshot_payload,payload_sha256,created_at
+		          snapshot_payload::text,payload_sha256,created_at
 	`, instanceID, through, runtimeSnapshotFormatVersion, encoded, checksum).Scan(
 		&snapshot.ID, &snapshot.WorldInstanceID, &snapshot.ThroughSequence,
 		&snapshot.SnapshotFormatVersion, &snapshot.SnapshotPayload, &snapshot.PayloadSHA256, &snapshot.CreatedAt)
