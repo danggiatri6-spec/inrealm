@@ -30,7 +30,7 @@ func (f *fakeSceneClaimStore) ListClaimedScenes(_ context.Context, userID string
 func TestSceneClaimRedeemUsesAuthenticatedPrincipal(t *testing.T) {
 	store := &fakeSceneClaimStore{}
 	mux := http.NewServeMux()
-	auth := identity.Authenticator{Resolver: identity.DevHeaderResolver{}}
+	auth := identity.Authenticator{Resolver: testResolver{}}
 	SceneClaimsHandler{Store: store}.Register(mux, auth)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/scene-claims/redeem", strings.NewReader(`{"key":"IRSC-ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRST"}`))
 	req.Header.Set("X-Dev-User-ID", "authenticated-user")
@@ -44,7 +44,7 @@ func TestSceneClaimRedeemUsesAuthenticatedPrincipal(t *testing.T) {
 func TestSceneClaimRedeemRejectsUnavailableKey(t *testing.T) {
 	store := &fakeSceneClaimStore{err: ErrSceneClaimUnavailable}
 	mux := http.NewServeMux()
-	auth := identity.Authenticator{Resolver: identity.DevHeaderResolver{}}
+	auth := identity.Authenticator{Resolver: testResolver{}}
 	SceneClaimsHandler{Store: store}.Register(mux, auth)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/scene-claims/redeem", strings.NewReader(`{"key":"IRSC-ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVWXYZ2345"}`))
 	req.Header.Set("X-Dev-User-ID", "authenticated-user")
@@ -56,7 +56,7 @@ func TestSceneClaimRedeemRejectsUnavailableKey(t *testing.T) {
 func TestSceneClaimRedeemRejectsMalformedKey(t *testing.T) {
 	store := &fakeSceneClaimStore{}
 	mux := http.NewServeMux()
-	auth := identity.Authenticator{Resolver: identity.DevHeaderResolver{}}
+	auth := identity.Authenticator{Resolver: testResolver{}}
 	SceneClaimsHandler{Store: store}.Register(mux, auth)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/scene-claims/redeem", strings.NewReader(`{"key":"not-a-key"}`))
 	req.Header.Set("X-Dev-User-ID", "authenticated-user")
@@ -69,7 +69,7 @@ func TestSceneClaimRedeemRejectsMalformedKey(t *testing.T) {
 func TestMyScenesListsOnlyAuthenticatedUser(t *testing.T) {
 	store := &fakeSceneClaimStore{items: []ClaimedScene{{Name: "Forest"}}}
 	mux := http.NewServeMux()
-	auth := identity.Authenticator{Resolver: identity.DevHeaderResolver{}}
+	auth := identity.Authenticator{Resolver: testResolver{}}
 	SceneClaimsHandler{Store: store}.Register(mux, auth)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/me/scenes", nil)
 	req.Header.Set("X-Dev-User-ID", "scene-owner")
