@@ -225,9 +225,7 @@ func (s SQLStore) createRuntimeSnapshot(ctx context.Context, userID, instanceID 
 }
 
 func (s SQLStore) GetLatestRuntimeSnapshot(ctx context.Context, sessionID, userID string) (RuntimeSnapshot, error) {
-	var snapshot RuntimeSnapshot
-	var canonicalStoredPayload string
-	err := s.DB.QueryRowContext(ctx, `
+	rows, err := s.DB.QueryContext(ctx, `
 		SELECT snap.id::text,snap.instance_id::text,snap.through_sequence,
 		       snap.snapshot_format_version,snap.snapshot_payload::text,snap.payload_sha256,snap.created_at
 		FROM world_instance_snapshots snap
@@ -235,17 +233,28 @@ func (s SQLStore) GetLatestRuntimeSnapshot(ctx context.Context, sessionID, userI
 		JOIN world_instances i ON i.id=snap.instance_id
 		WHERE ws.id=$1 AND ws.user_id=$2 AND ws.status='active'
 		  AND ws.lease_expires_at>now() AND i.status='running'
-		ORDER BY snap.through_sequence DESC LIMIT 1
-	`, sessionID, userID).Scan(&snapshot.ID, &snapshot.WorldInstanceID, &snapshot.ThroughSequence,
-		&snapshot.SnapshotFormatVersion, &canonicalStoredPayload, &snapshot.PayloadSHA256, &snapshot.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) { return RuntimeSnapshot{}, ErrRuntimeSnapshotNotFound }
-	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("read latest runtime snapshot: %w", err) }
-	snapshot.SnapshotPayload = json.RawMessage(canonicalStoredPayload)
-	sum := sha256.Sum256(snapshot.SnapshotPayload)
-	if hex.EncodeToString(sum[:]) != snapshot.PayloadSHA256 {
-		return RuntimeSnapshot{}, errors.New("runtime snapshot checksum mismatch")
+		ORDER BY snap.through_sequence DESC
+	`, sessionID, userID)
+	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("query runtime snapshots: %w", err) }
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		found = true
+		var snapshot RuntimeSnapshot
+		var canonicalStoredPayload string
+		if err := rows.Scan(&snapshot.ID, &snapshot.WorldInstanceID, &snapshot.ThroughSequence,
+			&snapshot.SnapshotFormatVersion, &canonicalStoredPayload, &snapshot.PayloadSHA256, &snapshot.CreatedAt); err != nil {
+			return RuntimeSnapshot{}, fmt.Errorf("scan runtime snapshot: %w", err)
+		}
+		snapshot.SnapshotPayload = json.RawMessage(canonicalStoredPayload)
+		sum := sha256.Sum256(snapshot.SnapshotPayload)
+		if hex.EncodeToString(sum[:]) != snapshot.PayloadSHA256 { continue }
+		if err := rows.Err(); err != nil { return RuntimeSnapshot{}, fmt.Errorf("iterate runtime snapshots: %w", err) }
+		return snapshot, nil
 	}
-	return snapshot, nil
+	if err := rows.Err(); err != nil { return RuntimeSnapshot{}, fmt.Errorf("iterate runtime snapshots: %w", err) }
+	if !found { return RuntimeSnapshot{}, ErrRuntimeSnapshotNotFound }
+	return RuntimeSnapshot{}, errors.New("no checksum-valid runtime snapshot is available")
 }
 
 func (h RuntimeHandler) registerRuntimeSnapshots(mux *http.ServeMux, auth identity.Authenticator) {
