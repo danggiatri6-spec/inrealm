@@ -342,6 +342,7 @@ func (h EntityHandler) Register(mux *http.ServeMux, auth identity.Authenticator)
 	mux.Handle("POST /api/v1/instances/{instanceID}/entities",auth.Middleware(http.HandlerFunc(h.create)))
 	mux.Handle("PATCH /api/v1/instances/{instanceID}/entities/{entityID}",auth.Middleware(http.HandlerFunc(h.update)))
 	mux.Handle("DELETE /api/v1/instances/{instanceID}/entities/{entityID}",auth.Middleware(http.HandlerFunc(h.delete)))
+	mux.Handle("GET /api/v1/instances/{instanceID}/entity-events",auth.Middleware(http.HandlerFunc(h.replay)))
 }
 
 func (h EntityHandler) replay(w http.ResponseWriter, r *http.Request) {
