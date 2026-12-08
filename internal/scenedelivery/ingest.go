@@ -3,6 +3,7 @@ package scenedelivery
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -39,8 +40,10 @@ func IngestPackage(sourceDir, storageRoot, worldID, packageID, version string) (
 	manifestDigest := sha256.Sum256(manifestBytes)
 	manifestSHA := hex.EncodeToString(manifestDigest[:])
 
+	var manifestHeader struct { SceneID string `json:"scene_id"` }
+	if err := json.Unmarshal(manifestBytes, &manifestHeader); err != nil { return "", fmt.Errorf("decode scene manifest header: %w", err) }
 	claims := world.SceneDownloadGrantClaims{
-		WorldID: worldID, PackageID: packageID, Version: version,
+		WorldID: worldID, PackageID: packageID, SceneID: manifestHeader.SceneID, Version: version,
 		ManifestSHA256: manifestSHA, Scope: "scene-package:read",
 	}
 	manifest, err := decodeManifest(manifestBytes, claims)
