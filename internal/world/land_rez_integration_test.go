@@ -112,5 +112,15 @@ func TestSQLLandStoreRezEnforcesParcelOwnerAndRegionBudgets(t *testing.T) {
 		t.Fatalf("count rez events: %v",err)
 	}
 	if eventCount!=2 { t.Fatalf("rez event count=%d, want 2",eventCount) }
+	var createdCount,deletedCount int
+	if err:=db.QueryRowContext(ctx,`SELECT count(*) FILTER (WHERE event_type='entity.created'),
+		count(*) FILTER (WHERE event_type='entity.deleted')
+		FROM world_instance_events WHERE instance_id=$1`,entry.WorldInstanceID).Scan(&createdCount,&deletedCount);err!=nil {
+		t.Fatalf("count linked entity lifecycle events: %v",err)
+	}
+	if createdCount!=2 || deletedCount!=1 { t.Fatalf("unexpected entity lifecycle events: created=%d deleted=%d",createdCount,deletedCount) }
+	visible,err:=worldStore.ListEntities(ctx,ownerID,entry.WorldInstanceID)
+	if err!=nil { t.Fatalf("list visible runtime entities: %v",err) }
+	if len(visible)!=1 { t.Fatalf("expected one visible entity after rez/delete/rez, got %d",len(visible)) }
 }
 
