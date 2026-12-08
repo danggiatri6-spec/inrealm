@@ -51,30 +51,31 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [ ] World invitations with scoped, expiring and revocable tokens.
 - [ ] Capability vocabulary and policy versioning.
 
-## M2 — Sessions and presence
+## M2 — Shared world entry and presence (first-release critical path)
 - [x] First-party opaque session storage foundation: cryptographically random bearer token, SHA-256 digest at rest, expiry checks, revoked-session rejection and active-user check.
-- [x] Connect OAuth authorization-code callback to first-party session issuance and expose authenticated session creation.
-- [x] Logout/revocation endpoint.
-- [x] Refresh-token rotation and replay detection; reuse revokes the token family and its access session.
-- [x] Session listing, per-device revocation and revoke-other-sessions.
-- [ ] Enter/leave world workflow.
-- [ ] Presence leases and disconnect cleanup.
-- [ ] World-instance membership and reconnect rules.
+- [x] OAuth callback session issuance, logout/revocation, refresh rotation/replay detection and per-device session management.
+- [ ] Enter/leave workflow resolving users by (world_id, room_key) to the same shared instance.
+- [ ] Single-use, scoped WebSocket ticket and authenticated realtime connection.
+- [ ] Presence leases, disconnect cleanup, reconnect and session resumption.
+- [ ] Runtime ownership lease and epoch fencing.
 
-## M3 — Authoritative world runtime
-- [ ] World-instance lifecycle.
-- [ ] Entity identity and component/state model.
-- [ ] Server-validated movement and interaction commands.
-- [ ] Object create/edit/delete authorization.
-- [ ] Durable entity persistence and recovery.
-- [ ] Snapshot and delta resynchronization.
+## M3 — Authoritative movement and object editing (first-release critical path)
+- [ ] Versioned scene collision artifact usable by both Viewer and server.
+- [ ] Kinematic movement simulation, input sequence validation, speed/bounds/collision checks and authoritative correction.
+- [ ] Entity identity, transform/component schema and capability checks.
+- [ ] Create, transform preview/commit, property patch, delete and idempotent operation handling.
+- [ ] Durable entity mutation + revision + event transaction; tombstones and audit.
+- [ ] Checkpoints, snapshots, event replay and sleep/wake recovery.
 
-## M4 — Realtime replication
-- [ ] Versioned WebSocket protocol.
-- [ ] Connection authentication and backpressure.
-- [ ] Interest management by world, region and spatial cell.
-- [ ] AOI subscription and entity visibility policy.
-- [ ] Multi-client integration tests and load baselines.
+## M4 — Realtime multiplayer replication (first-release critical path)
+- [ ] Versioned WebSocket v1 protocol and strict message validation.
+- [ ] Presence, authoritative movement state, entity events and snapshot/delta resync.
+- [ ] Bounded queues, backpressure, reconnect and runtime-epoch resync.
+- [ ] Spatial-cell AOI and permission-aware filtering.
+- [ ] Two-or-more-client integration tests covering movement, editing, room audio, unauthorized commands, reconnect and restart.
+- [ ] Shared room-audio state read/write with revision checks and WebSocket broadcast; Viewer loads HTTPS media directly.
+
+M2, M3 and M4 are one required first-release vertical slice. Do not defer one of the three core capabilities to a later product release.
 
 ## M5 — Assets and creator workflows
 - [ ] Asset metadata, ownership and permissions.
