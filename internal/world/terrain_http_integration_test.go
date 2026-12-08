@@ -158,7 +158,7 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 	req, err := http.NewRequest(http.MethodPut,
 		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/chunks/-3/4", strings.NewReader(body))
 	if err != nil { t.Fatalf("create terrain PUT request: %v", err) }
-	response, err = serverA.Client().Do(req)
+	response, err := serverA.Client().Do(req)
 	if err != nil { t.Fatalf("send terrain PUT: %v", err) }
 	responseBody, _ := io.ReadAll(response.Body)
 	_ = response.Body.Close()
