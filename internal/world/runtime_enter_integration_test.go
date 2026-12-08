@@ -150,4 +150,25 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	if err := store.RenewWorldSession(ctx, one); !errors.Is(err, ErrRuntimeSessionExpired) {
 		t.Fatalf("expired session must not be renewed, got %v", err)
 	}
+
+	// Leaving is authenticated, idempotent, and revokes unused websocket tickets.
+	leaveEntry, err := store.EnterWorld(ctx, visitorID, w.ID, input)
+	if err != nil { t.Fatalf("re-enter before leave test: %v", err) }
+	if err := store.LeaveWorldSession(ctx, leaveEntry.SessionID, ownerID); !errors.Is(err, ErrRuntimeAccess) {
+		t.Fatalf("another user must not leave this session, got %v", err)
+	}
+	if err := store.LeaveWorldSession(ctx, leaveEntry.SessionID, visitorID); err != nil {
+		t.Fatalf("leave own world session: %v", err)
+	}
+	if err := store.LeaveWorldSession(ctx, leaveEntry.SessionID, visitorID); err != nil {
+		t.Fatalf("repeated leave should be idempotent: %v", err)
+	}
+	if _, err := store.ConsumeWorldSessionTicket(ctx, leaveEntry.WSTicket, leaveEntry.WorldInstanceID); !errors.Is(err, ErrRuntimeTicket) {
+		t.Fatalf("leave must revoke outstanding websocket ticket, got %v", err)
+	}
+	var leftStatus string
+	if err := db.QueryRowContext(ctx, `SELECT status FROM world_sessions WHERE id = $1`, leaveEntry.SessionID).Scan(&leftStatus); err != nil {
+		t.Fatalf("read left session status: %v", err)
+	}
+	if leftStatus != "left" { t.Fatalf("expected left session status, got %q", leftStatus) }
 }
