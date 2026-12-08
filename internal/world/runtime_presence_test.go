@@ -318,3 +318,34 @@ func TestPresenceHubDisconnectSessionBroadcastsLeave(t *testing.T) {
  hub.disconnectSession("session-b")
  if e:=readPresence(t,a);e.Type!="presence.left"||e.UserID!="user-b"{t.Fatalf("client A did not receive presence.left after session disconnect: %+v",e)}
 }
+
+func TestAvatarStateAcceptsFlyMotionState(t *testing.T) {
+	principal := PresencePrincipal{
+		WorldInstanceID: "11111111-1111-4111-8111-111111111111",
+		SessionID:       "session-fly",
+		UserID:          "user-fly",
+	}
+	input := AvatarStateInput{
+		ProtocolVersion: runtimeProtocolVersion,
+		Type:            "avatar.state",
+		Sequence:        1,
+		Position:        [3]float64{0, 0, 1},
+		Rotation:        [4]float64{0, 0, 0, 1},
+		MotionState:     "fly",
+		Grounded:        false,
+	}
+	event, valid := validateAvatarState(input, principal, 0, [3]float64{}, false, time.Time{}, time.Now())
+	if !valid {
+		t.Fatal("server rejected a valid flight avatar state")
+	}
+	var payload struct {
+		MotionState string `json:"motion_state"`
+		Grounded    bool   `json:"grounded"`
+	}
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		t.Fatalf("decode flight payload: %v", err)
+	}
+	if payload.MotionState != "fly" || payload.Grounded {
+		t.Fatalf("unexpected flight payload: %+v", payload)
+	}
+}
