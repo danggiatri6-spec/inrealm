@@ -30,6 +30,34 @@ func TestKinematicControllerCanStandWhenClear(t *testing.T) {
 	}
 }
 
+func TestKinematicControllerDoesNotMoveDeeperIntoOverlappingWall(t *testing.T) {
+	c := newTestController(t)
+	c.Reset(RuntimeVector3{X: 0.8}, 0)
+	c.SetColliders([]RuntimeAABB{{
+		Min: RuntimeVector3{X: 1, Y: -1, Z: 0},
+		Max: RuntimeVector3{X: 2, Y: 1, Z: 3},
+	}})
+	before := c.State().Position.X
+	c.Step(MovementIntent{MoveY: 1})
+	if got := c.State().Position.X; got > before {
+		t.Fatalf("avatar moved deeper into overlapping wall: before=%v after=%v", before, got)
+	}
+}
+
+func TestKinematicControllerCanEscapeOverlappingWall(t *testing.T) {
+	c := newTestController(t)
+	c.Reset(RuntimeVector3{X: 0.8}, 0)
+	c.SetColliders([]RuntimeAABB{{
+		Min: RuntimeVector3{X: 1, Y: -1, Z: 0},
+		Max: RuntimeVector3{X: 2, Y: 1, Z: 3},
+	}})
+	before := c.State().Position.X
+	c.Step(MovementIntent{MoveY: -1})
+	if got := c.State().Position.X; got >= before {
+		t.Fatalf("avatar could not move out of overlapping wall: before=%v after=%v", before, got)
+	}
+}
+
 func TestKinematicControllerSprintsAtConfiguredSpeed(t *testing.T) {
 	c := newTestController(t)
 	for i := 0; i < RuntimeSimulationHz; i++ {
