@@ -516,13 +516,26 @@ func (h *PresenceHub) publishRemoteTransient(event PresenceEvent) {
 func (h *PresenceHub) localSnapshotEvents(instanceID string) []PresenceEvent {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	events := make([]PresenceEvent, 0, len(h.instances[instanceID])+len(h.avatarStates[instanceID]))
-	for _, member := range h.instances[instanceID] {
+	return h.localSnapshotEventsLocked(instanceID)
+}
+
+func (h *PresenceHub) localSnapshotEventsAll() []PresenceEvent {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var events []PresenceEvent
+	for instanceID := range h.instances { events = append(events, h.localSnapshotEventsLocked(instanceID)...)}
+	return events
+}
+
+func (h *PresenceHub) localSnapshotEventsLocked(instanceID string) []PresenceEvent {
+	members := h.instances[instanceID]
+	events := make([]PresenceEvent, 0, len(members)*2)
+	for sessionID, member := range members {
 		lastSeen := member.lastSeenAt
 		if lastSeen.IsZero() { lastSeen = member.joinedAt }
 		events = append(events, PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:instanceID, SessionID:member.principal.SessionID, UserID:member.principal.UserID, At:lastSeen})
+		if state, ok := h.avatarStates[instanceID][sessionID]; ok { events = append(events, state) }
 	}
-	for _, state := range h.avatarStates[instanceID] { events = append(events, state) }
 	return events
 }
 
