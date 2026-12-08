@@ -32,13 +32,43 @@ type RuntimeEventRetentionWatermark struct {
 // deletion unsafe. Expired sessions are excluded because they must recover from
 // a stored snapshot or authoritative-state hydration on their next World Enter.
 func (s SQLStore) RuntimeEventRetentionWatermarks(ctx context.Context) ([]RuntimeEventRetentionWatermark, error) {
+	// The diagnostic watermark must use the same integrity rule as the
+	// destructive prune path. A newest-but-corrupt snapshot is not a recovery
+	// barrier; fall back to the newest checksum-valid retained checkpoint.
+	snapshotRows, err := s.DB.QueryContext(ctx, `
+		SELECT instance_id::text, through_sequence, snapshot_payload::text, payload_sha256
+		FROM world_instance_snapshots
+		ORDER BY instance_id, through_sequence DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("query runtime snapshots for retention watermarks: %w", err)
+	}
+	validSnapshots := make(map[string]int64)
+	for snapshotRows.Next() {
+		var instanceID, payload, checksum string
+		var sequence int64
+		if err := snapshotRows.Scan(&instanceID, &sequence, &payload, &checksum); err != nil {
+			_ = snapshotRows.Close()
+			return nil, fmt.Errorf("scan runtime snapshot for retention watermark: %w", err)
+		}
+		if _, alreadyFound := validSnapshots[instanceID]; alreadyFound {
+			continue
+		}
+		sum := sha256.Sum256([]byte(payload))
+		if hex.EncodeToString(sum[:]) == checksum {
+			validSnapshots[instanceID] = sequence
+		}
+	}
+	if err := snapshotRows.Err(); err != nil {
+		_ = snapshotRows.Close()
+		return nil, fmt.Errorf("iterate runtime snapshots for retention watermarks: %w", err)
+	}
+	if err := snapshotRows.Close(); err != nil {
+		return nil, fmt.Errorf("close runtime snapshot watermark rows: %w", err)
+	}
+
 	rows, err := s.DB.QueryContext(ctx, `
-		WITH latest_snapshots AS (
-			SELECT instance_id, MAX(through_sequence) AS sequence
-			FROM world_instance_snapshots
-			GROUP BY instance_id
-		),
-		active_session_acks AS (
+		WITH active_session_acks AS (
 			SELECT instance_id, MIN(last_ack_server_sequence) AS sequence
 			FROM world_sessions
 			WHERE status IN ('active','suspended') AND lease_expires_at > now()
@@ -50,13 +80,9 @@ func (s SQLStore) RuntimeEventRetentionWatermarks(ctx context.Context) ([]Runtim
 			GROUP BY instance_id
 		)
 		SELECT i.id::text, i.last_event_sequence,
-		       COALESCE(s.sequence,0),
 		       COALESCE(a.sequence,i.last_event_sequence),
-		       COALESCE(d.sequence,0),
-		       LEAST(i.last_event_sequence, COALESCE(s.sequence,0),
-		             COALESCE(a.sequence,i.last_event_sequence), COALESCE(d.sequence,0))
+		       COALESCE(d.sequence,0)
 		FROM world_instances i
-		LEFT JOIN latest_snapshots s ON s.instance_id=i.id
 		LEFT JOIN active_session_acks a ON a.instance_id=i.id
 		LEFT JOIN dispatcher_cursors d ON d.instance_id=i.id
 		ORDER BY i.id
@@ -70,9 +96,19 @@ func (s SQLStore) RuntimeEventRetentionWatermarks(ctx context.Context) ([]Runtim
 	for rows.Next() {
 		var item RuntimeEventRetentionWatermark
 		if err := rows.Scan(&item.WorldInstanceID, &item.LatestSequence,
-			&item.LatestSnapshotSequence, &item.ActiveSessionAck,
-			&item.DispatcherCursor, &item.SafeThroughSequence); err != nil {
+			&item.ActiveSessionAck, &item.DispatcherCursor); err != nil {
 			return nil, fmt.Errorf("scan runtime event retention watermark: %w", err)
+		}
+		item.LatestSnapshotSequence = validSnapshots[item.WorldInstanceID]
+		item.SafeThroughSequence = item.LatestSequence
+		if item.LatestSnapshotSequence < item.SafeThroughSequence {
+			item.SafeThroughSequence = item.LatestSnapshotSequence
+		}
+		if item.ActiveSessionAck < item.SafeThroughSequence {
+			item.SafeThroughSequence = item.ActiveSessionAck
+		}
+		if item.DispatcherCursor < item.SafeThroughSequence {
+			item.SafeThroughSequence = item.DispatcherCursor
 		}
 		result = append(result, item)
 	}
