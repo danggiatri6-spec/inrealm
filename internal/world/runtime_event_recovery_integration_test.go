@@ -97,6 +97,25 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 		t.Fatalf("loaded snapshot differs from created snapshot: %+v", loadedSnapshot)
 	}
 
+	// The scheduled path only writes a checkpoint after the configured event
+	// delta is reached, then suppresses redundant checkpoints at the same seq.
+	snapshotTx, err := db.BeginTx(ctx, nil)
+	if err != nil { t.Fatalf("begin scheduled snapshot event: %v", err) }
+	scheduledSequence, err := nextEntitySequence(ctx, snapshotTx, entry.WorldInstanceID)
+	if err != nil { _ = snapshotTx.Rollback(); t.Fatalf("allocate scheduled snapshot event: %v", err) }
+	if _, err := snapshotTx.ExecContext(ctx, `INSERT INTO world_instance_events(instance_id,sequence,event_type,payload)
+		VALUES($1,$2,'test.snapshot.scheduler','{}'::jsonb)`, entry.WorldInstanceID, scheduledSequence); err != nil {
+		_ = snapshotTx.Rollback(); t.Fatalf("insert scheduled snapshot event: %v", err)
+	}
+	if err := snapshotTx.Commit(); err != nil { t.Fatalf("commit scheduled snapshot event: %v", err) }
+	scheduledSnapshot, created, err := store.CreateScheduledRuntimeSnapshot(ctx, entry.WorldInstanceID, 1)
+	if err != nil || !created { t.Fatalf("scheduled snapshot should be created: created=%v err=%v", created, err) }
+	if scheduledSnapshot.ThroughSequence != scheduledSequence { t.Fatalf("scheduled snapshot sequence=%d want %d", scheduledSnapshot.ThroughSequence, scheduledSequence) }
+	if _, created, err := store.CreateScheduledRuntimeSnapshot(ctx, entry.WorldInstanceID, 1); err != nil || created {
+		t.Fatalf("scheduler must not duplicate a checkpoint without new events: created=%v err=%v", created, err)
+	}
+	snapshot = scheduledSnapshot
+
 	// A retention gap must stop replay rather than silently returning a partial
 	// stream that could leave the Viewer with an inconsistent state.
 	if _, err := db.ExecContext(ctx, `DELETE FROM world_instance_events WHERE instance_id=$1 AND sequence=1`, entry.WorldInstanceID); err != nil {
