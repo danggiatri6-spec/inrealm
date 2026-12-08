@@ -3,6 +3,7 @@ package world
 import (
 	"context"
 	"errors"
+	"encoding/json"
 	"fmt"
 	"os"
 	"testing"
