@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS creator_scene_project_revisions (
     document JSONB NOT NULL CHECK (
         jsonb_typeof(document) = 'object'
         AND jsonb_typeof(document->'schema_version') = 'string'
+        AND document->>'schema_version' = schema_version
         AND octet_length(document::text) <= 1048576
     ),
     created_by UUID NOT NULL REFERENCES users(id),
