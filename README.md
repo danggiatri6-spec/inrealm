@@ -58,7 +58,7 @@ For local API requests, provide a pre-existing users.id value in the X-InRealm-D
 - PATCH /api/v1/worlds/{worldID}/scenes/{packageID} — world owner disables or republishes an immutable scene version.
 - GET /api/v1/worlds/{worldID}/scenes/{packageID}/access — evaluate whether the authenticated user may access a published package.
 - POST /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements — world owner grants or renews an administrative user entitlement.
-- DELETE /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements/{userID} — revoke a world-owner-issued entitlement.
+- DELETE /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements/{userID} — revoke a world-owner-issued entitlement.\n- PUT /api/v1/worlds/{worldID}/plans/{planCode}/scene-packages — world owner replaces a subscription plan's scene-package allowlist; active subscriptions are reconciled transactionally.
 
 Example create request:
 
