@@ -110,7 +110,7 @@ Each event has a common envelope:
 }
 ~~~
 
-Relevant event types: presence.joined, presence.left, avatar.state, room.audio.state, session.heartbeat.ack and command.rejected.
+Relevant event types: presence.joined, presence.left, avatar.state, room.audio.state, session.heartbeat.ack, session.ack.ack and command.rejected. Durable event sequence values are monotonic per instance; ACK only the highest contiguous sequence the client has fully applied. Duplicate delivery is possible and clients must deduplicate by (world_instance_id, sequence).
 
 For audio synchronization, seek_ms is the cursor at updated_at. When playing=true, clients advance the cursor using server time. Volume is normalized to 0.0–1.0. The Viewer fetches/plays the HTTPS media URL directly; InRealm does not fetch, proxy or transcode it.
 
@@ -130,5 +130,5 @@ To reconnect after a transport interruption, call:
 
 `POST /api/v1/world-sessions/{sessionID}/resume`
 
-Resume retains the original session and instance, requires the same authenticated user and a still-valid lease, revokes any older unused WebSocket tickets, and returns a fresh single-use ticket plus the latest checkpoint (if one exists). Connect to the returned `realtime_path` using the new ticket. A session whose lease has expired, or one that has been left/revoked, cannot be revived; the Viewer must perform a new World Enter flow instead. Resume does not create a new session.
+Resume retains the original session and instance, requires the same authenticated user and a still-valid lease, revokes any older unused WebSocket tickets, and returns a fresh single-use ticket plus the latest checkpoint (if one exists). Connect to the returned `realtime_path` using the new ticket. A session whose lease has expired, or one that has been left/revoked, cannot be revived; the Viewer must perform a new World Enter flow instead. Resume does not create a new session. The client may replay missed durable events with GET /api/v1/world-sessions/{sessionID}/events?after_sequence={lastAppliedSequence}; responses are paginated (default 100, maximum 500). Persist the client’s highest contiguous applied sequence and send it using the WebSocket session.ack frame (or POST /api/v1/world-sessions/{sessionID}/ack while disconnected). If the server reports snapshot_required, do not apply a partial replay: rehydrate authoritative state using the entity list, room-audio state and terrain chunk GET APIs, then resume from the returned latest_sequence.
 
