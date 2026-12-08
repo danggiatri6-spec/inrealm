@@ -1,6 +1,7 @@
 package scenedelivery
 
 import (
+	"context"
 	"crypto/ed25519"
 	"errors"
 	"crypto/rand"
