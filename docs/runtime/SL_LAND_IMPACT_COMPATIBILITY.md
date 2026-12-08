@@ -97,3 +97,42 @@ The calculator should be versioned so later SL rule changes do not silently rewr
 - Using GPU render cost as a substitute for SL Download Weight.
 - A separate proprietary user-facing InRealm object-weight quota.
 - Payment processing. Parcel entitlement and payment are separate concerns.
+
+
+## Pinned compatibility profile (research checkpoint: 2026-12-08)
+
+The initial compatibility profile is based on the currently published Second Life rules and the documented 2024 grid-wide Download Weight adjustment. It is a source profile, not yet a claim of bit-for-bit parity with the live simulator.
+
+### Rules that are sufficiently specified
+
+- Legacy eligible prim-only linksets retain one LI per prim.
+- Modern-path LI is the maximum of Download, Physics, and Server weight.
+- The displayed whole LI uses nearest-whole-number rounding; published examples show 1.48 -> 1 and 1.52 -> 2. Exact half-way tie behavior must be confirmed with source or observed fixtures before implementation.
+- Modern-path triggers include uploaded mesh, a linkset containing mesh, any member with Physics Shape Type other than Prim, and normal/specular map use.
+- Root prim cannot use Physics Shape Type None.
+- Scale affects Download and can affect Physics weight.
+- Render/Display weight is informational and is not part of LI.
+
+### Download-weight compatibility checkpoint
+
+Second Life announced a 15% reduction to mesh Download Weight in the April 2, 2024 grid update. The announcement states that this affects static rezzed mesh objects, but not Animesh, primitives, or sculpties. The InRealm compatibility profile must model this as an explicit versioned factor, not silently bake it into generic GLB triangle math.
+
+The documented Download Weight model uses the SL mesh asset representation, LOD payload byte sizes, object radius/scale, LOD visibility ranges, and metadata/minimum-size adjustments. A plain GLB does not preserve the same compressed SL mesh payload, so an InRealm-native GLB cannot be claimed exactly equivalent by applying the SL formula to GLB bytes or triangle counts.
+
+### Server-weight source caution
+
+The public Mesh Server Weight wiki page explicitly labels its formula preliminary/out of date. Historical forum explanations are not an authoritative current formula. Do not implement a server-weight formula from those historical values. Pin the current viewer/server implementation or collect authoritative SL-observed fixtures first.
+
+### Implementation gate
+
+Before enabling authoritative quota enforcement for modern-path assets, the project must have:
+1. A reviewed algorithm profile with source revision/date and explicit 2024 Download Weight factor.
+2. Trusted inputs for SL-origin objects, or a clearly labeled InRealm-native compatibility profile.
+3. Golden fixtures covering legacy and modern-path cases, including rounding boundaries and 2024-exempt asset classes.
+4. A fail-closed policy for missing inputs: unknown modern-path LI is pending and cannot be rezzed into a quota-enforced parcel as zero-cost.
+
+References:
+- https://community.secondlife.com/news/featured-news/increased-land-impact-allowance-is-here-r1495/
+- https://wiki.secondlife.com/wiki/Mesh/Download_Weight
+- https://wiki.secondlife.com/wiki/Mesh/Mesh_Server_Weight
+- https://wiki.secondlife.com/wiki/Viewerhelp:Build_Tools_-_Advanced
