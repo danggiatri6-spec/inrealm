@@ -2,8 +2,8 @@ package terrain
 
 import (
 	"context"
-	"fmt"
 	"encoding/json"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
