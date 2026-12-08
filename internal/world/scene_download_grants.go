@@ -23,7 +23,10 @@ const (
 	sceneGrantTTL = 5 * time.Minute
 )
 
-var ErrSceneGrantUnavailable = errors.New("scene download grant signing is not configured")
+var (
+	ErrSceneGrantUnavailable = errors.New("scene download grant signing is not configured")
+	ErrSceneGrantRegistryUnavailable = errors.New("scene download grant registry is unavailable")
+)
 
 type ScenePackageDownloadInfo struct {
 	ID string `json:"package_id"`
@@ -52,11 +55,11 @@ func VerifySceneDownloadGrantWithRegistry(ctx context.Context, token string, pub
 		return SceneDownloadGrantClaims{}, err
 	}
 	if registry == nil {
-		return SceneDownloadGrantClaims{}, errors.New("scene download grant registry is required")
+		return SceneDownloadGrantClaims{}, ErrSceneGrantRegistryUnavailable
 	}
 	active, err := registry.IsSceneDownloadGrantActive(ctx, claims, now)
 	if err != nil {
-		return SceneDownloadGrantClaims{}, fmt.Errorf("check scene download grant revocation: %w", err)
+		return SceneDownloadGrantClaims{}, fmt.Errorf("%w: %v", ErrSceneGrantRegistryUnavailable, err)
 	}
 	if !active {
 		return SceneDownloadGrantClaims{}, errors.New("scene download grant is revoked or unavailable")
