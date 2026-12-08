@@ -187,9 +187,9 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 	}
 
 	ack, err := store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, 2)
-	if err != nil || ack != 2 { t.Fatalf("ack sequence 2 = %d, %v", ack, err) }
+	if err != nil || ack != scheduledSequence { t.Fatalf("older ack must preserve retention-test cursor %d, got %d, %v", scheduledSequence, ack, err) }
 	ack, err = store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, 1)
-	if err != nil || ack != 2 { t.Fatalf("older ack must not move cursor backwards: %d, %v", ack, err) }
+	if err != nil || ack != scheduledSequence { t.Fatalf("older ack must not move cursor backwards: %d, %v", ack, err) }
 	if _, err := store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, snapshot.ThroughSequence+1); !errors.Is(err, ErrRuntimeAckAhead) {
 		t.Fatalf("ack beyond high-water mark must be rejected, got %v", err)
 	}
