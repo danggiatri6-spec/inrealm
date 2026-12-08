@@ -87,9 +87,12 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 	if after < 0 { return RuntimeEventReplay{}, errors.New("after_sequence must not be negative") }
 	if limit < 1 || limit > runtimeEventReplayMaxLimit { return RuntimeEventReplay{}, errors.New("limit is outside supported bounds") }
 	if err := s.checkRuntimeSessionAccess(ctx, sessionID, userID); err != nil { return RuntimeEventReplay{}, ErrRuntimeAccess }
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil { return RuntimeEventReplay{}, fmt.Errorf("begin consistent runtime replay: %w", err) }
+	defer tx.Rollback()
 
 	var result RuntimeEventReplay
-	err := s.DB.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		SELECT i.id::text, i.last_event_sequence
 		FROM world_sessions s JOIN world_instances i ON i.id=s.instance_id
 		WHERE s.id=$1 AND s.user_id=$2 AND s.status='active'
@@ -104,7 +107,7 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 	if after > result.LatestSequence { return RuntimeEventReplay{}, ErrRuntimeAckAhead }
 	var oldest sql.NullInt64
 	var retainedCount int64
-	if err := s.DB.QueryRowContext(ctx, `
+	if err := tx.QueryRowContext(ctx, `
 		SELECT MIN(sequence), COUNT(*)
 		FROM world_instance_events
 		WHERE instance_id=$1 AND sequence>$2 AND sequence<=$3
@@ -118,7 +121,7 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 	}
 	if oldest.Valid { result.OldestSequence = oldest.Int64 }
 
-	rows, err := s.DB.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT sequence, event_id::text, event_type, COALESCE(actor_user_id::text,''),
 		       COALESCE(entity_id::text,''), payload, created_at
 		FROM world_instance_events
