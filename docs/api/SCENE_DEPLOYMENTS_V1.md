@@ -24,7 +24,7 @@ The deployment record connects the two without copying GLB or texture binaries a
 
 ## API
 
-- `POST /api/v1/me/scene-deployments` — create a deployment. Requires target World owner/admin rights and an active source-package license (or a package explicitly published with `world_access`).
+- `POST /api/v1/me/scene-deployments` — create a deployment. Requires target World owner/admin rights and an active source-package license. A `world_access` package can also be deployed by users who can access its source World.
 - `GET /api/v1/me/scene-deployments` — list deployments owned by the authenticated user.
 - `PATCH /api/v1/me/scene-deployments/{deploymentID}` — edit Grid/Region/XYZ bounds, Skybox ID, name or active/suspended status with `expected_revision`.
 - `DELETE /api/v1/me/scene-deployments/{deploymentID}` — delete only the caller's deployment.
