@@ -178,6 +178,7 @@ func main() {
 		runtimeFanout = &world.PostgresRuntimeTransientFanout{DSN: dsn, Hub: runtimeHub, Ready: fanoutReady}
 		terrain.Handler{Store: terrain.SQLStore{DB: db}, Replicator: world.TerrainReplication{DB: db, Hub: runtimeHub}}.Register(mux, auth)
 		world.MembersHandler{Store: store}.Register(mux, auth)
+		world.SkyboxHandler{Store: world.SQLSkyboxStore{DB: db}}.Register(mux, auth)
 		world.ScenePackagesHandler{Worlds: store, Packages: store}.Register(mux, auth)
 
 		var sceneGrantSigner *world.SceneGrantSigner
