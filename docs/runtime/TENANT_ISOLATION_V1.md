@@ -80,3 +80,14 @@ The grant registry migration and online verifier are implemented and the `cmd/sc
 - Only the world owner may grant or remove the `admin` role. World admins may manage lower-privilege roles, but cannot promote another user to admin or remove an admin.
 - The current API is direct membership assignment by an existing user UUID, not an invitation workflow. It does not yet provide expiring, single-use, revocable invitation credentials or an acceptance step bound to the intended recipient. Do not treat a shared SL parcel, a known user UUID, or possession of a world UUID as an invitation.
 - A production invitation flow remains a separate security gate: opaque high-entropy token stored only as a hash; exact world and inviter scope; intended recipient binding; expiry; one-time atomic acceptance; revocation; rate limits; and audit events. Acceptance must re-check the inviter's authority and world state, and must never grant access to sibling worlds or instances.
+
+## Automated regression coverage
+
+The repository CI runs `go test -race ./...` against PostgreSQL 17, followed by
+`go vet ./...` and `go build ./...`. The tenant-isolation regression suite
+covers wrong-instance WebSocket tickets, cross-instance presence/entity-event
+leakage, private-world discovery and entry denial, entitlement revocation for
+existing sessions, cross-tenant terrain GET/PUT denial, and owner/admin membership
+privilege boundaries. Passing this suite is an implementation regression gate,
+not a security certification; the invitation lifecycle and remaining audit gates
+above are still outstanding.
