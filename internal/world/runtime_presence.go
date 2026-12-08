@@ -467,7 +467,7 @@ func (h *PresenceHub) publishFromDispatcher(event PresenceEvent) { h.broadcast(e
 func (h *PresenceHub) publishRemoteTransient(event PresenceEvent) {
 	h.mu.Lock()
 	accepted := true
-	if event.Type == "presence.joined" || event.Type == "presence.left" {
+	if event.Type == "presence.joined" || event.Type == "presence.left" || event.Type == "presence.heartbeat" {
 		bySession := h.presenceEvents[event.WorldInstanceID]
 		if bySession == nil {
 			bySession = make(map[string]PresenceEvent)
