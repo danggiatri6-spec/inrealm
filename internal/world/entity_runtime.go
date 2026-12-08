@@ -247,7 +247,7 @@ func (s SQLStore) ListEntities(ctx context.Context, userID, instanceID string) (
 	if err != nil { return nil, fmt.Errorf("find active entity session: %w", err) }
 	// An active session is not a permanent entitlement. Recheck world membership,
 	// visibility and the selected scene-package grant on every entity-list read.
-	if err := (SQLStore{DB:s.DB}).checkRuntimeSessionAccess(ctx, sessionID, userID); err != nil {
+	if err := s.checkRuntimeSessionAccess(ctx, sessionID, userID); err != nil {
 		return nil, ErrEntityForbidden
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT `+entityReturning+`
