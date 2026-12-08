@@ -121,32 +121,45 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 	if result.LatestSequence > after && (!oldest.Valid || oldest.Int64 != after+1 || retainedCount != result.LatestSequence-after) {
 		result.SnapshotRequired = true
 		if oldest.Valid { result.OldestSequence = oldest.Int64 }
-		var snapshotSequence sql.NullInt64
-		var snapshotPayload, snapshotChecksum string
-		if err := tx.QueryRowContext(ctx, `
+		type recoverySnapshotCandidate struct {
+			sequence int64
+			payload string
+			checksum string
+		}
+		snapshotRows, err := tx.QueryContext(ctx, `
 			SELECT through_sequence, snapshot_payload::text, payload_sha256
 			FROM world_instance_snapshots
 			WHERE instance_id=$1 AND through_sequence >= $2 AND through_sequence <= $3
-			ORDER BY through_sequence DESC LIMIT 1
-		`, result.WorldInstanceID, after, result.LatestSequence).Scan(
-			&snapshotSequence, &snapshotPayload, &snapshotChecksum); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return RuntimeEventReplay{}, fmt.Errorf("find runtime recovery snapshot: %w", err)
+			ORDER BY through_sequence DESC
+		`, result.WorldInstanceID, after, result.LatestSequence)
+		if err != nil { return RuntimeEventReplay{}, fmt.Errorf("find runtime recovery snapshots: %w", err) }
+		candidates := make([]recoverySnapshotCandidate, 0, 3)
+		for snapshotRows.Next() {
+			var candidate recoverySnapshotCandidate
+			if err := snapshotRows.Scan(&candidate.sequence, &candidate.payload, &candidate.checksum); err != nil {
+				_ = snapshotRows.Close()
+				return RuntimeEventReplay{}, fmt.Errorf("scan runtime recovery snapshot: %w", err)
+			}
+			candidates = append(candidates, candidate)
 		}
-		if snapshotSequence.Valid {
+		if err := snapshotRows.Err(); err != nil { _ = snapshotRows.Close(); return RuntimeEventReplay{}, fmt.Errorf("iterate runtime recovery snapshots: %w", err) }
+		if err := snapshotRows.Close(); err != nil { return RuntimeEventReplay{}, fmt.Errorf("close runtime recovery snapshots: %w", err) }
+		for _, candidate := range candidates {
 			// A snapshot is advertised as usable only after verifying the same
 			// canonical JSONB bytes that the snapshot endpoint returns.
-			sum := sha256.Sum256([]byte(snapshotPayload))
-			checksumValid := hex.EncodeToString(sum[:]) == snapshotChecksum
+			sum := sha256.Sum256([]byte(candidate.payload))
+			if hex.EncodeToString(sum[:]) != candidate.checksum { continue }
 			var postSnapshotCount int64
 			if err := tx.QueryRowContext(ctx, `
 				SELECT COUNT(*) FROM world_instance_events
 				WHERE instance_id=$1 AND sequence>$2 AND sequence<=$3
-			`, result.WorldInstanceID, snapshotSequence.Int64, result.LatestSequence).Scan(&postSnapshotCount); err != nil {
+			`, result.WorldInstanceID, candidate.sequence, result.LatestSequence).Scan(&postSnapshotCount); err != nil {
 				return RuntimeEventReplay{}, fmt.Errorf("verify events after runtime snapshot: %w", err)
 			}
-			if checksumValid && postSnapshotCount == result.LatestSequence-snapshotSequence.Int64 {
+			if postSnapshotCount == result.LatestSequence-candidate.sequence {
 				result.SnapshotAvailable = true
-				result.SnapshotThroughSequence = snapshotSequence.Int64
+				result.SnapshotThroughSequence = candidate.sequence
+				break
 			}
 		}
 		return result, nil
