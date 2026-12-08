@@ -21,7 +21,7 @@ func TestSQLUploadSessionsAreOwnerScopedAndCappedPerWorld(t *testing.T) {
 	defer db.Close()
 	if err:=platform.Migrate(ctx,db); err!=nil { t.Fatalf("apply migrations: %v",err) }
 
-	suffix:=time.Now().UTC().Format("20060102150405.000000000")
+	suffix:=fmt.Sprintf("%d",time.Now().UTC().UnixNano())
 	createUser:=func(label string) string {
 		t.Helper()
 		var id string
