@@ -2,6 +2,7 @@ package scenedelivery
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -108,5 +109,33 @@ func TestConcurrentIngestPublishesOnlyOneImmutableVersion(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(storage, testWorldID, testPackageID, "1.0.0", "scene_manifest.json")); err != nil {
 		t.Fatalf("published manifest missing: %v", err)
+	}
+}
+
+
+func TestIngestPackageRejectsExcessiveFilesystemEntries(t *testing.T) {
+	source := t.TempDir()
+	makeIngestSource(t, source)
+	for i := 0; i < maxPackageEntries; i++ {
+		name := filepath.Join(source, "extra", fmt.Sprintf("entry-%03d", i))
+		if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil { t.Fatal(err) }
+		if err := os.WriteFile(name, []byte("x"), 0o640); err != nil { t.Fatal(err) }
+	}
+	if _, err := IngestPackage(source, t.TempDir(), testWorldID, testPackageID, "1.0.0"); err == nil {
+		t.Fatal("package with excessive filesystem entries unexpectedly accepted")
+	}
+}
+
+func TestIngestPackageRejectsExcessivePathDepth(t *testing.T) {
+	source := t.TempDir()
+	makeIngestSource(t, source)
+	deep := source
+	for i := 0; i < maxPackageDepth; i++ {
+		deep = filepath.Join(deep, fmt.Sprintf("d%d", i))
+	}
+	if err := os.MkdirAll(deep, 0o750); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(filepath.Join(deep, "unexpected.bin"), []byte("x"), 0o640); err != nil { t.Fatal(err) }
+	if _, err := IngestPackage(source, t.TempDir(), testWorldID, testPackageID, "1.0.0"); err == nil {
+		t.Fatal("package with excessive path depth unexpectedly accepted")
 	}
 }
