@@ -269,7 +269,7 @@ func (s SQLStore) UpdateEntity(ctx context.Context, userID, instanceID, entityID
 		encoded, _ := json.Marshal(*in.Transform)
 		transform = encoded
 	}
-	var components any
+	var components []byte
 	if len(in.Components) > 0 {
 		encoded, err := normalizeComponents(in.Components)
 		if err != nil { return EntityMutation{}, err }
@@ -288,7 +288,7 @@ func (s SQLStore) UpdateEntity(ctx context.Context, userID, instanceID, entityID
 			entityID, instanceID).Scan(&entityType)
 		if errors.Is(err, sql.ErrNoRows) { return EntityMutation{}, ErrEntityNotFound }
 		if err != nil { return EntityMutation{}, err }
-		if err := validateEntityComponents(entityType, worldID, components.([]byte)); err != nil {
+		if err := validateEntityComponents(entityType, worldID, components); err != nil {
 			return EntityMutation{}, err
 		}
 	}
