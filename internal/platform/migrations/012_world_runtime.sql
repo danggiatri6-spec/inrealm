@@ -25,6 +25,8 @@ CREATE TABLE world_instances (
         REFERENCES world_scene_packages(id, world_id) ON DELETE RESTRICT,
     CONSTRAINT world_instances_room_unique
         UNIQUE (world_id, scene_package_id, room_key),
+    CONSTRAINT world_instances_id_scene_unique
+        UNIQUE (id, scene_package_id),
     CONSTRAINT world_instances_lease_pair
         CHECK ((runtime_owner_id IS NULL) = (runtime_lease_expires_at IS NULL))
 );
@@ -50,7 +52,11 @@ CREATE TABLE world_sessions (
         FOREIGN KEY (instance_id, world_id)
         REFERENCES world_instances(id, world_id) ON DELETE CASCADE,
     CONSTRAINT world_sessions_id_user_world_instance_unique
-        UNIQUE (id, user_id, world_id, instance_id)
+        UNIQUE (id, user_id, world_id, instance_id),
+    CONSTRAINT world_sessions_id_instance_unique
+        UNIQUE (id, instance_id),
+    CONSTRAINT world_sessions_lease_after_join
+        CHECK (lease_expires_at > joined_at)
 );
 
 CREATE UNIQUE INDEX world_sessions_one_live_user_per_instance_idx
@@ -101,12 +107,16 @@ CREATE TABLE world_session_checkpoints (
     grounded BOOLEAN NOT NULL DEFAULT false,
     checkpointed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT world_session_checkpoints_session_fk
-        FOREIGN KEY (session_id) REFERENCES world_sessions(id) ON DELETE CASCADE,
+        FOREIGN KEY (session_id, instance_id) REFERENCES world_sessions(id, instance_id) ON DELETE CASCADE,
+    CONSTRAINT world_session_checkpoints_scene_fk
+        FOREIGN KEY (instance_id, scene_package_id) REFERENCES world_instances(id, scene_package_id) ON DELETE CASCADE,
     CONSTRAINT world_session_checkpoints_finite_bounds
         CHECK (
             position_x BETWEEN -1000000 AND 1000000 AND
             position_y BETWEEN -1000000 AND 1000000 AND
             position_z BETWEEN -1000000 AND 1000000 AND
+            rotation_x BETWEEN -1 AND 1 AND rotation_y BETWEEN -1 AND 1 AND
+            rotation_z BETWEEN -1 AND 1 AND rotation_w BETWEEN -1 AND 1 AND
             velocity_x BETWEEN -10000 AND 10000 AND
             velocity_y BETWEEN -10000 AND 10000 AND
             velocity_z BETWEEN -10000 AND 10000
@@ -129,7 +139,9 @@ CREATE TABLE world_entities (
     deleted_at TIMESTAMPTZ,
     CONSTRAINT world_entities_instance_world_fk
         FOREIGN KEY (instance_id, world_id)
-        REFERENCES world_instances(id, world_id) ON DELETE CASCADE
+        REFERENCES world_instances(id, world_id) ON DELETE CASCADE,
+    CONSTRAINT world_entities_id_instance_unique
+        UNIQUE (id, instance_id)
 );
 
 CREATE INDEX world_entities_instance_active_idx
@@ -146,7 +158,9 @@ CREATE TABLE world_instance_events (
     entity_id UUID,
     payload JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(payload) = 'object'),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (instance_id, sequence)
+    PRIMARY KEY (instance_id, sequence),
+    CONSTRAINT world_instance_events_entity_fk
+        FOREIGN KEY (entity_id, instance_id) REFERENCES world_entities(id, instance_id) ON DELETE SET NULL
 );
 
 CREATE UNIQUE INDEX world_instance_events_op_id_unique_idx
