@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -519,12 +520,68 @@ func (h *PresenceHub) localSnapshotEvents(instanceID string) []PresenceEvent {
 	return h.localSnapshotEventsLocked(instanceID)
 }
 
-func (h *PresenceHub) localSnapshotEventsAll() []PresenceEvent {
+// localSnapshotEventsAllBatched copies only one bounded event batch at a
+// time. It never holds the hub lock while the caller publishes to PostgreSQL.
+// Session IDs are captured per instance so the event payload memory remains
+// bounded even when a node has a large number of connected sessions.
+func (h *PresenceHub) localSnapshotEventsAllBatched(batchSize int, publish func([]PresenceEvent) error) error {
+	if batchSize <= 0 {
+		return errors.New("presence snapshot batch size must be positive")
+	}
+	if publish == nil {
+		return errors.New("presence snapshot publisher is required")
+	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	var events []PresenceEvent
-	for instanceID := range h.instances { events = append(events, h.localSnapshotEventsLocked(instanceID)...)}
-	return events
+	instanceIDs := make([]string, 0, len(h.instances))
+	for instanceID := range h.instances {
+		instanceIDs = append(instanceIDs, instanceID)
+	}
+	h.mu.Unlock()
+	sort.Strings(instanceIDs)
+
+	for _, instanceID := range instanceIDs {
+		h.mu.Lock()
+		sessionIDs := make([]string, 0, len(h.instances[instanceID]))
+		for sessionID := range h.instances[instanceID] {
+			sessionIDs = append(sessionIDs, sessionID)
+		}
+		h.mu.Unlock()
+		sort.Strings(sessionIDs)
+
+		for start := 0; start < len(sessionIDs); start += batchSize {
+			end := start + batchSize
+			if end > len(sessionIDs) {
+				end = len(sessionIDs)
+			}
+			h.mu.Lock()
+			events := make([]PresenceEvent, 0, (end-start)*2)
+			for _, sessionID := range sessionIDs[start:end] {
+				member := h.instances[instanceID][sessionID]
+				if member == nil {
+					continue
+				}
+				lastSeen := member.lastSeenAt
+				if lastSeen.IsZero() {
+					lastSeen = member.joinedAt
+				}
+				events = append(events, PresenceEvent{
+					ProtocolVersion: runtimeProtocolVersion, Type: "presence.joined",
+					WorldInstanceID: instanceID, SessionID: member.principal.SessionID,
+					UserID: member.principal.UserID, At: lastSeen,
+				})
+				if state, ok := h.avatarStates[instanceID][sessionID]; ok {
+					events = append(events, state)
+				}
+			}
+			h.mu.Unlock()
+			if len(events) > 0 {
+				if err := publish(events); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (h *PresenceHub) localSnapshotEventsLocked(instanceID string) []PresenceEvent {
