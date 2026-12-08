@@ -145,7 +145,7 @@ func TestCreatorSceneGetHidesProjectsOwnedByOtherUsers(t *testing.T) {
 }
 
 func TestValidateCreatorSceneDocumentRequiresObjectAndSchemaVersion(t *testing.T) {
-	cases := []string{"", "[]", "null", `{"schema_version":""}`, `{"schema_version":12}`}
+	cases := []string{"", "[]", "null", `{"schema_version":""}`, `{"schema_version":12}`, `{"schema_version":" 1.0 "}`}
 	for _, document := range cases {
 		if _, err := validateCreatorSceneDocument([]byte(document)); err == nil {
 			t.Fatalf("expected validation error for %q", document)
