@@ -2,6 +2,7 @@ package terrain
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
