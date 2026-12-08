@@ -63,8 +63,23 @@ type RuntimeSnapshotStore interface {
 }
 
 func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID string) (RuntimeSnapshot, error) {
+	snapshot, _, err := s.createRuntimeSnapshot(ctx, userID, instanceID, false, 0)
+	return snapshot, err
+}
+
+// CreateScheduledRuntimeSnapshot is reserved for the elected background
+// scheduler. It rechecks the event threshold while holding the instance row
+// lock so concurrent manual/scheduled snapshots cannot create redundant work.
+func (s SQLStore) CreateScheduledRuntimeSnapshot(ctx context.Context, instanceID string, minimumEvents int64) (RuntimeSnapshot, bool, error) {
+	if minimumEvents < 1 {
+		return RuntimeSnapshot{}, false, errors.New("minimum snapshot event count must be positive")
+	}
+	return s.createRuntimeSnapshot(ctx, "", instanceID, true, minimumEvents)
+}
+
+func (s SQLStore) createRuntimeSnapshot(ctx context.Context, userID, instanceID string, system bool, minimumEvents int64) (RuntimeSnapshot, bool, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("begin runtime snapshot: %w", err) }
+	if err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("begin runtime snapshot: %w", err) }
 	defer tx.Rollback()
 
 	var worldID string
@@ -72,19 +87,33 @@ func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID 
 	err = tx.QueryRowContext(ctx, `
 		SELECT i.world_id::text, i.last_event_sequence
 		FROM world_instances i
-		JOIN worlds w ON w.id=i.world_id
-		JOIN world_sessions ws ON ws.instance_id=i.id
-		WHERE i.id=$1 AND ws.user_id=$2 AND ws.status='active'
-		  AND ws.lease_expires_at>now() AND i.status='running'
-		  AND (w.owner_user_id=$2 OR EXISTS (
-			SELECT 1 FROM world_memberships m
-			WHERE m.world_id=i.world_id AND m.user_id=$2
-			  AND m.membership_role IN ('owner','admin')
+		WHERE i.id=$1 AND i.status='running'
+		  AND ($2::boolean OR EXISTS (
+			SELECT 1 FROM world_sessions ws
+			JOIN worlds w ON w.id=i.world_id
+			WHERE ws.instance_id=i.id AND ws.user_id=$3
+			  AND ws.status='active' AND ws.lease_expires_at>now()
+			  AND (w.owner_user_id=$3 OR EXISTS (
+				SELECT 1 FROM world_memberships m
+				WHERE m.world_id=i.world_id AND m.user_id=$3
+				  AND m.membership_role IN ('owner','admin')
+			  ))
 		  ))
 		FOR UPDATE OF i
-	`, instanceID, userID).Scan(&worldID, &through)
-	if errors.Is(err, sql.ErrNoRows) { return RuntimeSnapshot{}, ErrRuntimeSnapshotForbidden }
-	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("authorize and lock runtime snapshot instance: %w", err) }
+	`, instanceID, system, userID).Scan(&worldID, &through)
+	if errors.Is(err, sql.ErrNoRows) { return RuntimeSnapshot{}, false, ErrRuntimeSnapshotForbidden }
+	if err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("authorize and lock runtime snapshot instance: %w", err) }
+	if system {
+		var latest sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(through_sequence) FROM world_instance_snapshots WHERE instance_id=$1`, instanceID).Scan(&latest); err != nil {
+			return RuntimeSnapshot{}, false, fmt.Errorf("read latest scheduled snapshot sequence: %w", err)
+		}
+		lastSnapshotSequence := int64(0)
+		if latest.Valid { lastSnapshotSequence = latest.Int64 }
+		if through-lastSnapshotSequence < minimumEvents {
+			return RuntimeSnapshot{}, false, nil
+		}
+	}
 
 	payload := RuntimeSnapshotPayload{
 		FormatVersion: runtimeSnapshotFormatVersion,
@@ -98,27 +127,27 @@ func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID 
 
 	entityRows, err := tx.QueryContext(ctx, `SELECT `+entityReturning+`
 		FROM world_entities WHERE instance_id=$1 AND deleted_at IS NULL ORDER BY created_at,id`, instanceID)
-	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("query snapshot entities: %w", err) }
+	if err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("query snapshot entities: %w", err) }
 	entityBytes := 0
 	for entityRows.Next() {
 		entity, scanErr := scanEntity(entityRows)
-		if scanErr != nil { entityRows.Close(); return RuntimeSnapshot{}, fmt.Errorf("scan snapshot entity: %w", scanErr) }
+		if scanErr != nil { entityRows.Close(); return RuntimeSnapshot{}, false, fmt.Errorf("scan snapshot entity: %w", scanErr) }
 		entityBytes += len(entity.Components)
 		if entityBytes > runtimeSnapshotMaxBytes {
 			entityRows.Close()
-			return RuntimeSnapshot{}, ErrRuntimeSnapshotTooLarge
+			return RuntimeSnapshot{}, false, ErrRuntimeSnapshotTooLarge
 		}
 		payload.Entities = append(payload.Entities, entity)
 	}
-	if err := entityRows.Err(); err != nil { entityRows.Close(); return RuntimeSnapshot{}, fmt.Errorf("iterate snapshot entities: %w", err) }
-	if err := entityRows.Close(); err != nil { return RuntimeSnapshot{}, fmt.Errorf("close snapshot entity rows: %w", err) }
+	if err := entityRows.Err(); err != nil { entityRows.Close(); return RuntimeSnapshot{}, false, fmt.Errorf("iterate snapshot entities: %w", err) }
+	if err := entityRows.Close(); err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("close snapshot entity rows: %w", err) }
 
 	audio, err := scanRoomAudio(tx.QueryRowContext(ctx, `SELECT `+roomAudioColumns+`
 		FROM world_instance_audio_state WHERE instance_id=$1`, instanceID))
 	if err == nil {
 		payload.RoomAudio = &audio
 	} else if !errors.Is(err, sql.ErrNoRows) {
-		return RuntimeSnapshot{}, fmt.Errorf("read snapshot room audio: %w", err)
+		return RuntimeSnapshot{}, false, fmt.Errorf("read snapshot room audio: %w", err)
 	}
 
 	terrainRows, err := tx.QueryContext(ctx, `
@@ -126,7 +155,7 @@ func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID 
 		       sample_spacing, elevations::text, version, updated_at
 		FROM world_terrain_chunks WHERE world_id=$1 ORDER BY chunk_y,chunk_x
 	`, worldID)
-	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("query snapshot terrain: %w", err) }
+	if err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("query snapshot terrain: %w", err) }
 	terrainBytes := 0
 	for terrainRows.Next() {
 		var chunk RuntimeSnapshotTerrainChunk
@@ -134,27 +163,27 @@ func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID 
 		if err := terrainRows.Scan(&chunk.ChunkX, &chunk.ChunkY, &chunk.SamplesPerSide,
 			&chunk.ChunkWorldSize, &chunk.SampleSpacing, &elevations, &chunk.Version, &chunk.UpdatedAt); err != nil {
 			terrainRows.Close()
-			return RuntimeSnapshot{}, fmt.Errorf("scan snapshot terrain chunk: %w", err)
+			return RuntimeSnapshot{}, false, fmt.Errorf("scan snapshot terrain chunk: %w", err)
 		}
 		chunk.Elevations = json.RawMessage(elevations)
 		terrainBytes += len(chunk.Elevations)
 		if terrainBytes > runtimeSnapshotMaxBytes {
 			terrainRows.Close()
-			return RuntimeSnapshot{}, ErrRuntimeSnapshotTooLarge
+			return RuntimeSnapshot{}, false, ErrRuntimeSnapshotTooLarge
 		}
 		payload.TerrainChunks = append(payload.TerrainChunks, chunk)
 	}
-	if err := terrainRows.Err(); err != nil { terrainRows.Close(); return RuntimeSnapshot{}, fmt.Errorf("iterate snapshot terrain: %w", err) }
-	if err := terrainRows.Close(); err != nil { return RuntimeSnapshot{}, fmt.Errorf("close snapshot terrain rows: %w", err) }
+	if err := terrainRows.Err(); err != nil { terrainRows.Close(); return RuntimeSnapshot{}, false, fmt.Errorf("iterate snapshot terrain: %w", err) }
+	if err := terrainRows.Close(); err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("close snapshot terrain rows: %w", err) }
 
 	encoded, err := json.Marshal(payload)
-	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("encode runtime snapshot: %w", err) }
-	if len(encoded) > runtimeSnapshotMaxBytes { return RuntimeSnapshot{}, ErrRuntimeSnapshotTooLarge }
+	if err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("encode runtime snapshot: %w", err) }
+	if len(encoded) > runtimeSnapshotMaxBytes { return RuntimeSnapshot{}, false, ErrRuntimeSnapshotTooLarge }
 	// Hash PostgreSQL's canonical jsonb text representation, not the original
 	// encoder bytes: jsonb normalizes whitespace and object-key ordering.
 	var canonicalPayload []byte
 	if err := tx.QueryRowContext(ctx, `SELECT $1::jsonb::text`, encoded).Scan(&canonicalPayload); err != nil {
-		return RuntimeSnapshot{}, fmt.Errorf("canonicalize runtime snapshot payload: %w", err)
+		return RuntimeSnapshot{}, false, fmt.Errorf("canonicalize runtime snapshot payload: %w", err)
 	}
 	sum := sha256.Sum256(canonicalPayload)
 	checksum := hex.EncodeToString(sum[:])
@@ -173,7 +202,7 @@ func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID 
 	`, instanceID, through, runtimeSnapshotFormatVersion, encoded, checksum).Scan(
 		&snapshot.ID, &snapshot.WorldInstanceID, &snapshot.ThroughSequence,
 		&snapshot.SnapshotFormatVersion, &canonicalStoredPayload, &snapshot.PayloadSHA256, &snapshot.CreatedAt)
-	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("persist runtime snapshot: %w", err) }
+	if err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("persist runtime snapshot: %w", err) }
 	// Keep the newest three checkpoints per instance. Recovery always selects
 	// the latest usable snapshot; older copies add storage cost without helping
 	// once a newer complete snapshot exists.
@@ -186,11 +215,11 @@ func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID 
 			LIMIT 3
 		)
 	`, instanceID); err != nil {
-		return RuntimeSnapshot{}, fmt.Errorf("prune superseded runtime snapshots: %w", err)
+		return RuntimeSnapshot{}, false, fmt.Errorf("prune superseded runtime snapshots: %w", err)
 	}
 	snapshot.SnapshotPayload = json.RawMessage(canonicalStoredPayload)
-	if err := tx.Commit(); err != nil { return RuntimeSnapshot{}, fmt.Errorf("commit runtime snapshot: %w", err) }
-	return snapshot, nil
+	if err := tx.Commit(); err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("commit runtime snapshot: %w", err) }
+	return snapshot, true, nil
 }
 
 func (s SQLStore) GetLatestRuntimeSnapshot(ctx context.Context, sessionID, userID string) (RuntimeSnapshot, error) {
@@ -214,7 +243,7 @@ func (s SQLStore) GetLatestRuntimeSnapshot(ctx context.Context, sessionID, userI
 	if hex.EncodeToString(sum[:]) != snapshot.PayloadSHA256 {
 		return RuntimeSnapshot{}, errors.New("runtime snapshot checksum mismatch")
 	}
-	return snapshot, nil
+	return snapshot, true, nil
 }
 
 func (h RuntimeHandler) registerRuntimeSnapshots(mux *http.ServeMux, auth identity.Authenticator) {
