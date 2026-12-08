@@ -136,3 +136,20 @@ References:
 - https://wiki.secondlife.com/wiki/Mesh/Download_Weight
 - https://wiki.secondlife.com/wiki/Mesh/Mesh_Server_Weight
 - https://wiki.secondlife.com/wiki/Viewerhelp:Build_Tools_-_Advanced
+
+
+## Parcel quota integration contract
+
+The parcel allocation model is tracked separately in PR #23 (`feat/sl-style-land-parcels`). LI accounting must attach to that parcel model; do not create a second land/parcel subsystem.
+
+When the parcel schema is integrated, it must provide:
+- `capacity_li`: the parcel's configured SL-style land capacity.
+- A server-authoritative used-LI value derived from active rezzed linksets attributed to the parcel. A cached aggregate may be maintained for reads, but it must be reconcilable against object records.
+- Per-linkset calculated LI, calculation profile/version, provenance, weight breakdown, and input digest.
+- A pending/unknown accounting state that is never interpreted as zero LI.
+
+Every operation that can alter parcel usage (rez, delete, move across parcels, link/unlink, resize, physics shape, material trigger, script state) must lock the affected parcel rows in deterministic ID order, calculate the complete post-operation usage, enforce capacity, and persist object mutation plus quota change in one PostgreSQL transaction. A failed quota check must leave both object state and usage unchanged. Cross-parcel moves must lock both source and destination parcels in the same deterministic order.
+
+The land allocation PR currently has its own migration numbered 016, while the runtime replication work also uses migration 016 on its separate branch. Resolve migration numbering during integration/rebase; do not merge two distinct migration files with the same sequence. The LI feature should build on the integrated parcel schema rather than guessing a parallel migration chain.
+
+No parcel capacity column or enforcement is implemented by this documentation change.
