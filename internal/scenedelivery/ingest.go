@@ -102,12 +102,13 @@ func IngestPackage(sourceDir, storageRoot, worldID, packageID, version string) (
 	finalDir := filepath.Join(rootResolved, worldID, packageID, version)
 	if _, err := os.Lstat(finalDir); err == nil { return "", errors.New("package version already exists; published versions are immutable") } else if !os.IsNotExist(err) { return "", fmt.Errorf("check package destination: %w", err) }
 	parent := filepath.Dir(finalDir)
-	if err := os.MkdirAll(parent, 0o750); err != nil { return "", fmt.Errorf("create package parent: %w", err) }
-	parentResolved, err := filepath.EvalSymlinks(parent)
-	if err != nil { return "", fmt.Errorf("resolve package parent: %w", err) }
-	rel, err := filepath.Rel(rootResolved, parentResolved)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", errors.New("package destination resolves outside storage root")
+	if err := ensureRealDirectoryTree(rootResolved, parent); err != nil {
+		return "", fmt.Errorf("prepare package parent: %w", err)
+	}
+	if _, err := os.Lstat(finalDir); err == nil {
+		return "", errors.New("package version already exists; published versions are immutable")
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("recheck package destination: %w", err)
 	}
 	if err := os.Rename(stagedVersion, finalDir); err != nil { return "", fmt.Errorf("atomically publish package directory: %w", err) }
 	return manifestSHA, nil
@@ -143,5 +144,26 @@ func copyVerifiedFile(source, destination string, max int64, expected string) er
 	if closeErr != nil { return closeErr }
 	if written != info.Size() || written > max { return errors.New("file size changed during staging or exceeded its limit") }
 	if hex.EncodeToString(hash.Sum(nil)) != expected { return errors.New("SHA-256 digest mismatch") }
+	return nil
+}
+
+
+// ensureRealDirectoryTree creates each component individually and refuses
+// symlinks, including symlinks that happen to resolve somewhere inside root.
+func ensureRealDirectoryTree(root, target string) error {
+	rel, err := filepath.Rel(root, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return errors.New("target directory is outside storage root")
+	}
+	current := root
+	for _, component := range strings.Split(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, component)
+		if err := os.Mkdir(current, 0o750); err != nil && !os.IsExist(err) { return err }
+		info, err := os.Lstat(current)
+		if err != nil { return err }
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("storage path component is not a real directory: %s", component)
+		}
+	}
 	return nil
 }
