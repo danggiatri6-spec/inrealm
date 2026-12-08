@@ -86,10 +86,13 @@ func TestSQLSkyboxBindingResolveRequiresWorldAndSceneAccess(t *testing.T) {
 	buyerBinding := input
 	buyerBinding.SkyboxID = "123e4567-e89b-42d3-a456-426614174004"
 	buyerBinding.RoomKey = "buyer-private-scene"
+	buyerBinding.MinX, buyerBinding.MaxX = 140, 156
 	if _, err := store.PutSkyboxBinding(ctx, buyerID, w.ID, buyerBinding); err != nil {
 		t.Fatalf("buyer with purchase entitlement should register their own skybox: %v", err)
 	}
-	buyerResolved, err := store.ResolveSkyboxBinding(ctx, buyerID, position)
+	buyerPosition := position
+	buyerPosition.X = 148
+	buyerResolved, err := store.ResolveSkyboxBinding(ctx, buyerID, buyerPosition)
 	if err != nil || buyerResolved.CreatedByUserID != buyerID {
 		t.Fatalf("buyer should resolve their own licensed deployment without publisher-world membership: result=%+v err=%v", buyerResolved, err)
 	}
