@@ -170,7 +170,8 @@ func main() {
 		world.Handler{Store: store}.Register(mux, auth)
 		runtimeHub = world.NewPresenceHub()
 		runtimeHub.EnableDurableEventDispatch()
-		runtimeFanout = &world.PostgresRuntimeTransientFanout{DSN: dsn, Hub: runtimeHub, Ready: make(chan struct{})}
+		fanoutReady := make(chan struct{})
+		runtimeFanout = &world.PostgresRuntimeTransientFanout{DSN: dsn, Hub: runtimeHub, Ready: fanoutReady}
 		terrain.Handler{Store: terrain.SQLStore{DB: db}, Replicator: world.TerrainReplication{DB: db, Hub: runtimeHub}}.Register(mux, auth)
 		world.MembersHandler{Store: store}.Register(mux, auth)
 		world.ScenePackagesHandler{Worlds: store, Packages: store}.Register(mux, auth)
@@ -200,7 +201,7 @@ func main() {
 		fanoutErr := make(chan error, 1)
 		go func() { fanoutErr <- runtimeFanout.Run(stopCtx) }()
 		select {
-		case <-runtimeFanout.Ready:
+		case <-fanoutReady:
 			log.Printf("cross-node runtime presence/avatar fanout is listening")
 		case err := <-fanoutErr:
 			log.Fatalf("runtime transient fanout startup failed: %v", err)
