@@ -91,11 +91,11 @@ func (s SQLStore) createRuntimeSnapshot(ctx context.Context, userID, instanceID 
 		  AND ($2::boolean OR EXISTS (
 			SELECT 1 FROM world_sessions ws
 			JOIN worlds w ON w.id=i.world_id
-			WHERE ws.instance_id=i.id AND ws.user_id=$3
+			WHERE ws.instance_id=i.id AND ws.user_id=NULLIF($3,'')::uuid
 			  AND ws.status='active' AND ws.lease_expires_at>now()
-			  AND (w.owner_user_id=$3 OR EXISTS (
+			  AND (w.owner_user_id=NULLIF($3,'')::uuid OR EXISTS (
 				SELECT 1 FROM world_memberships m
-				WHERE m.world_id=i.world_id AND m.user_id=$3
+				WHERE m.world_id=i.world_id AND m.user_id=NULLIF($3,'')::uuid
 				  AND m.membership_role IN ('owner','admin')
 			  ))
 		  ))
