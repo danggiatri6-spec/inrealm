@@ -133,7 +133,7 @@ func (h *UploadHandler) create(w http.ResponseWriter, r *http.Request) {
 	session, err := h.Store.CreateUploadSession(r.Context(),principal.UserID,worldID)
 	switch {
 	case errors.Is(err,ErrUploadForbidden): writeUploadError(w,http.StatusForbidden,"forbidden","only the world owner can create scene uploads")
-	case errors.Is(err,ErrUploadLimit): writeUploadError(w,http.Status429TooManyRequests,"upload_limit","too many active upload sessions")
+	case errors.Is(err,ErrUploadLimit): writeUploadError(w,http.StatusTooManyRequests,"upload_limit","too many active upload sessions")
 	case err != nil: writeUploadError(w,http.StatusInternalServerError,"internal_error","could not create upload session")
 	default: writeUploadJSON(w,http.StatusCreated,session)
 	}
