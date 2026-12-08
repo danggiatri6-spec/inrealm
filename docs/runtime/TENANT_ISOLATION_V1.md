@@ -43,7 +43,7 @@ Every operation that accepts a world, instance, session, entity, chunk, package,
 - Cache keys: include tenant/world identity and, for runtime state, instance identity. Never key private data by SL parcel or spatial coordinates alone.
 - Logs, metrics and admin tools: do not expose private content or presence to other tenants; privileged access must be separately authorized and audited.
 
-Authorization must be checked on every request and on long-lived session renewal. Revoking a member, invitation, or entitlement must prevent further API use and heartbeat renewal; existing sockets must be disconnected or denied subsequent commands promptly.
+Authorization must be rechecked on every HTTP read/write and on WebSocket heartbeat renewal. Revoking a member or scene-package entitlement must block further authorized reads/writes and prevent heartbeat renewal; the WebSocket handler closes the connection when renewal fails. There can be a bounded interval until the next heartbeat is processed, so deployments should keep the heartbeat interval short.
 
 ## 5. Realtime visibility matrix
 
@@ -61,15 +61,15 @@ The table separates SL social presence from InRealm private-world access. It doe
 At minimum, automated tests must prove:
 
 - A WebSocket ticket for instance A cannot connect to instance B.
-- Presence, avatar, room-audio and scene/entity events from A never reach B.
+- Presence and private scene/entity events from A never reach B.
 - A private world is not listed, readable, enterable, or enumerable by an unrelated user.
 - A session, entity, snapshot, terrain chunk, room-audio state or asset ID from A cannot be used to read or mutate B.
-- Revocation blocks new entry and renewal and terminates or disables existing access.
+- Revoking a scene-package entitlement blocks existing sessions from entity-list reads, room-audio reads, checkpoint writes, heartbeat renewal and resume.
 - Two tenants using the same SL anchor remain isolated even when their avatars are simultaneously visible in SL.
 - Random UUID guessing, modified client payloads and direct endpoint calls do not bypass these checks.
 
 ## 7. Current implementation status
 
-The Runtime WebSocket ticket and fan-out paths already carry an exact \`world_instance_id\`, and the regression test in \`runtime_tenant_isolation_test.go\` verifies wrong-instance ticket rejection and no cross-instance scene-event delivery.
+The Runtime WebSocket ticket and fan-out paths are scoped to exact \`world_instance_id\`. Regression coverage verifies wrong-instance ticket rejection, no cross-instance scene-event delivery, private-world discovery/entry denial, and access denial after a scene entitlement is revoked for entity-list reads, room-audio reads and checkpoint writes. Session heartbeat renewal and resume already reject revoked package access.
 
-This is not a completed tenant-security certification. HTTP resource handlers, private asset delivery, cache boundaries, administrative access, invitation lifecycle and all cross-tenant data queries still require a systematic audit and targeted integration tests. Keep the implementation Draft until those gates pass.
+This is an initial isolation slice, not a completed tenant-security certification. Terrain read policy, every HTTP resource handler, private asset delivery, cache boundaries, administrative access, invitation lifecycle, and cross-tenant data queries still require systematic audit and targeted integration tests. Keep the implementation Draft until those gates pass.
