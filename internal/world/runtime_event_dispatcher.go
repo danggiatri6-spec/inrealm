@@ -19,6 +19,7 @@ type RuntimeEventDispatcher struct {
 	NodeID       string
 	PollInterval time.Duration
 	BatchSize    int
+	Ready        chan<- struct{}
 }
 
 type durableRuntimeEvent struct {
@@ -83,6 +84,9 @@ func (d RuntimeEventDispatcher) Run(ctx context.Context) error {
 		ON CONFLICT (node_id, instance_id) DO NOTHING
 	`, d.NodeID); err != nil {
 		return fmt.Errorf("seed runtime event dispatcher cursors: %w", err)
+	}
+	if d.Ready != nil {
+		close(d.Ready)
 	}
 
 	ticker := time.NewTicker(d.PollInterval)
