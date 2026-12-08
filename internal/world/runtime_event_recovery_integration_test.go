@@ -67,6 +67,35 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 		t.Fatalf("unexpected second replay page: %+v", page)
 	}
 
+	entity, err := store.CreateEntity(ctx, userID, entry.WorldInstanceID, CreateEntityInput{
+		EntityType:"snapshot-prop",
+		Transform:EntityTransform{Position:[3]float64{1,2,3}, Rotation:[4]float64{0,0,0,1}, Scale:[3]float64{1,1,1}},
+	})
+	if err != nil { t.Fatalf("create snapshot entity: %v", err) }
+	if _, err := store.SetRoomAudioState(ctx, userID, entry.WorldInstanceID, RoomAudioInput{
+		ExpectedRevision:1, AudioURL:"https://media.example.test/snapshot.mp3", Playing:false, SeekMS:0, Volume:0.5,
+	}); err != nil { t.Fatalf("create snapshot audio state: %v", err) }
+	if _, err := db.ExecContext(ctx, `INSERT INTO world_terrain_chunks
+		(world_id,chunk_x,chunk_y,samples_per_side,chunk_world_size,sample_spacing,elevations,updated_by)
+		VALUES($1,0,0,2,1,1,'[0,1,2,3]'::jsonb,$2)`, world.ID, userID); err != nil {
+		t.Fatalf("create snapshot terrain chunk: %v", err)
+	}
+	snapshot, err := store.CreateRuntimeSnapshot(ctx, userID, entry.WorldInstanceID)
+	if err != nil { t.Fatalf("create runtime snapshot: %v", err) }
+	if snapshot.ThroughSequence != entity.Sequence+1 { t.Fatalf("snapshot sequence %d does not include entity/audio events", snapshot.ThroughSequence) }
+	var snapshotPayload RuntimeSnapshotPayload
+	if err := json.Unmarshal(snapshot.SnapshotPayload, &snapshotPayload); err != nil { t.Fatalf("decode runtime snapshot: %v", err) }
+	if len(snapshotPayload.Entities) != 1 || snapshotPayload.Entities[0].ID != entity.Entity.ID ||
+		snapshotPayload.RoomAudio == nil || snapshotPayload.RoomAudio.AudioURL != "https://media.example.test/snapshot.mp3" ||
+		len(snapshotPayload.TerrainChunks) != 1 || snapshotPayload.TerrainChunks[0].Version != 1 {
+		t.Fatalf("runtime snapshot omitted authoritative state: %+v", snapshotPayload)
+	}
+	loadedSnapshot, err := store.GetLatestRuntimeSnapshot(ctx, entry.SessionID, userID)
+	if err != nil { t.Fatalf("read latest runtime snapshot: %v", err) }
+	if loadedSnapshot.ID != snapshot.ID || loadedSnapshot.PayloadSHA256 != snapshot.PayloadSHA256 {
+		t.Fatalf("loaded snapshot differs from created snapshot: %+v", loadedSnapshot)
+	}
+
 	// A retention gap must stop replay rather than silently returning a partial
 	// stream that could leave the Viewer with an inconsistent state.
 	if _, err := db.ExecContext(ctx, `DELETE FROM world_instance_events WHERE instance_id=$1 AND sequence=1`, entry.WorldInstanceID); err != nil {
@@ -74,7 +103,7 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 	}
 	gap, err := store.ReplayRuntimeEvents(ctx, entry.SessionID, userID, 0, 10)
 	if err != nil { t.Fatalf("replay across retained-history gap: %v", err) }
-	if !gap.SnapshotRequired || gap.OldestSequence != 2 || len(gap.Events) != 0 {
+	if !gap.SnapshotRequired || !gap.SnapshotAvailable || gap.SnapshotThroughSequence != snapshot.ThroughSequence || gap.OldestSequence != 2 || len(gap.Events) != 0 {
 		t.Fatalf("expected snapshot-required response for event gap, got %+v", gap)
 	}
 
@@ -89,7 +118,7 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 	}
 	interiorGap, err := store.ReplayRuntimeEvents(ctx, entry.SessionID, userID, 0, 10)
 	if err != nil { t.Fatalf("replay across interior gap: %v", err) }
-	if !interiorGap.SnapshotRequired || interiorGap.OldestSequence != 1 || len(interiorGap.Events) != 0 {
+	if !interiorGap.SnapshotRequired || !interiorGap.SnapshotAvailable || interiorGap.SnapshotThroughSequence != snapshot.ThroughSequence || interiorGap.OldestSequence != 1 || len(interiorGap.Events) != 0 {
 		t.Fatalf("expected snapshot-required response for interior event gap, got %+v", interiorGap)
 	}
 
@@ -97,10 +126,10 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 	if err != nil || ack != 2 { t.Fatalf("ack sequence 2 = %d, %v", ack, err) }
 	ack, err = store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, 1)
 	if err != nil || ack != 2 { t.Fatalf("older ack must not move cursor backwards: %d, %v", ack, err) }
-	if _, err := store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, 4); !errors.Is(err, ErrRuntimeAckAhead) {
+	if _, err := store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, snapshot.ThroughSequence+1); !errors.Is(err, ErrRuntimeAckAhead) {
 		t.Fatalf("ack beyond high-water mark must be rejected, got %v", err)
 	}
-	if _, err := store.ReplayRuntimeEvents(ctx, entry.SessionID, userID, 4, 10); !errors.Is(err, ErrRuntimeAckAhead) {
+	if _, err := store.ReplayRuntimeEvents(ctx, entry.SessionID, userID, snapshot.ThroughSequence+1, 10); !errors.Is(err, ErrRuntimeAckAhead) {
 		t.Fatalf("replay beyond high-water mark must be rejected, got %v", err)
 	}
 }
