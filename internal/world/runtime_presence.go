@@ -217,6 +217,7 @@ type PresenceEvent struct {
 type presenceClient struct {
 	principal PresencePrincipal
 	conn *websocket.Conn
+	joinedAt time.Time
 	writeMu sync.Mutex
 }
 
@@ -309,6 +310,7 @@ type PresenceHub struct {
 	mu sync.Mutex
 	instances map[string]map[string]*presenceClient
 	avatarStates map[string]map[string]PresenceEvent
+	presenceEvents map[string]map[string]PresenceEvent
 	durableDispatch bool
 }
 
@@ -316,6 +318,7 @@ func NewPresenceHub() *PresenceHub {
 	return &PresenceHub{
 		instances: make(map[string]map[string]*presenceClient),
 		avatarStates: make(map[string]map[string]PresenceEvent),
+		presenceEvents: make(map[string]map[string]PresenceEvent),
 	}
 }
 
@@ -323,19 +326,19 @@ func (h *PresenceHub) join(c *presenceClient) {
 	h.mu.Lock()
 	members := h.instances[c.principal.WorldInstanceID]
 	if members == nil { members = make(map[string]*presenceClient); h.instances[c.principal.WorldInstanceID] = members }
-	existing := make([]PresencePrincipal, 0, len(members))
-	for _, member := range members { existing = append(existing, member.principal) }
+	existing := make([]PresenceEvent, 0, len(members))
+	for _, member := range members {
+		existing = append(existing, PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:c.principal.WorldInstanceID, SessionID:member.principal.SessionID, UserID:member.principal.UserID, At:member.joinedAt})
+	}
 	states := make([]PresenceEvent, 0, len(h.avatarStates[c.principal.WorldInstanceID]))
 	for _, state := range h.avatarStates[c.principal.WorldInstanceID] { states = append(states, state) }
 	previous := members[c.principal.SessionID]
 	members[c.principal.SessionID] = c
 	h.mu.Unlock()
 	if previous != nil && previous != c { _ = previous.conn.Close() }
-	for _, member := range existing {
-		_ = c.send(PresenceEvent{ProtocolVersion: runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:c.principal.WorldInstanceID, SessionID:member.SessionID, UserID:member.UserID, At:time.Now().UTC()})
-	}
+	for _, member := range existing { _ = c.send(member) }
 	for _, state := range states { _ = c.send(state) }
-	h.broadcast(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:c.principal.WorldInstanceID, SessionID:c.principal.SessionID, UserID:c.principal.UserID, At:time.Now().UTC()})
+	h.broadcast(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:c.principal.WorldInstanceID, SessionID:c.principal.SessionID, UserID:c.principal.UserID, At:c.joinedAt})
 }
 
 func (h *PresenceHub) leave(c *presenceClient) bool {
@@ -404,27 +407,55 @@ func (h *PresenceHub) publishFromDispatcher(event PresenceEvent) { h.broadcast(e
 // publishRemoteTransient applies an ephemeral event received from PostgreSQL
 // or locally accepted by the publisher. It never writes to the durable event log.
 func (h *PresenceHub) publishRemoteTransient(event PresenceEvent) {
-	if event.Type == "avatar.state" {
-		h.mu.Lock()
-		states := h.avatarStates[event.WorldInstanceID]
-		if states == nil {
-			states = make(map[string]PresenceEvent)
-			h.avatarStates[event.WorldInstanceID] = states
+	h.mu.Lock()
+	accepted := true
+	if event.Type == "presence.joined" || event.Type == "presence.left" {
+		bySession := h.presenceEvents[event.WorldInstanceID]
+		if bySession == nil {
+			bySession = make(map[string]PresenceEvent)
+			h.presenceEvents[event.WorldInstanceID] = bySession
 		}
-		current, exists := states[event.SessionID]
-		if !exists || event.Sequence > current.Sequence {
-			states[event.SessionID] = event
+		current, exists := bySession[event.SessionID]
+		if exists && !event.At.After(current.At) {
+			accepted = false
+		} else {
+			bySession[event.SessionID] = event
+			if event.Type == "presence.left" {
+				if states := h.avatarStates[event.WorldInstanceID]; states != nil {
+					delete(states, event.SessionID)
+					if len(states) == 0 { delete(h.avatarStates, event.WorldInstanceID) }
+				}
+			}
 		}
-		h.mu.Unlock()
-	} else if event.Type == "presence.left" {
-		h.mu.Lock()
-		if states := h.avatarStates[event.WorldInstanceID]; states != nil {
-			delete(states, event.SessionID)
-			if len(states) == 0 { delete(h.avatarStates, event.WorldInstanceID) }
+	} else if event.Type == "avatar.state" {
+		if presence, exists := h.presenceEvents[event.WorldInstanceID][event.SessionID]; exists && presence.Type == "presence.left" {
+			accepted = false
+		} else {
+			states := h.avatarStates[event.WorldInstanceID]
+			if states == nil {
+				states = make(map[string]PresenceEvent)
+				h.avatarStates[event.WorldInstanceID] = states
+			}
+			current, exists := states[event.SessionID]
+			if !exists || event.Sequence > current.Sequence { states[event.SessionID] = event } else { accepted = false }
 		}
-		h.mu.Unlock()
 	}
-	h.broadcast(event)
+	h.mu.Unlock()
+	if accepted { h.broadcast(event) }
+}
+
+// localSnapshotEvents returns a point-in-time copy of this process's connected
+// members and latest avatar frames. It is used only to answer another node's
+// targeted snapshot request; it never queries or mutates durable world state.
+func (h *PresenceHub) localSnapshotEvents(instanceID string) []PresenceEvent {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	events := make([]PresenceEvent, 0, len(h.instances[instanceID])+len(h.avatarStates[instanceID]))
+	for _, member := range h.instances[instanceID] {
+		events = append(events, PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:instanceID, SessionID:member.principal.SessionID, UserID:member.principal.UserID, At:member.joinedAt})
+	}
+	for _, state := range h.avatarStates[instanceID] { events = append(events, state) }
+	return events
 }
 
 func (h *PresenceHub) publishAvatarState(event PresenceEvent) {
@@ -520,10 +551,13 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil { return }
-	client := &presenceClient{principal:principal, conn:conn}
+	client := &presenceClient{principal:principal, conn:conn, joinedAt:time.Now().UTC()}
 	h.Hub.join(client)
-	joined := PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:principal.WorldInstanceID, SessionID:principal.SessionID, UserID:principal.UserID, At:time.Now().UTC()}
-	if h.Fanout != nil { _ = h.Fanout.Publish(r.Context(), joined) }
+	joined := PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:principal.WorldInstanceID, SessionID:principal.SessionID, UserID:principal.UserID, At:client.joinedAt}
+	if h.Fanout != nil {
+		_ = h.Fanout.Publish(r.Context(), joined)
+		_ = h.Fanout.Publish(r.Context(), PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.snapshot.request", WorldInstanceID:principal.WorldInstanceID, SessionID:principal.SessionID, UserID:principal.UserID, At:client.joinedAt})
+	}
 	defer func(){
 		if h.Hub.leave(client) && h.Fanout != nil {
 			left := PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.left", WorldInstanceID:principal.WorldInstanceID, SessionID:principal.SessionID, UserID:principal.UserID, At:time.Now().UTC()}
