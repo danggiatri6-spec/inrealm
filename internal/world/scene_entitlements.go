@@ -107,6 +107,9 @@ func (s SQLStore) GrantSubscriptionScenePackage(ctx context.Context, subscriptio
 			sub.current_period_start, NULL
 		FROM world_subscriptions sub
 		JOIN world_scene_packages p ON p.id = $2 AND p.world_id = sub.world_id
+		JOIN world_plan_scene_packages mapping
+		  ON mapping.world_id = sub.world_id AND mapping.plan_code = sub.plan_code
+		 AND mapping.scene_package_id = p.id
 		JOIN worlds w ON w.id = p.world_id
 		WHERE sub.id = $1 AND sub.status IN ('active', 'trialing')
 		  AND sub.current_period_start <= now() AND sub.current_period_end > now()
