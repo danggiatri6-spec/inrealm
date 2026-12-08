@@ -61,6 +61,8 @@ var (
 
 func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in EnterWorldInput) (EnterWorldResult, error) {
 	if _, err := s.Get(ctx, userID, worldID); err != nil { return EnterWorldResult{}, ErrRuntimeAccess }
+	access, err := s.GetScenePackageAccess(ctx, userID, worldID, in.ScenePackageID)
+	if err != nil || !access.Allowed { return EnterWorldResult{}, ErrRuntimeAccess }
 	in.RoomKey = strings.TrimSpace(in.RoomKey)
 	if in.RoomKey == "" { in.RoomKey = "main" }
 	if len(in.RoomKey) > 64 { return EnterWorldResult{}, errors.New("room_key exceeds 64 characters") }
@@ -84,8 +86,12 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 
 	var packageExists bool
 	if err := tx.QueryRowContext(ctx, `
-		SELECT EXISTS(SELECT 1 FROM world_scene_packages
-		WHERE id = $1 AND world_id = $2 AND status = 'published')`,
+		SELECT EXISTS(
+			SELECT 1 FROM world_scene_packages p
+			JOIN worlds w ON w.id = p.world_id
+			WHERE p.id = $1 AND p.world_id = $2
+			  AND p.status = 'published' AND w.lifecycle_state = 'active'
+		)`,
 		in.ScenePackageID, worldID).Scan(&packageExists); err != nil {
 		return EnterWorldResult{}, fmt.Errorf("check scene package: %w", err)
 	}
