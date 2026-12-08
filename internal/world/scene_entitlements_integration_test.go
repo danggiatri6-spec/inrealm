@@ -74,12 +74,31 @@ func TestSQLStoreSceneEntitlementsAndSubscriptionStatus(t *testing.T) {
 	expiry := time.Now().UTC().Add(24*time.Hour)
 	grant, err := store.GrantScenePackageAccess(ctx, ownerID, world.ID, pkg.ID, residentID, &expiry)
 	if err != nil { t.Fatalf("grant owner entitlement: %v", err) }
+	grantNow := time.Now().UTC().Truncate(time.Second)
+	grantClaims := SceneDownloadGrantClaims{
+		Issuer:sceneGrantIssuer, Audience:sceneGrantAudience, Subject:residentID,
+		WorldID:world.ID, PackageID:pkg.ID, SceneID:"paid_garden", Version:"1.0.0",
+		ManifestSHA256:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		Scope:sceneGrantScope, TokenID:"integration-grant-token-0001",
+		IssuedAt:grantNow.Unix(), ExpiresAt:grantNow.Add(10*time.Minute).Unix(),
+	}
+	if err := store.RecordSceneDownloadGrant(ctx, grantClaims); err != nil {
+		t.Fatalf("record active scene download grant: %v", err)
+	}
+	grantActive, err := store.IsSceneDownloadGrantActive(ctx, grantClaims, grantNow.Add(time.Second))
+	if err != nil || !grantActive {
+		t.Fatalf("newly recorded grant should be active: active=%v err=%v", grantActive, err)
+	}
 	residentAccess, err = store.GetScenePackageAccess(ctx, residentID, world.ID, pkg.ID)
 	if err != nil || !residentAccess.Allowed || residentAccess.Reason != "entitled" {
 		t.Fatalf("owner grant should allow access: %#v, %v", residentAccess, err)
 	}
 	if err := store.RevokeScenePackageAccess(ctx, ownerID, world.ID, pkg.ID, residentID); err != nil {
 		t.Fatalf("revoke owner entitlement: %v", err)
+	}
+	grantActive, err = store.IsSceneDownloadGrantActive(ctx, grantClaims, grantNow.Add(2*time.Second))
+	if err != nil || grantActive {
+		t.Fatalf("revoked entitlement must invalidate previously issued download grant: active=%v err=%v", grantActive, err)
 	}
 	residentAccess, err = store.GetScenePackageAccess(ctx, residentID, world.ID, pkg.ID)
 	if err != nil || residentAccess.Allowed {
