@@ -373,22 +373,31 @@ func TestPostgresTransientFanoutListenerReconnectRestoresPeerState(t *testing.T)
 		}
 	}
 
-	member := &presenceClient{
-		principal: PresencePrincipal{WorldInstanceID: instanceID, SessionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", UserID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"},
-		joinedAt: time.Now().UTC(),
-		lastSeenAt: time.Now().UTC(),
-	}
-	avatar := PresenceEvent{
-		ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state", WorldInstanceID: instanceID,
-		SessionID: member.principal.SessionID, UserID: member.principal.UserID, Sequence: 12,
-		At: time.Now().UTC(), Payload: []byte(`{"position":[7,8,9],"rotation":[0,0,0,1]}`),
+	const memberCount = 16
+	members := make(map[string]*presenceClient, memberCount)
+	avatars := make(map[string]PresenceEvent, memberCount)
+	for i := 0; i < memberCount; i++ {
+		sessionID := fmt.Sprintf("aaaaaaaa-aaaa-4aaa-8aaa-%012x", i+1)
+		userID := fmt.Sprintf("bbbbbbbb-bbbb-4bbb-8bbb-%012x", i+1)
+		now := time.Now().UTC()
+		member := &presenceClient{
+			principal: PresencePrincipal{WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID},
+			joinedAt: now,
+			lastSeenAt: now,
+		}
+		members[sessionID] = member
+		avatars[sessionID] = PresenceEvent{
+			ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state", WorldInstanceID: instanceID,
+			SessionID: sessionID, UserID: userID, Sequence: int64(12+i),
+			At: now, Payload: []byte(`{"position":[7,8,9],"rotation":[0,0,0,1]}`),
+		}
 	}
 	hubA.mu.Lock()
-	hubA.instances[instanceID] = map[string]*presenceClient{member.principal.SessionID: member}
-	hubA.avatarStates[instanceID] = map[string]PresenceEvent{member.principal.SessionID: avatar}
+	hubA.instances[instanceID] = members
+	hubA.avatarStates[instanceID] = avatars
 	hubA.mu.Unlock()
 
-	// Model the remote node having missed both the join and avatar notification
+	// Model the remote node having missed every join and avatar notification
 	// while its LISTEN connection was unavailable.
 	hubB.mu.Lock()
 	delete(hubB.presenceEvents, instanceID)
@@ -418,13 +427,20 @@ func TestPostgresTransientFanoutListenerReconnectRestoresPeerState(t *testing.T)
 	defer ticker.Stop()
 	for {
 		hubB.mu.Lock()
-		presence, hasPresence := hubB.presenceEvents[instanceID][member.principal.SessionID]
-		state, hasAvatar := hubB.avatarStates[instanceID][member.principal.SessionID]
-		hubB.mu.Unlock()
-		if hasPresence && hasAvatar {
-			if presence.Type != "presence.joined" || presence.UserID != member.principal.UserID || state.Sequence != avatar.Sequence {
-				t.Fatalf("unexpected rehydrated state: presence=%+v avatar=%+v", presence, state)
+		restored := 0
+		for sessionID, member := range members {
+			presence, hasPresence := hubB.presenceEvents[instanceID][sessionID]
+			state, hasAvatar := hubB.avatarStates[instanceID][sessionID]
+			if hasPresence && hasAvatar {
+				if presence.Type != "presence.joined" || presence.UserID != member.principal.UserID || state.Sequence != avatars[sessionID].Sequence {
+					hubB.mu.Unlock()
+					t.Fatalf("unexpected rehydrated state for %s: presence=%+v avatar=%+v", sessionID, presence, state)
+				}
+				restored++
 			}
+		}
+		hubB.mu.Unlock()
+		if restored == memberCount {
 			return
 		}
 		select {
