@@ -97,6 +97,25 @@ func normalizeComponents(raw json.RawMessage) ([]byte, error) {
 	return json.Marshal(value)
 }
 
+func scanEntity(row interface{ Scan(...any) error }) (Entity, error) {
+	var entity Entity
+	var owner sql.NullString
+	var transform, components []byte
+	err := row.Scan(&entity.ID, &entity.WorldID, &entity.InstanceID, &owner,
+		&entity.EntityType, &transform, &components, &entity.Revision, &entity.CreatedAt, &entity.UpdatedAt)
+	if err != nil { return Entity{}, err }
+	if owner.Valid { entity.OwnerUserID = owner.String }
+	if err := json.Unmarshal(transform, &entity.Transform); err != nil {
+		return Entity{}, fmt.Errorf("decode entity transform: %w", err)
+	}
+	if len(components) == 0 { components = []byte("{}") }
+	entity.Components = append(json.RawMessage(nil), components...)
+	return entity, nil
+}
+
+const entityReturning = `id::text, world_id::text, instance_id::text, owner_user_id::text,
+	entity_type, transform, components, revision, created_at, updated_at`
+
 func (s SQLStore) checkEntityEditor(ctx context.Context, tx *sql.Tx, userID, instanceID string) (string, error) {
 	var worldID string
 	err := tx.QueryRowContext(ctx, `
@@ -141,15 +160,10 @@ func (s SQLStore) CreateEntity(ctx context.Context, userID, instanceID string, i
 	defer tx.Rollback()
 	worldID, err := s.checkEntityEditor(ctx, tx, userID, instanceID)
 	if err != nil { return EntityMutation{}, err }
-	var entity Entity
-	err = tx.QueryRowContext(ctx, `INSERT INTO world_entities
+	entity, err := scanEntity(tx.QueryRowContext(ctx, `INSERT INTO world_entities
 		(world_id, instance_id, owner_user_id, entity_type, transform, components)
-		VALUES($1, $2, $3, $4, $5, $6)
-		RETURNING id::text, world_id::text, instance_id::text, owner_user_id::text,
-			entity_type, transform, components, revision, created_at, updated_at`,
-		worldID, instanceID, userID, in.EntityType, transform, components).Scan(
-		&entity.ID, &entity.WorldID, &entity.InstanceID, &entity.OwnerUserID,
-		&entity.EntityType, &entity.Transform, &entity.Components, &entity.Revision, &entity.CreatedAt, &entity.UpdatedAt)
+		VALUES($1, $2, $3, $4, $5, $6) RETURNING `+entityReturning,
+		worldID, instanceID, userID, in.EntityType, transform, components))
 	if err != nil { return EntityMutation{}, fmt.Errorf("create world entity: %w", err) }
 	sequence, err := nextEntitySequence(ctx, tx, instanceID)
 	if err != nil { return EntityMutation{}, err }
@@ -179,16 +193,11 @@ func (s SQLStore) UpdateEntity(ctx context.Context, userID, instanceID, entityID
 	if err != nil { return EntityMutation{}, err }
 	defer tx.Rollback()
 	if _, err := s.checkEntityEditor(ctx, tx, userID, instanceID); err != nil { return EntityMutation{}, err }
-	var entity Entity
-	err = tx.QueryRowContext(ctx, `UPDATE world_entities SET
-		transform = COALESCE($5, transform), components = COALESCE($6, components),
+	entity, err := scanEntity(tx.QueryRowContext(ctx, `UPDATE world_entities SET
+		transform = COALESCE($4, transform), components = COALESCE($5, components),
 		revision = revision + 1, updated_at = now()
 		WHERE id = $1 AND instance_id = $2 AND deleted_at IS NULL AND revision = $3
-		RETURNING id::text, world_id::text, instance_id::text, owner_user_id::text,
-			entity_type, transform, components, revision, created_at, updated_at`,
-		entityID, instanceID, in.BaseRevision, userID, transform, components).Scan(
-		&entity.ID, &entity.WorldID, &entity.InstanceID, &entity.OwnerUserID,
-		&entity.EntityType, &entity.Transform, &entity.Components, &entity.Revision, &entity.CreatedAt, &entity.UpdatedAt)
+		RETURNING `+entityReturning, entityID, instanceID, in.BaseRevision, transform, components))
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists bool
 		if checkErr := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM world_entities WHERE id=$1 AND instance_id=$2 AND deleted_at IS NULL)", entityID, instanceID).Scan(&exists); checkErr != nil { return EntityMutation{}, checkErr }
@@ -210,15 +219,10 @@ func (s SQLStore) DeleteEntity(ctx context.Context, userID, instanceID, entityID
 	if err != nil { return EntityMutation{}, err }
 	defer tx.Rollback()
 	if _, err := s.checkEntityEditor(ctx, tx, userID, instanceID); err != nil { return EntityMutation{}, err }
-	var entity Entity
-	err = tx.QueryRowContext(ctx, `UPDATE world_entities SET deleted_at = now(),
+	entity, err := scanEntity(tx.QueryRowContext(ctx, `UPDATE world_entities SET deleted_at = now(),
 		revision = revision + 1, updated_at = now()
 		WHERE id = $1 AND instance_id = $2 AND deleted_at IS NULL AND revision = $3
-		RETURNING id::text, world_id::text, instance_id::text, owner_user_id::text,
-			entity_type, transform, components, revision, created_at, updated_at`,
-		entityID, instanceID, baseRevision).Scan(
-		&entity.ID, &entity.WorldID, &entity.InstanceID, &entity.OwnerUserID,
-		&entity.EntityType, &entity.Transform, &entity.Components, &entity.Revision, &entity.CreatedAt, &entity.UpdatedAt)
+		RETURNING `+entityReturning, entityID, instanceID, baseRevision))
 	if errors.Is(err, sql.ErrNoRows) { return EntityMutation{}, ErrEntityRevision }
 	if err != nil { return EntityMutation{}, fmt.Errorf("delete world entity: %w", err) }
 	sequence, err := nextEntitySequence(ctx, tx, instanceID)
@@ -236,16 +240,14 @@ func (s SQLStore) ListEntities(ctx context.Context, userID, instanceID string) (
 		WHERE i.id=$1 AND s.user_id=$2 AND s.status='active' AND s.lease_expires_at>now())`,
 		instanceID, userID).Scan(&allowed); err != nil { return nil, err }
 	if !allowed { return nil, ErrEntityForbidden }
-	rows, err := s.DB.QueryContext(ctx, `SELECT id::text, world_id::text, instance_id::text,
-		owner_user_id::text, entity_type, transform, components, revision, created_at, updated_at
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+entityReturning+`
 		FROM world_entities WHERE instance_id=$1 AND deleted_at IS NULL ORDER BY created_at, id`, instanceID)
 	if err != nil { return nil, err }
 	defer rows.Close()
 	entities := make([]Entity,0)
 	for rows.Next() {
-		var entity Entity
-		if err := rows.Scan(&entity.ID,&entity.WorldID,&entity.InstanceID,&entity.OwnerUserID,
-			&entity.EntityType,&entity.Transform,&entity.Components,&entity.Revision,&entity.CreatedAt,&entity.UpdatedAt); err != nil { return nil, err }
+		entity, err := scanEntity(rows)
+		if err != nil { return nil, err }
 		entities=append(entities,entity)
 	}
 	return entities, rows.Err()
