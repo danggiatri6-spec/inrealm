@@ -81,8 +81,10 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [ ] Asset metadata, ownership and permissions.
 - [ ] Object storage, upload validation and content hashing.
 - [x] Scene/package references and versioned catalog metadata.
-- [x] Initial local private scene origin: signed grant validation, package/version binding and per-asset digest verification.\n- [x] Trusted local scene-ingest CLI: strict v1 manifest validation, declared-file allowlist, SHA-256/size checks, symlink rejection and atomic immutable staging.\n- [ ] Multi-tenant upload/quarantine API, malware scanning and production object-storage/CDN adapter.\n- [ ] Scene dependency graph validation and creator-facing upload/publishing UI.
-- [ ] Creator-facing APIs.
+- [x] Initial local private scene origin: signed grant validation, package/version binding and per-asset digest verification.
+- [x] Trusted local scene-ingest CLI: strict v1 manifest validation, declared-file allowlist, SHA-256/size checks, symlink rejection and atomic immutable staging.
+- [ ] Multi-tenant upload/quarantine API, malware scanning and production object-storage/CDN adapter.
+- [ ] Scene dependency graph validation and creator-facing upload/publishing UI.
 
 ## M6 — Social and economy
 - [ ] Friends, groups and invitations.
