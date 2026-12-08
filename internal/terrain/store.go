@@ -182,7 +182,7 @@ func (s SQLStore) PutChunkWithEvent(
 	}
 	var afterCommit func()
 	if writer != nil {
-		afterCommit, err = writer.PersistTerrainChunkUpdated(ctx, tx, userID, chunk)
+		afterCommit, err = writer.PersistTerrainChunkUpdated(ctx, tx, userID, chunk.WorldID, chunk.ChunkX, chunk.ChunkY, chunk.Version, chunk.SamplesPerSide, chunk.ChunkWorldSize, chunk.SampleSpacing)
 		if err != nil {
 			return Chunk{}, fmt.Errorf("persist terrain update event: %w", err)
 		}
