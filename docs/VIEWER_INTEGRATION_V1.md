@@ -142,8 +142,11 @@ reloading the authoritative entity before applying another edit.
 
 The current Viewer entity convention uses `entity_type="primitive"` with
 `components.primitive_shape` for primitives, or `entity_type="gltf_instance"`
-with `components.asset_uri` for glTF instances. Components remain a JSON object
-owned by InRealm; SL object IDs are never used as Entity IDs.
+with `components.asset_uri` for glTF instances. Optional
+`components.material` contains `base_color`, `metallic_factor`,
+`roughness_factor`, `alpha_mode`, `alpha_cutoff` and
+`base_color_texture_uri`. Components remain a JSON object owned by InRealm;
+SL object IDs are never used as Entity IDs.
 
 ## 6. Current implementation boundary
 
