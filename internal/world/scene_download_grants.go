@@ -302,7 +302,7 @@ func (s SQLStore) GetScenePackageDownloadInfo(ctx context.Context, worldID, pack
 // RecordSceneDownloadGrant persists only the opaque token ID and its exact
 // authorization scope. The signed bearer token itself is never stored.
 func (s SQLStore) RecordSceneDownloadGrant(ctx context.Context, claims SceneDownloadGrantClaims) error {
-	_, err := s.DB.ExecContext(ctx, \`
+	result, err := s.DB.ExecContext(ctx, `
 		INSERT INTO scene_download_grants
 			(token_id, user_id, world_id, scene_package_id, issued_at, expires_at)
 		SELECT $1, $2, $3, p.id, to_timestamp($4), to_timestamp($5)
@@ -312,11 +312,18 @@ func (s SQLStore) RecordSceneDownloadGrant(ctx context.Context, claims SceneDown
 		  AND p.scene_id = $7 AND p.version = $8
 		  AND p.manifest_sha256 = $9 AND p.status = 'published'
 		  AND w.lifecycle_state = 'active'
-	\`, claims.TokenID, claims.Subject, claims.WorldID, claims.IssuedAt,
+	`, claims.TokenID, claims.Subject, claims.WorldID, claims.IssuedAt,
 		claims.ExpiresAt, claims.PackageID, claims.SceneID, claims.Version,
 		claims.ManifestSHA256)
 	if err != nil {
 		return fmt.Errorf("record scene download grant: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("read scene download grant insert result: %w", err)
+	}
+	if affected != 1 {
+		return ErrNotFound
 	}
 	return nil
 }
@@ -325,7 +332,7 @@ func (s SQLStore) RecordSceneDownloadGrant(ctx context.Context, claims SceneDown
 // private origin. It also binds the jti to every signed scope field.
 func (s SQLStore) IsSceneDownloadGrantActive(ctx context.Context, claims SceneDownloadGrantClaims, now time.Time) (bool, error) {
 	var active bool
-	err := s.DB.QueryRowContext(ctx, \`
+	err := s.DB.QueryRowContext(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM scene_download_grants g
 			JOIN world_scene_packages p ON p.id = g.scene_package_id
@@ -337,11 +344,21 @@ func (s SQLStore) IsSceneDownloadGrantActive(ctx context.Context, claims SceneDo
 			  AND p.manifest_sha256 = $10 AND p.status = 'published'
 			  AND w.lifecycle_state = 'active'
 		)
-	\`, claims.TokenID, claims.Subject, claims.WorldID, claims.PackageID,
+	`, claims.TokenID, claims.Subject, claims.WorldID, claims.PackageID,
 		claims.IssuedAt, claims.ExpiresAt, now.UTC(), claims.SceneID,
 		claims.Version, claims.ManifestSHA256).Scan(&active)
 	if err != nil {
 		return false, fmt.Errorf("check scene download grant registry: %w", err)
 	}
-	return active, nil
+	if !active {
+		return false, nil
+	}
+	access, err := s.GetScenePackageAccess(ctx, claims.Subject, claims.WorldID, claims.PackageID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("recheck current scene package entitlement: %w", err)
+	}
+	return access.Allowed, nil
 }
