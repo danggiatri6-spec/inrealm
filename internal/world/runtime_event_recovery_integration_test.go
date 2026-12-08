@@ -129,6 +129,9 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 	if initialWatermark.SafeThroughSequence != 0 || initialWatermark.ActiveSessionAck != 0 {
 		t.Fatalf("unacknowledged active session must block retention: %+v", initialWatermark)
 	}
+	if deleted, safe, err := store.PruneRuntimeEvents(ctx, entry.WorldInstanceID); err != nil || deleted != 0 || safe != 0 {
+		t.Fatalf("missing dispatcher cursor and active ACK must block deletion: deleted=%d safe=%d err=%v", deleted, safe, err)
+	}
 	if _, err := store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, scheduledSequence); err != nil {
 		t.Fatalf("acknowledge runtime events for retention test: %v", err)
 	}
