@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,6 +31,7 @@ type PostgresRuntimeTransientFanout struct {
 	Hub *PresenceHub
 	NodeID string
 	Ready chan<- struct{}
+	poolMu sync.RWMutex
 	pool *pgxpool.Pool
 }
 
@@ -44,8 +46,15 @@ func (f *PostgresRuntimeTransientFanout) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("create runtime transient publisher pool: %w", err)
 	}
+	f.poolMu.Lock()
 	f.pool = pool
-	defer func() { pool.Close(); f.pool = nil }()
+	f.poolMu.Unlock()
+	defer func() {
+		f.poolMu.Lock()
+		f.pool = nil
+		f.poolMu.Unlock()
+		pool.Close()
+	}()
 	conn, err := pgx.Connect(ctx, f.DSN)
 	if err != nil {
 		return fmt.Errorf("connect runtime transient listener: %w", err)
@@ -96,16 +105,18 @@ func (f *PostgresRuntimeTransientFanout) Publish(ctx context.Context, event Pres
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	f.poolMu.RLock()
+	defer f.poolMu.RUnlock()
 	if f.pool == nil {
 		return errors.New("runtime transient publisher is not ready")
 	}
 	if _, err := f.pool.Exec(ctx, "SELECT pg_notify($1, $2)", runtimeTransientChannel, string(payload)); err != nil {
-		f.Hub.publishRemoteTransient(event)
+		if event.Type == "avatar.state" { f.Hub.publishRemoteTransient(event) }
 		return fmt.Errorf("publish runtime transient event: %w", err)
 	}
-	// Deliver locally after PostgreSQL accepted the notification. The listener
-	// skips this process's own origin to avoid duplicate local frames.
-	f.Hub.publishRemoteTransient(event)
+	// Presence join/leave is already broadcast by the local hub. Avatar state
+	// is delivered here because it bypasses the ordinary local broadcast path.
+	if event.Type == "avatar.state" { f.Hub.publishRemoteTransient(event) }
 	return nil
 }
 
