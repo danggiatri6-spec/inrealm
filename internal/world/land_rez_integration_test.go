@@ -53,6 +53,13 @@ func TestSQLLandStoreRezEnforcesParcelOwnerAndRegionBudgets(t *testing.T) {
 	result,err:=landStore.RezLandLinkset(ctx,ownerID,entry.WorldInstanceID,input)
 	if err!=nil { t.Fatalf("rez within capacity: %v",err) }
 	if result.EntityID=="" { t.Fatal("rez must create a Viewer-visible runtime entity") }
+	editedTransform:=EntityTransform{Position:[3]float64{1,1,1},Rotation:[4]float64{0,0,0,1},Scale:[3]float64{1,1,1}}
+	if _,err:=worldStore.UpdateEntity(ctx,ownerID,entry.WorldInstanceID,result.EntityID,UpdateEntityInput{BaseRevision:1,Transform:&editedTransform});!errors.Is(err,ErrEntityForbidden) {
+		t.Fatalf("generic entity update must not bypass linkset accounting, got %v",err)
+	}
+	if _,err:=worldStore.DeleteEntity(ctx,ownerID,entry.WorldInstanceID,result.EntityID,1);!errors.Is(err,ErrEntityForbidden) {
+		t.Fatalf("generic entity delete must use linkset lifecycle, got %v",err)
+	}
 	if result.LandImpact!=2 || result.ParcelUsedLandImpact!=2 || result.RegionUsedLandImpact!=2 || result.ParcelCapacity!=2 {
 		t.Fatalf("unexpected quota result: %+v",result)
 	}
