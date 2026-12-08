@@ -323,7 +323,7 @@ func TestPostgresTransientFanoutConcurrentMultiInstanceIsolation(t *testing.T) {
 }
 
 
-func TestPostgresTransientFanoutRehydratesPeersAfterListenerReconnect(t *testing.T) {
+func TestPostgresTransientFanoutSnapshotPublicationRestoresPeerState(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" { t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test") }
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -361,7 +361,6 @@ func TestPostgresTransientFanoutRehydratesPeersAfterListenerReconnect(t *testing
 
 	// Model the remote node having missed both the join and avatar notification
 	// while its LISTEN connection was unavailable.
-	if err := fanoutB.publishLocalSnapshot(ctx); err != nil { t.Fatalf("initial remote snapshot: %v", err) }
 	hubA.mu.Lock()
 	delete(hubA.presenceEvents, instanceID)
 	delete(hubA.avatarStates, instanceID)
