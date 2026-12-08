@@ -30,7 +30,6 @@ func TestPasswordAuthRegisterLoginAndRejectsInvalidCredentials(t *testing.T) {
 	register := passwordRequest(t, mux, "/api/v1/auth/register", `{"username":"Test_User","password":"correct-horse-battery"}`, peer)
 	if register.Code != http.StatusOK { t.Fatalf("register status=%d body=%s", register.Code, register.Body.String()) }
 	if register.Header().Get("Cache-Control") != "no-store" { t.Fatal("registration response must be no-store") }
-	var pair TokenPair
 	var response map[string]any
 	if err := json.Unmarshal(register.Body.Bytes(), &response); err != nil { t.Fatal(err) }
 	if response["access_token"] == nil || response["refresh_token"] == nil { t.Fatalf("missing session tokens: %#v", response) }
