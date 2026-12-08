@@ -207,6 +207,20 @@ func main() {
 				log.Fatalf("runtime snapshot scheduler stopped unexpectedly: %v", err)
 			}
 		}()
+		if strings.EqualFold(strings.TrimSpace(os.Getenv("INREALM_RUNTIME_EVENT_RETENTION_ENABLED")), "true") {
+			retentionWorker := world.RuntimeEventRetentionWorker{
+				DB: db,
+				Store: world.SQLStore{DB: db},
+				Interval: 10 * time.Minute,
+				BatchSize: 25,
+			}
+			go func() {
+				if err := retentionWorker.Run(stopCtx); err != nil && !errors.Is(err, context.Canceled) {
+					log.Fatalf("runtime event retention worker stopped unexpectedly: %v", err)
+				}
+			}()
+			log.Printf("runtime event retention worker enabled; pruning is gated by snapshot, active-session ACK and all-node dispatcher watermarks")
+		}
 		nodePrefix := strings.TrimSpace(os.Getenv("INREALM_NODE_ID"))
 		if nodePrefix == "" {
 			hostname, hostErr := os.Hostname()
