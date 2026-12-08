@@ -215,6 +215,16 @@ func (s SQLStore) checkEntityEditor(ctx context.Context, tx *sql.Tx, userID, ins
 	return worldID, nil
 }
 
+func checkEntityNotLandLinkset(ctx context.Context,tx *sql.Tx,entityID string) error {
+	var linked bool
+	if err:=tx.QueryRowContext(ctx,`
+		SELECT EXISTS(SELECT 1 FROM world_land_linksets
+			WHERE entity_id=$1 AND state='active' AND deleted_at IS NULL)
+	`,entityID).Scan(&linked);err!=nil{return fmt.Errorf("check land linkset ownership: %w",err)}
+	if linked{return ErrEntityForbidden}
+	return nil
+}
+
 func nextEntitySequence(ctx context.Context, tx *sql.Tx, instanceID string) (int64, error) {
 	var sequence int64
 	err := tx.QueryRowContext(ctx, `UPDATE world_instances SET last_event_sequence = last_event_sequence + 1,
@@ -281,6 +291,7 @@ func (s SQLStore) UpdateEntity(ctx context.Context, userID, instanceID, entityID
 	defer tx.Rollback()
 	worldID, err := s.checkEntityEditor(ctx, tx, userID, instanceID)
 	if err != nil { return EntityMutation{}, err }
+	if err:=checkEntityNotLandLinkset(ctx,tx,entityID);err!=nil{return EntityMutation{},err}
 	if len(in.Components) > 0 {
 		var entityType string
 		err := tx.QueryRowContext(ctx, `SELECT entity_type FROM world_entities
@@ -318,6 +329,7 @@ func (s SQLStore) DeleteEntity(ctx context.Context, userID, instanceID, entityID
 	if err != nil { return EntityMutation{}, err }
 	defer tx.Rollback()
 	if _, err := s.checkEntityEditor(ctx, tx, userID, instanceID); err != nil { return EntityMutation{}, err }
+	if err:=checkEntityNotLandLinkset(ctx,tx,entityID);err!=nil{return EntityMutation{},err}
 	entity, err := scanEntity(tx.QueryRowContext(ctx, `UPDATE world_entities SET deleted_at = now(),
 		revision = revision + 1, updated_at = now()
 		WHERE id = $1 AND instance_id = $2 AND deleted_at IS NULL AND revision = $3
