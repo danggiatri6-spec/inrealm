@@ -71,7 +71,7 @@ func (s SQLStore) GetChunk(
 			)
 		  )
 	`
-	chunk, err := scanChunk(tx.QueryRowContext(ctx, query, worldID, userID, chunkX, chunkY))
+	chunk, err := scanChunk(s.DB.QueryRowContext(ctx, query, worldID, userID, chunkX, chunkY))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Chunk{}, ErrNotFound
 	}
@@ -144,7 +144,7 @@ func (s SQLStore) PutChunkWithEvent(
 			updated_at = now()
 		WHERE world_terrain_chunks.version = $10
 		RETURNING ` + chunkReturningColumns
-	chunk, err := scanChunk(s.DB.QueryRowContext(ctx, query,
+	chunk, err := scanChunk(tx.QueryRowContext(ctx, query,
 		worldID, userID, chunkX, chunkY, input.SamplesPerSide,
 		input.ChunkWorldSize, input.SampleSpacing, string(elevationsJSON), userID, input.ExpectedVersion))
 	if errors.Is(err, sql.ErrNoRows) {
