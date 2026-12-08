@@ -44,6 +44,8 @@ type RuntimeEventReplay struct {
 	NextAfterSequence int64              `json:"next_after_sequence"`
 	HasMore          bool                `json:"has_more"`
 	SnapshotRequired bool                `json:"snapshot_required"`
+	SnapshotAvailable bool               `json:"snapshot_available"`
+	SnapshotThroughSequence int64        `json:"snapshot_through_sequence,omitempty"`
 	Events           []RuntimeReplayEvent `json:"events"`
 }
 
@@ -117,6 +119,26 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 	if result.LatestSequence > after && (!oldest.Valid || oldest.Int64 != after+1 || retainedCount != result.LatestSequence-after) {
 		result.SnapshotRequired = true
 		if oldest.Valid { result.OldestSequence = oldest.Int64 }
+		var snapshotSequence sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `
+			SELECT MAX(through_sequence) FROM world_instance_snapshots
+			WHERE instance_id=$1 AND through_sequence >= $2 AND through_sequence <= $3
+		`, result.WorldInstanceID, after, result.LatestSequence).Scan(&snapshotSequence); err != nil {
+			return RuntimeEventReplay{}, fmt.Errorf("find runtime recovery snapshot: %w", err)
+		}
+		if snapshotSequence.Valid {
+			var postSnapshotCount int64
+			if err := tx.QueryRowContext(ctx, `
+				SELECT COUNT(*) FROM world_instance_events
+				WHERE instance_id=$1 AND sequence>$2 AND sequence<=$3
+			`, result.WorldInstanceID, snapshotSequence.Int64, result.LatestSequence).Scan(&postSnapshotCount); err != nil {
+				return RuntimeEventReplay{}, fmt.Errorf("verify events after runtime snapshot: %w", err)
+			}
+			if postSnapshotCount == result.LatestSequence-snapshotSequence.Int64 {
+				result.SnapshotAvailable = true
+				result.SnapshotThroughSequence = snapshotSequence.Int64
+			}
+		}
 		return result, nil
 	}
 	if oldest.Valid { result.OldestSequence = oldest.Int64 }
