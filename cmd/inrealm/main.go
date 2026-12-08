@@ -17,6 +17,7 @@ import (
 	"github.com/danggiatri6-spec/inrealm/internal/identity"
 	"github.com/danggiatri6-spec/inrealm/internal/platform"
 	"github.com/danggiatri6-spec/inrealm/internal/scenedelivery"
+	"github.com/danggiatri6-spec/inrealm/internal/terrain"
 	"github.com/danggiatri6-spec/inrealm/internal/world"
 )
 
@@ -138,6 +139,7 @@ func main() {
 		}
 		store := world.SQLStore{DB: db}
 		world.Handler{Store: store}.Register(mux, auth)
+		terrain.Handler{Store: terrain.SQLStore{DB: db}}.Register(mux, auth)
 		world.MembersHandler{Store: store}.Register(mux, auth)
 		world.ScenePackagesHandler{Worlds: store, Packages: store}.Register(mux, auth)
 

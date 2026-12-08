@@ -1,0 +1,31 @@
+package terrain
+
+import (
+	"context"
+	"time"
+)
+
+type Chunk struct {
+	WorldID         string    `json:"world_id"`
+	ChunkX          int32     `json:"chunk_x"`
+	ChunkY          int32     `json:"chunk_y"`
+	SamplesPerSide  uint32    `json:"samples_per_side"`
+	ChunkWorldSize  float64   `json:"chunk_world_size"`
+	SampleSpacing   float64   `json:"sample_spacing"`
+	Elevations      []float64 `json:"elevations"`
+	Version         uint64    `json:"version"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+type PutChunkInput struct {
+	ExpectedVersion uint64    `json:"expected_version"`
+	SamplesPerSide uint32    `json:"samples_per_side"`
+	ChunkWorldSize float64   `json:"chunk_world_size"`
+	SampleSpacing  float64   `json:"sample_spacing"`
+	Elevations     []float64 `json:"elevations"`
+}
+
+type Store interface {
+	GetChunk(ctx context.Context, userID, worldID string, chunkX, chunkY int32) (Chunk, error)
+	PutChunk(ctx context.Context, userID, worldID string, chunkX, chunkY int32, input PutChunkInput) (Chunk, error)
+}
