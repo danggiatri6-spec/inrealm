@@ -157,3 +157,10 @@ When event replay returns `snapshot_required=true`, inspect `snapshot_available`
 ### Automatic snapshot scheduling
 
 InRealm runs a background snapshot scheduler on a single elected process. A PostgreSQL session advisory lock prevents multiple API replicas from scheduling the same work; non-leader replicas retry election so they can take over after the leader exits. The leader scans every five minutes and snapshots running instances after at least 250 new durable events since the latest checkpoint, processing at most 25 instances per pass. The threshold is rechecked under the instance row lock before capture. Oversized states (over 8 MiB) are skipped and logged; they are retried on a later pass. Only the newest three snapshots per instance are retained. This scheduler does not delete or truncate world_instance_events; event-log retention remains disabled until a separate safe multi-node consumer/ACK policy is implemented.
+
+
+### Event-log retention safety watermark (diagnostic only)
+
+The backend can calculate a conservative per-instance candidate sequence for future event retention. The candidate is the minimum of: the latest persisted snapshot sequence, the lowest ACK among all unexpired active or suspended Viewer sessions, and the lowest cursor among every registered InRealm process dispatcher. The result is also capped at the instance high-water mark. Missing snapshots or dispatcher cursors produce a zero watermark. Expired sessions no longer block retention because they must recover from a stored snapshot or authoritative-state hydration when they enter again. Stale dispatcher cursor rows remain part of the minimum until startup cleanup verifies that their process advisory lock is no longer held; this can delay cleanup but cannot make deletion unsafe.
+
+This release only computes and tests the watermark. It does not delete, truncate or partition event history. A later retention worker must revalidate the watermark while holding the instance row lock and must preserve a snapshot at or before the first retained event boundary before deleting anything.
