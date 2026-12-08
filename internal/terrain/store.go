@@ -1,0 +1,168 @@
+package terrain
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+var (
+	ErrNotFound  = errors.New("terrain chunk not found")
+	ErrForbidden = errors.New("terrain chunk access denied")
+	ErrVersionConflict = errors.New("terrain chunk version conflict")
+)
+
+type SQLStore struct {
+	DB *sql.DB
+}
+
+type rowScanner interface {
+	Scan(...any) error
+}
+
+func scanChunk(row rowScanner) (Chunk, error) {
+	var chunk Chunk
+	var elevationsJSON []byte
+	err := row.Scan(
+		&chunk.WorldID,
+		&chunk.ChunkX,
+		&chunk.ChunkY,
+		&chunk.SamplesPerSide,
+		&chunk.ChunkWorldSize,
+		&chunk.SampleSpacing,
+		&elevationsJSON,
+		&chunk.Version,
+		&chunk.UpdatedAt,
+	)
+	if err != nil {
+		return Chunk{}, err
+	}
+	if err := json.Unmarshal(elevationsJSON, &chunk.Elevations); err != nil {
+		return Chunk{}, fmt.Errorf("decode stored terrain elevations: %w", err)
+	}
+	return chunk, nil
+}
+
+const chunkSelectColumns = `c.world_id::text, c.chunk_x, c.chunk_y, c.samples_per_side,
+	c.chunk_world_size, c.sample_spacing, c.elevations::text, c.version, c.updated_at`
+
+const chunkReturningColumns = `world_id::text, chunk_x, chunk_y, samples_per_side,
+	chunk_world_size, sample_spacing, elevations::text, version, updated_at`
+
+func (s SQLStore) GetChunk(
+	ctx context.Context,
+	userID, worldID string,
+	chunkX, chunkY int32,
+) (Chunk, error) {
+	query := `
+		SELECT ` + chunkSelectColumns + `
+		FROM world_terrain_chunks c
+		JOIN worlds w ON w.id = c.world_id
+		WHERE c.world_id = $1 AND c.chunk_x = $3 AND c.chunk_y = $4
+		  AND (
+			w.owner_user_id = $2 OR
+			(w.visibility = 'public' AND w.lifecycle_state = 'active') OR
+			EXISTS (
+				SELECT 1 FROM world_memberships m
+				WHERE m.world_id = w.id AND m.user_id = $2
+				  AND (w.lifecycle_state = 'active' OR m.membership_role IN ('owner', 'admin'))
+			)
+		  )
+	`
+	chunk, err := scanChunk(s.DB.QueryRowContext(ctx, query, worldID, userID, chunkX, chunkY))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Chunk{}, ErrNotFound
+	}
+	if err != nil {
+		return Chunk{}, fmt.Errorf("get terrain chunk: %w", err)
+	}
+	return chunk, nil
+}
+
+func (s SQLStore) PutChunk(
+	ctx context.Context,
+	userID, worldID string,
+	chunkX, chunkY int32,
+	input PutChunkInput,
+) (Chunk, error) {
+	if err := validateChunkInput(input); err != nil { return Chunk{}, err }
+	elevationsJSON, err := json.Marshal(input.Elevations)
+	if err != nil {
+		return Chunk{}, fmt.Errorf("encode terrain elevations: %w", err)
+	}
+
+	query := `
+		INSERT INTO world_terrain_chunks (
+			world_id, chunk_x, chunk_y, samples_per_side,
+			chunk_world_size, sample_spacing, elevations, version, updated_by
+		)
+		SELECT w.id, $3, $4, $5, $6, $7, $8::jsonb, 1, $9
+		FROM worlds w
+		WHERE w.id = $1 AND (
+			$10 = 0 OR EXISTS (
+				SELECT 1 FROM world_terrain_chunks current_chunk
+				WHERE current_chunk.world_id = w.id
+				  AND current_chunk.chunk_x = $3 AND current_chunk.chunk_y = $4
+				  AND current_chunk.version = $10
+			)
+		) AND (
+			w.owner_user_id = $2 OR
+			EXISTS (
+				SELECT 1 FROM world_memberships m
+				WHERE m.world_id = w.id AND m.user_id = $2
+				  AND (
+					m.membership_role IN ('owner', 'admin') OR
+					(w.lifecycle_state = 'active' AND m.membership_role = 'editor')
+				  )
+			)
+		)
+		ON CONFLICT (world_id, chunk_x, chunk_y) DO UPDATE SET
+			samples_per_side = EXCLUDED.samples_per_side,
+			chunk_world_size = EXCLUDED.chunk_world_size,
+			sample_spacing = EXCLUDED.sample_spacing,
+			elevations = EXCLUDED.elevations,
+			version = world_terrain_chunks.version + 1,
+			updated_by = EXCLUDED.updated_by,
+			updated_at = now()
+		WHERE world_terrain_chunks.version = $10
+		RETURNING ` + chunkReturningColumns
+	chunk, err := scanChunk(s.DB.QueryRowContext(ctx, query,
+		worldID, userID, chunkX, chunkY, input.SamplesPerSide,
+		input.ChunkWorldSize, input.SampleSpacing, string(elevationsJSON), userID, input.ExpectedVersion))
+	if errors.Is(err, sql.ErrNoRows) {
+		var exists, allowed bool
+		if checkErr := s.DB.QueryRowContext(ctx, `
+			SELECT
+				EXISTS(SELECT 1 FROM worlds WHERE id = $1),
+				EXISTS(
+					SELECT 1 FROM worlds w
+					WHERE w.id = $1 AND (
+						w.owner_user_id = $2 OR
+						EXISTS (
+							SELECT 1 FROM world_memberships m
+							WHERE m.world_id = w.id AND m.user_id = $2
+							  AND (
+								m.membership_role IN ('owner', 'admin') OR
+								(w.lifecycle_state = 'active' AND m.membership_role = 'editor')
+							  )
+						)
+					)
+				)
+		`, worldID, userID).Scan(&exists, &allowed); checkErr != nil {
+			return Chunk{}, fmt.Errorf("check terrain write permission after conflict: %w", checkErr)
+		}
+		if !exists {
+			return Chunk{}, ErrNotFound
+		}
+		if !allowed {
+			return Chunk{}, ErrForbidden
+		}
+		return Chunk{}, ErrVersionConflict
+	}
+	if err != nil {
+		return Chunk{}, fmt.Errorf("save terrain chunk: %w", err)
+	}
+	return chunk, nil
+}

@@ -1236,6 +1236,73 @@ paths:
           description: Caller cannot manage members
         "404":
           description: World or removable member not found
+  /api/v1/worlds/{worldID}/terrain/chunks/{chunkX}/{chunkY}:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: chunkX
+        required: true
+        schema:
+          type: integer
+          format: int32
+      - in: path
+        name: chunkY
+        required: true
+        schema:
+          type: integer
+          format: int32
+    get:
+      summary: Read a versioned terrain chunk visible to the authenticated principal
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Terrain chunk and current server version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TerrainChunk"
+        "400":
+          description: Invalid world ID or chunk coordinates
+        "401":
+          description: Authentication required
+        "404":
+          description: World or terrain chunk not found or not visible
+    put:
+      summary: Create or update a terrain chunk (owner, admin or active-world editor)
+      description: expected_version must be 0 when creating a chunk or the current server version when updating. Stale writes are rejected with 409. Elevations are row-major samples; negative values are valid. Water depth is not stored in this resource and must be derived from water surface elevation and the shared terrain query.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutTerrainChunk"
+      responses:
+        "200":
+          description: Saved terrain chunk with incremented server version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TerrainChunk"
+        "400":
+          description: Invalid dimensions, spacing, elevation count or numeric value
+        "401":
+          description: Authentication required
+        "403":
+          description: Caller cannot edit terrain in this world
+        "404":
+          description: World not found
+        "409":
+          description: Terrain chunk version conflict; reload before editing
 components:
   securitySchemes:
     bearerAuth:
@@ -1334,6 +1401,65 @@ components:
         updated_by_user_id:
           type: string
           format: uuid
+        updated_at:
+          type: string
+          format: date-time
+    PutTerrainChunk:
+      type: object
+      additionalProperties: false
+      required: [expected_version, samples_per_side, chunk_world_size, sample_spacing, elevations]
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Use 0 to create a chunk; use the latest version to update it.
+        samples_per_side:
+          type: integer
+          minimum: 2
+          maximum: 129
+        chunk_world_size:
+          type: number
+          exclusiveMinimum: 0
+          exclusiveMaximum: 1000000
+        sample_spacing:
+          type: number
+          exclusiveMinimum: 0
+          exclusiveMaximum: 1000000
+          description: Must span exactly one chunk with samples_per_side - 1 intervals.
+        elevations:
+          type: array
+          minItems: 4
+          maxItems: 16641
+          items:
+            type: number
+            description: Terrain elevation in scene-local metres; negative values are valid.
+    TerrainChunk:
+      type: object
+      required: [world_id, chunk_x, chunk_y, samples_per_side, chunk_world_size, sample_spacing, elevations, version, updated_at]
+      properties:
+        world_id:
+          type: string
+          format: uuid
+        chunk_x:
+          type: integer
+          format: int32
+        chunk_y:
+          type: integer
+          format: int32
+        samples_per_side:
+          type: integer
+        chunk_world_size:
+          type: number
+        sample_spacing:
+          type: number
+        elevations:
+          type: array
+          items:
+            type: number
+        version:
+          type: integer
+          format: int64
         updated_at:
           type: string
           format: date-time

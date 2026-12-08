@@ -107,4 +107,8 @@ Do not mark interfaces as completed features. Each feature needs a working verti
 
 ## Terrain and water contract
 
+- [x] Versioned PostgreSQL terrain-chunk persistence with authenticated GET/PUT, per-chunk optimistic versioning, owner/admin/editor write permissions and negative-elevation support.
+- [ ] Viewer terrain-chunk streaming/cache and HeightfieldTerrainProvider integration.
+- [ ] Shared water-surface rendering and depth derived from the same terrain query; no independent water-depth storage.
+
 The proposed cross-repository contract is documented in [Terrain and Water Runtime Contract](runtime/TERRAIN_WATER_RUNTIME_CONTRACT.md). It defines one shared terrain elevation authority and derives water depth from surface elevation minus terrain elevation. It is a design baseline only; terrain chunk persistence, water rendering, swimming and multiplayer terrain replication remain unimplemented until their code and multi-client tests land.
