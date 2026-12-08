@@ -36,11 +36,11 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] PostgreSQL authorization evaluator for membership roles, lifecycle, public visibility and resource-scoped grants; grants cannot exceed product capabilities or transfer ownership.
 - [x] Persisted world subscriptions and per-scene entitlement grants with expiry, revocation and subscription-period checks.
 - [x] Authenticated scene access-decision API and owner-issued grant/revoke APIs.
-- [x] Transactional verified billing-event ledger with event-ID idempotency, payload-reuse conflict detection, stale-event protection and atomic subscription/entitlement reconciliation.
-- [ ] Provider-specific webhook signature, timestamp-window/replay verification and subscription adapter.
+- [x] Generic transactional verified-event ledger foundation with event-ID idempotency, payload-reuse conflict detection, stale-event protection and atomic subscription/entitlement reconciliation (not connected to a payment provider).
+- [ ] Optional Second Life purchase/entitlement verification adapter, only after a supported and verifiable SL-side transaction signal is identified. No Stripe/Paddle or InRealm payment collection is planned for the initial product.
 - [x] Server-controlled world plan-to-scene-package mapping with transactional reconciliation of active subscription grants.
 - [x] Authenticated world-owner API for managing plan-to-package mappings.
-- [ ] Entitlement-gated signed manifest/asset delivery through a private CDN or object-storage origin.
+- [ ] Short-lived, entitlement-checked manifest/asset download authorization through a private CDN or object-storage origin (current delivery priority; independent of payment processing).
 - [x] Versioned scene package metadata catalog scoped to worlds, with authenticated visibility and owner-only publishing.
 - [x] Owner-controlled scene package lifecycle: disable and republish immutable versions; disabled versions disappear from the catalog.
 - [x] Manifest URL must be HTTPS and its SHA-256 must be supplied as catalog metadata.
@@ -86,7 +86,7 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [ ] Friends, groups and invitations.
 - [ ] Product catalog and commerce domain.
 - [ ] Ledger-based transactions and audit trail.
-- [ ] External payment integration after legal and operational review.
+- [ ] External payment integration is out of scope for the initial product; purchases remain in Second Life.
 
 ## M7 — Scale and operations
 - [ ] Runtime placement, instance ownership and handoff/recovery.
