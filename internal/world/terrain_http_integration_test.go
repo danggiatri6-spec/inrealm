@@ -2,6 +2,7 @@ package world
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -112,10 +113,16 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 	if eventCount != 1 {
 		t.Fatalf("terrain event count = %d, want 1; payload=%s", eventCount, payload)
 	}
-	if !strings.Contains(payload, `"chunk_x":-3`) ||
-		!strings.Contains(payload, `"chunk_y":4`) ||
-		!strings.Contains(payload, `"terrain_version":1`) ||
-		!strings.Contains(payload, `"fetch_required":true`) {
-		t.Fatalf("unexpected terrain invalidation payload: %s", payload)
+	var event struct {
+		ChunkX int32 `json:"chunk_x"`
+		ChunkY int32 `json:"chunk_y"`
+		TerrainVersion uint64 `json:"terrain_version"`
+		FetchRequired bool `json:"fetch_required"`
+	}
+	if err := json.Unmarshal([]byte(payload), &event); err != nil {
+		t.Fatalf("decode terrain invalidation payload: %v; payload=%s", err, payload)
+	}
+	if event.ChunkX != -3 || event.ChunkY != 4 || event.TerrainVersion != 1 || !event.FetchRequired {
+		t.Fatalf("unexpected terrain invalidation payload: %+v", event)
 	}
 }
