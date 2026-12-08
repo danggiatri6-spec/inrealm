@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"strings"
 	"time"
 
 	"github.com/danggiatri6-spec/inrealm/internal/landimpact"
@@ -232,10 +230,3 @@ func (s SQLLandStore) RezLandLinkset(ctx context.Context, userID, instanceID str
 	},nil
 }
 
-// Avoid accidental float overflow or invalid area conversions in future callers.
-func landAreaMeters(cells int64) uint64 {
-	if cells <= 0 || cells > math.MaxInt64/16 { return 0 }
-	return uint64(cells*16)
-}
-
-var _ = strings.TrimSpace
