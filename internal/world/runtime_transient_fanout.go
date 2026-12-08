@@ -90,6 +90,16 @@ func (f *PostgresRuntimeTransientFanout) Run(ctx context.Context) error {
 		if !validRuntimeTransientEvent(event) || event.OriginNodeID == f.NodeID {
 			continue
 		}
+		if event.TargetNodeID != "" && event.TargetNodeID != f.NodeID { continue }
+		if event.Type == "presence.snapshot.request" {
+			for _, snapshotEvent := range f.Hub.localSnapshotEvents(event.WorldInstanceID) {
+				snapshotEvent.TargetNodeID = event.OriginNodeID
+				if err := f.Publish(ctx, snapshotEvent); err != nil {
+					return fmt.Errorf("reply to remote presence snapshot request: %w", err)
+				}
+			}
+			continue
+		}
 		f.Hub.publishRemoteTransient(event)
 	}
 }
@@ -121,7 +131,7 @@ func (f *PostgresRuntimeTransientFanout) Publish(ctx context.Context, event Pres
 	}
 	// Presence join/leave is already broadcast by the local hub. Avatar state
 	// is delivered here because it bypasses the ordinary local broadcast path.
-	if event.Type == "avatar.state" { f.Hub.publishRemoteTransient(event) }
+	if event.Type == "avatar.state" && event.TargetNodeID == "" { f.Hub.publishRemoteTransient(event) }
 	return nil
 }
 
@@ -130,7 +140,7 @@ func validRuntimeTransientEvent(event PresenceEvent) bool {
 		return false
 	}
 	switch event.Type {
-	case "presence.joined", "presence.left":
+	case "presence.joined", "presence.left", "presence.snapshot.request":
 		return event.SessionID != "" && event.UserID != ""
 	case "avatar.state":
 		return event.SessionID != "" && event.UserID != "" && event.Sequence > 0 && len(event.Payload) > 0
