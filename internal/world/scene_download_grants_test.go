@@ -22,6 +22,10 @@ type grantTestStore struct {
 	accessErr error
 	info ScenePackageDownloadInfo
 	infoErr error
+	recorded []SceneDownloadGrantClaims
+	recordErr error
+	active bool
+	activeErr error
 }
 
 func (f grantTestStore) Create(context.Context, string, CreateInput) (World, error) { return World{}, nil }
@@ -37,6 +41,17 @@ func (f grantTestStore) GetScenePackageAccess(context.Context, string, string, s
 func (f grantTestStore) GetScenePackageDownloadInfo(context.Context, string, string) (ScenePackageDownloadInfo, error) {
 	return f.info, f.infoErr
 }
+
+func (f *grantTestStore) RecordSceneDownloadGrant(_ context.Context, claims SceneDownloadGrantClaims) error {
+	if f.recordErr != nil { return f.recordErr }
+	f.recorded = append(f.recorded, claims)
+	return nil
+}
+
+func (f grantTestStore) IsSceneDownloadGrantActive(context.Context, SceneDownloadGrantClaims, time.Time) (bool, error) {
+	return f.active, f.activeErr
+}
+
 
 func grantTestHandler(worlds Store, packages SceneDownloadPackageStore, signer *SceneGrantSigner) http.Handler {
 	mux := http.NewServeMux()
@@ -69,7 +84,7 @@ func TestSceneDownloadGrantIssuesPackageScopedShortLivedToken(t *testing.T) {
 			Version:"1.2.0", ManifestSHA256:strings.Repeat("a", 64),
 		},
 	}
-	rec := grantTestRequest(grantTestHandler(store, store, signer))
+	rec := grantTestRequest(grantTestHandler(store, &store, signer))
 	if rec.Code != http.StatusCreated { t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String()) }
 	if rec.Header().Get("Cache-Control") != "no-store" { t.Fatalf("grant response must not be cached: %v", rec.Header()) }
 	if strings.Contains(rec.Body.String(), "manifest_url") || strings.Contains(rec.Body.String(), "origin.example") {
@@ -86,6 +101,9 @@ func TestSceneDownloadGrantIssuesPackageScopedShortLivedToken(t *testing.T) {
 	}
 	if claims.ExpiresAt-claims.IssuedAt != int64(sceneGrantTTL.Seconds()) {
 		t.Fatalf("grant TTL is not bounded to five minutes: %#v", claims)
+	}
+	if len(store.recorded) != 1 || store.recorded[0].TokenID != claims.TokenID {
+		t.Fatalf("issued token ID was not registered before response: %#v", store.recorded)
 	}
 }
 
@@ -160,4 +178,32 @@ func TestVerifySceneDownloadGrantRejectsTamperingExpiryAndWrongAudience(t *testi
 	wrongAudienceToken, err := signer.Sign(claims)
 	if err != nil { t.Fatal(err) }
 	if _, err := VerifySceneDownloadGrant(wrongAudienceToken, publicKey, now); err == nil { t.Fatal("wrong audience accepted") }
+}
+
+
+func TestVerifySceneDownloadGrantWithRegistryRequiresActiveGrant(t *testing.T) {
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil { t.Fatal(err) }
+	signer, err := NewSceneGrantSigner(privateKey)
+	if err != nil { t.Fatal(err) }
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	claims := SceneDownloadGrantClaims{
+		Issuer:sceneGrantIssuer, Audience:sceneGrantAudience, Subject:sceneTestUserID,
+		WorldID:sceneTestWorldID, PackageID:grantTestPackageID, SceneID:"forest",
+		Version:"1.0", ManifestSHA256:strings.Repeat("e", 64), Scope:sceneGrantScope,
+		TokenID:"registered-token-id", IssuedAt:now.Unix(), ExpiresAt:now.Add(sceneGrantTTL).Unix(),
+	}
+	token, err := signer.Sign(claims)
+	if err != nil { t.Fatal(err) }
+	registry := grantTestStore{active:true}
+	if _, err := VerifySceneDownloadGrantWithRegistry(context.Background(), token, publicKey, now, registry); err != nil {
+		t.Fatalf("active registered grant rejected: %v", err)
+	}
+	registry.active = false
+	if _, err := VerifySceneDownloadGrantWithRegistry(context.Background(), token, publicKey, now, registry); err == nil {
+		t.Fatal("revoked/unregistered grant accepted")
+	}
+	if _, err := VerifySceneDownloadGrantWithRegistry(context.Background(), token, publicKey, now, nil); err == nil {
+		t.Fatal("grant accepted without online registry")
+	}
 }
