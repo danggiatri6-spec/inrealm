@@ -2,6 +2,15 @@
 
 This implements the native desktop Viewer login boundary using OAuth 2.0 Device Authorization Grant (RFC 8628). SL Grid credentials are never accepted as InRealm credentials.
 
+## Server configuration
+
+Enable the native Viewer device flow by setting both environment variables:
+
+- `INREALM_DEVICE_CLIENT_ID`: public native Viewer client identifier (for example, `sl-hybrid-viewer`).
+- `INREALM_PUBLIC_BASE_URL`: the externally reachable HTTPS origin of the InRealm API, with no path, query or fragment (for example, `https://api.example.com`).
+
+Both values are required together. The service refuses to start if only one is configured, or if device authorization is enabled without the primary OIDC issuer/client ID and an authorization-code client secret/redirect URL. When these variables are absent, native device authorization remains disabled. The server registers the device-code and token endpoints only when the feature is configured, and passes the same SQL authorization store to the browser verification flow.
+
 ## Flow
 
 1. Viewer calls `POST /api/v1/auth/device/code` over HTTPS with its configured public `client_id` form parameter.
