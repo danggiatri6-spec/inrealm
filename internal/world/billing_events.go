@@ -69,6 +69,11 @@ func (s SQLStore) ApplyVerifiedSubscriptionEvent(ctx context.Context, in Verifie
     if err != nil { return BillingEventResult{}, fmt.Errorf("begin billing event transaction: %w", err) }
     defer tx.Rollback()
 
+    // Serialize billing-driven grants with owner mapping changes for this world.
+    if err := lockSceneEntitlementWorld(ctx, tx, sub.WorldID); err != nil {
+        return BillingEventResult{}, err
+    }
+
     var eventRowID string
     err = tx.QueryRowContext(ctx, `
         INSERT INTO world_billing_events(provider, provider_event_id, event_type, payload_sha256, provider_created_at)
