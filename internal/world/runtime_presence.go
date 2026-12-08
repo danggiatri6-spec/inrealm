@@ -212,6 +212,7 @@ type PresenceEvent struct {
 	Revision int64 `json:"revision,omitempty"`
 	Payload json.RawMessage `json:"payload,omitempty"`
 	OriginNodeID string `json:"origin_node_id,omitempty"`
+	TargetNodeID string `json:"target_node_id,omitempty"`
 }
 
 type presenceClient struct {
