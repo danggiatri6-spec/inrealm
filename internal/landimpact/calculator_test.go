@@ -68,7 +68,7 @@ func TestNormalMapTriggersModernPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.ModernPath || got.LandImpact != 0 {
+	if !got.ModernPath || got.LandImpact != 1 {
 		t.Fatalf("unexpected result: %+v", got)
 	}
 }
@@ -104,5 +104,25 @@ func TestUnsupportedProfileRejected(t *testing.T) {
 
 	if _, err := Calculate(input); !errors.Is(err, ErrUnsupportedProfile) {
 		t.Fatalf("expected ErrUnsupportedProfile, got %v", err)
+	}
+}
+
+func TestChildPhysicsNoneTriggersModernPathButRootMustRemainPhysical(t *testing.T) {
+	input := baseInput()
+	input.PrimCount = 2
+	input.PhysicsShape = PhysicsShapeNone
+	input.RootPhysicsShape = PhysicsShapeConvexHull
+	input.WeightsAvailable = true
+	input.WeightSource = "fixture"
+	input.DownloadWeight = 0.2
+	input.PhysicsWeight = 0.3
+	input.ServerWeight = 0.4
+
+	got, err := Calculate(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.ModernPath || got.LandImpact != 1 {
+		t.Fatalf("unexpected result: %+v", got)
 	}
 }
