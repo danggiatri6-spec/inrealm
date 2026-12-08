@@ -427,13 +427,19 @@ func TestPresenceHubSnapshotContainsOnlyLocalMembersAndLatestAvatars(t *testing.
 	instanceID := "11111111-1111-4111-8111-111111111111"
 	principal := PresencePrincipal{WorldInstanceID: instanceID, SessionID: "session-local", UserID: "user-local"}
 	joinedAt := time.Now().UTC()
-	hub.join(&presenceClient{principal: principal, joinedAt: joinedAt})
 	avatar := PresenceEvent{
 		ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state",
 		WorldInstanceID: instanceID, SessionID: principal.SessionID, UserID: principal.UserID,
 		Sequence: 4, At: joinedAt.Add(time.Second), Payload: []byte(`{"position":[1,2,3]}`),
 	}
-	hub.publishAvatarState(avatar)
+	// Seed the hub directly: this test inspects snapshot serialization, not
+	// WebSocket writes, so no live network connection is required.
+	hub.mu.Lock()
+	hub.instances[instanceID] = map[string]*presenceClient{
+		principal.SessionID: {principal: principal, joinedAt: joinedAt},
+	}
+	hub.avatarStates[instanceID] = map[string]PresenceEvent{principal.SessionID: avatar}
+	hub.mu.Unlock()
 
 	events := hub.localSnapshotEvents(instanceID)
 	if len(events) != 2 {
