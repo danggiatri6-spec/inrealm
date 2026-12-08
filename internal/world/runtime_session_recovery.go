@@ -83,6 +83,9 @@ func normalizeCheckpoint(in WorldSessionCheckpointInput) (WorldSessionCheckpoint
 }
 
 func (s SQLStore) SaveWorldSessionCheckpoint(ctx context.Context, sessionID, userID string, input WorldSessionCheckpointInput) error {
+	if err := s.checkRuntimeSessionAccess(ctx, sessionID, userID); err != nil {
+		return ErrRuntimeAccess
+	}
 	in, err := normalizeCheckpoint(input)
 	if err != nil { return err }
 	result, err := s.DB.ExecContext(ctx, `
