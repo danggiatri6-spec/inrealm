@@ -2,6 +2,7 @@ package identity
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -13,7 +14,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-var usernamePattern = regexp.MustCompile(\`^[a-zA-Z0-9_]{3,32}$\`)
+var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9_]{3,32}$`)
 
 // PasswordAuthHandler provides first-party username/password registration and
 // login. Passwords are bcrypt-hashed; only opaque session tokens leave the API.
@@ -25,8 +26,8 @@ type PasswordAuthHandler struct {
 }
 
 type passwordCredentialsRequest struct {
-	Username string \`json:"username"\`
-	Password string \`json:"password"\`
+	Username string `json:"username"`
+	Password string `json:"password"`
 }
 
 func (h PasswordAuthHandler) Register(mux *http.ServeMux) {
@@ -60,15 +61,15 @@ func (h PasswordAuthHandler) register(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	var userID string
-	err = tx.QueryRowContext(r.Context(), \`
+	err = tx.QueryRowContext(r.Context(), `
 		INSERT INTO users(display_name) VALUES ($1)
 		RETURNING id::text
-	\`, username).Scan(&userID)
+	`, username).Scan(&userID)
 	if err != nil { writePasswordStoreError(w, err); return }
-	_, err = tx.ExecContext(r.Context(), \`
+	_, err = tx.ExecContext(r.Context(), `
 		INSERT INTO password_credentials(user_id, username, username_key, password_hash)
 		VALUES ($1::uuid, $2, $3, $4)
-	\`, userID, username, strings.ToLower(username), hash)
+	`, userID, username, strings.ToLower(username), hash)
 	if err != nil { writePasswordStoreError(w, err); return }
 	if err := tx.Commit(); err != nil {
 		writeIdentityError(w, http.StatusInternalServerError, "account_creation_failed")
@@ -93,12 +94,12 @@ func (h PasswordAuthHandler) login(w http.ResponseWriter, r *http.Request) {
 	}
 	var userID, status string
 	var passwordHash []byte
-	err := h.DB.QueryRowContext(r.Context(), \`
+	err := h.DB.QueryRowContext(r.Context(), `
 		SELECT u.id::text, u.status, pc.password_hash
 		FROM password_credentials pc
 		JOIN users u ON u.id = pc.user_id
 		WHERE pc.username_key = $1
-	\`, strings.ToLower(username)).Scan(&userID, &status, &passwordHash)
+	`, strings.ToLower(username)).Scan(&userID, &status, &passwordHash)
 	if err != nil || status != "active" || bcrypt.CompareHashAndPassword(passwordHash, []byte(input.Password)) != nil {
 		writeIdentityError(w, http.StatusUnauthorized, "invalid_credentials")
 		return
