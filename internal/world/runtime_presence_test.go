@@ -381,3 +381,68 @@ func TestTwoClientsReceiveTerrainChunkUpdateBroadcast(t *testing.T) {
 		}
 	}
 }
+
+func TestRemotePresenceSnapshotCannotResurrectAfterLeave(t *testing.T) {
+	hub := NewPresenceHub()
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	sessionID := "22222222-2222-4222-8222-222222222222"
+	userID := "33333333-3333-4333-8333-333333333333"
+	joinedAt := time.Now().UTC()
+	leftAt := joinedAt.Add(2 * time.Second)
+
+	hub.publishRemoteTransient(PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion, Type: "presence.joined",
+		WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID, At: joinedAt,
+	})
+	hub.publishRemoteTransient(PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion, Type: "presence.left",
+		WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID, At: leftAt,
+	})
+	// A delayed snapshot response captured before the leave must not recreate
+	// the remote member or its avatar after the newer leave tombstone.
+	hub.publishRemoteTransient(PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion, Type: "presence.joined",
+		WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID, At: joinedAt.Add(time.Second),
+	})
+	hub.publishRemoteTransient(PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state",
+		WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID,
+		Sequence: 9, At: joinedAt.Add(time.Second),
+		Payload: []byte(`{"position":[0,0,0]}`),
+	})
+
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	presence := hub.presenceEvents[instanceID][sessionID]
+	if presence.Type != "presence.left" || !presence.At.Equal(leftAt) {
+		t.Fatalf("stale snapshot overwrote newer leave tombstone: %+v", presence)
+	}
+	if _, ok := hub.avatarStates[instanceID][sessionID]; ok {
+		t.Fatal("stale avatar snapshot resurrected a departed session")
+	}
+}
+
+func TestPresenceHubSnapshotContainsOnlyLocalMembersAndLatestAvatars(t *testing.T) {
+	hub := NewPresenceHub()
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	principal := PresencePrincipal{WorldInstanceID: instanceID, SessionID: "session-local", UserID: "user-local"}
+	joinedAt := time.Now().UTC()
+	hub.join(&presenceClient{principal: principal, joinedAt: joinedAt})
+	avatar := PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state",
+		WorldInstanceID: instanceID, SessionID: principal.SessionID, UserID: principal.UserID,
+		Sequence: 4, At: joinedAt.Add(time.Second), Payload: []byte(`{"position":[1,2,3]}`),
+	}
+	hub.publishAvatarState(avatar)
+
+	events := hub.localSnapshotEvents(instanceID)
+	if len(events) != 2 {
+		t.Fatalf("expected one local presence and one avatar state, got %d events: %+v", len(events), events)
+	}
+	if events[0].Type != "presence.joined" || events[0].SessionID != principal.SessionID || !events[0].At.Equal(joinedAt) {
+		t.Fatalf("unexpected local presence snapshot: %+v", events[0])
+	}
+	if events[1].Type != "avatar.state" || events[1].Sequence != avatar.Sequence {
+		t.Fatalf("unexpected local avatar snapshot: %+v", events[1])
+	}
+}
