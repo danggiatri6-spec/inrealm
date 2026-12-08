@@ -110,3 +110,35 @@ go run ./cmd/scene-origin
 ```
 
 For production, build and deploy the origin as a separate process/container behind HTTPS and mount the package root read-only.
+
+## Owner-authenticated quarantine upload intake (initial slice)
+
+The InRealm API can optionally expose a separate upload-intake surface when
+`INREALM_SCENE_QUARANTINE_ROOT` points to an existing real directory (not a symlink).
+This directory must be separate from the scene-origin storage root and must not be
+mounted by or readable from the `cmd/scene-origin` process. Only the InRealm API
+process should write it; operators should restrict filesystem permissions and disk
+capacity independently.
+
+1. The authenticated world owner creates
+   `POST /api/v1/worlds/{worldID}/scene-upload-sessions`.
+2. The server creates an opaque UUID session. It accepts no caller-supplied path or
+   filename, permits at most three active sessions per world, and expires sessions
+   after one hour.
+3. The owner sends one raw `application/octet-stream` body to
+   `PUT /api/v1/scene-upload-sessions/{sessionID}/content`. The handler streams no
+   more than 600 MiB to a temporary quarantine file, syncs it, creates the opaque
+   `{sessionID}.bundle` object without overwriting an existing object, and records
+   the byte count and SHA-256 in PostgreSQL.
+4. Each session can accept only one upload. A failed/incomplete request resets the
+   session for retry; expired or already-used sessions are rejected.
+
+This is upload intake only. The bytes remain untrusted and quarantined: this slice
+does not inspect archive contents, extract files, run malware scanning, create a
+scene package, publish catalog metadata, or expose an upload-status/creator UI.
+Do not promote these files into the origin storage root. The next stage must add an
+isolated validation worker with archive traversal/bomb limits, strict manifest and
+asset digest checks, malware/content scanning, cleanup of expired quarantine files,
+and an explicit owner publish action. Configure request timeouts, rate limits and
+disk quotas at the trusted ingress/proxy. Do not expose the quarantine directory
+over HTTP.
