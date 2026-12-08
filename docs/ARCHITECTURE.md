@@ -212,7 +212,18 @@ The backend/product requirements migrated from the SL Hybrid Viewer planning doc
 
 The backend requirements document is the canonical destination for product-level requirements formerly mixed into Viewer planning, including Resident/Commercial product rules, social/invitation flows, creator/asset policy, economy and compliance.
 
-## 13. First milestone
+## 13. Authoritative world runtime contract
+
+The normative v1 API, WebSocket messages, logical PostgreSQL schema, movement authority, entity editing semantics, AOI, recovery and first-release acceptance gates are defined in [World Runtime v1 Contract](contracts/WORLD_RUNTIME_V1.md).
+
+The first release is not complete until all three shared-world capabilities work end-to-end:
+- Server-validated free movement with client prediction and server correction.
+- Multiple users in the same shared instance with presence and realtime avatar-state replication.
+- Server-authorized object create/edit/delete, collaborative preview, durable commit and restore after reconnect/restart.
+
+These are one integrated release slice, not independent future milestones. Scene authoring/upload and asset delivery proceed alongside runtime work because the runtime requires immutable scene versions and server-readable collision artifacts.
+
+## 14. First milestone
 
 The first milestone is deliberately small:
 - repository structure and build conventions;
