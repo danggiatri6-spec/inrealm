@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -78,5 +79,34 @@ func TestIngestPackageRejectsSymlinkedStorageParent(t *testing.T) {
 	if err := os.Symlink(inside, filepath.Join(storage, testWorldID)); err != nil { t.Skipf("symlink unavailable: %v", err) }
 	if _, err := IngestPackage(source, storage, testWorldID, testPackageID, "1.0.0"); err == nil {
 		t.Fatal("symlinked storage parent unexpectedly accepted")
+	}
+}
+
+
+func TestConcurrentIngestPublishesOnlyOneImmutableVersion(t *testing.T) {
+	source := t.TempDir()
+	makeIngestSource(t, source)
+	storage := t.TempDir()
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := IngestPackage(source, storage, testWorldID, testPackageID, "1.0.0")
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	successes, failures := 0, 0
+	for err := range errs {
+		if err == nil { successes++ } else { failures++ }
+	}
+	if successes != 1 || failures != 1 {
+		t.Fatalf("concurrent ingestion results: successes=%d failures=%d", successes, failures)
+	}
+	if _, err := os.Stat(filepath.Join(storage, testWorldID, testPackageID, "1.0.0", "scene_manifest.json")); err != nil {
+		t.Fatalf("published manifest missing: %v", err)
 	}
 }
