@@ -353,6 +353,12 @@ func (s SQLStore) IsSceneDownloadGrantActive(ctx context.Context, claims SceneDo
 	if !active {
 		return false, nil
 	}
+	if _, err := s.Get(ctx, claims.Subject, claims.WorldID); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("recheck current world membership: %w", err)
+	}
 	access, err := s.GetScenePackageAccess(ctx, claims.Subject, claims.WorldID, claims.PackageID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -360,5 +366,11 @@ func (s SQLStore) IsSceneDownloadGrantActive(ctx context.Context, claims SceneDo
 		}
 		return false, fmt.Errorf("recheck current scene package entitlement: %w", err)
 	}
-	return access.Allowed, nil
+	if !access.Allowed {
+		return false, nil
+	}
+	if access.ExpiresAt != nil && claims.ExpiresAt > access.ExpiresAt.UTC().Unix() {
+		return false, nil
+	}
+	return true, nil
 }
