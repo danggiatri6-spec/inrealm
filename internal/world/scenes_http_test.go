@@ -44,6 +44,16 @@ type sceneCatalogPackageStore struct {
 	grantExpiry *time.Time
 	revokeErr error
 	revokedUser string
+	planOwner string
+	planWorld string
+	planCode string
+	planPackageIDs []string
+	planErr error
+}
+func (f *sceneCatalogPackageStore) SetWorldPlanScenePackages(_ context.Context, ownerID, worldID, planCode string, packageIDs []string) error {
+	f.planOwner, f.planWorld, f.planCode = ownerID, worldID, planCode
+	f.planPackageIDs = append([]string(nil), packageIDs...)
+	return f.planErr
 }
 func (f *sceneCatalogPackageStore) GetScenePackageAccess(context.Context, string, string, string) (ScenePackageAccess, error) { return f.access, f.accessErr }
 func (f *sceneCatalogPackageStore) GrantScenePackageAccess(_ context.Context, ownerID, worldID, packageID, userID string, expiresAt *time.Time) (SceneEntitlement, error) {
@@ -246,5 +256,44 @@ func TestGrantScenePackageAccessMapsValidationAndPersistenceErrors(t *testing.T)
 			sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
 			if rec.Code != tc.want { t.Fatalf("expected %d, got %d: %s", tc.want, rec.Code, rec.Body.String()) }
 		})
+	}
+}
+
+func TestSetWorldPlanScenePackagesUsesAuthenticatedOwner(t *testing.T) {
+	packages := &sceneCatalogPackageStore{}
+	body := `{"package_ids":["323e4567-e89b-42d3-a456-426614174000"]}`
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/worlds/"+sceneTestWorldID+"/plans/resident_plus/scene-packages", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent { t.Fatalf("expected 204, got %d: %s", rec.Code, rec.Body.String()) }
+	if packages.planOwner != sceneTestUserID || packages.planWorld != sceneTestWorldID ||
+		packages.planCode != "resident_plus" || len(packages.planPackageIDs) != 1 {
+		t.Fatalf("unexpected plan mapping arguments: %#v", packages)
+	}
+}
+
+func TestSetWorldPlanScenePackagesMapsValidationAndPersistenceErrors(t *testing.T) {
+	for _, tc := range []struct{name string; err error; want int}{
+		{"invalid mapping", ErrInvalidSceneEntitlement, http.StatusBadRequest},
+		{"database failure", errors.New("database unavailable"), http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			packages := &sceneCatalogPackageStore{planErr:tc.err}
+			body := `{"package_ids":[]}`
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/worlds/"+sceneTestWorldID+"/plans/resident_plus/scene-packages", strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
+			if rec.Code != tc.want { t.Fatalf("expected %d, got %d: %s", tc.want, rec.Code, rec.Body.String()) }
+		})
+	}
+}
+
+func TestSetWorldPlanScenePackagesRequiresPackageIDsField(t *testing.T) {
+	packages := &sceneCatalogPackageStore{}
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/worlds/"+sceneTestWorldID+"/plans/resident_plus/scene-packages", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when package_ids is omitted, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
