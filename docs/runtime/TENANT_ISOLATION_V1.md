@@ -34,7 +34,7 @@ Every operation that accepts a world, instance, session, entity, chunk, package,
 
 - World catalog and metadata: verify world visibility or membership.
 - Enter / resume / leave: verify the session owner, world membership/grant, package entitlement, lifecycle and active lease.
-- Entity CRUD and snapshots: verify that the entity/instance belongs to the authorized world and session.
+- Entity CRUD and snapshots: verify that the entity/instance belongs to the authorized world and session, including current scene-package entitlement on snapshot creation and retrieval.
 - Terrain: verify both world ownership and the requested chunk's world binding.
 - Room audio: verify the active session and exact instance.
 - WebSocket ticket: single-use, short-lived, and bound to user + session + world + exact instance.
@@ -64,12 +64,12 @@ At minimum, automated tests must prove:
 - Presence and private scene/entity events from A never reach B.
 - A private world is not listed, readable, enterable, or enumerable by an unrelated user.
 - A session, entity, snapshot, terrain chunk, room-audio state or asset ID from A cannot be used to read or mutate B.
-- Revoking a scene-package entitlement blocks existing sessions from entity-list reads, room-audio reads, checkpoint writes, heartbeat renewal and resume.
+- Revoking a scene-package entitlement blocks existing sessions from entity-list reads, room-audio reads, snapshot creation/retrieval, checkpoint writes, heartbeat renewal and resume.
 - Two tenants using the same SL anchor remain isolated even when their avatars are simultaneously visible in SL.
 - Random UUID guessing, modified client payloads and direct endpoint calls do not bypass these checks.
 
 ## 7. Current implementation status
 
-The Runtime WebSocket ticket and fan-out paths are scoped to exact `world_instance_id`. Regression coverage verifies wrong-instance ticket rejection, no cross-instance scene-event delivery, private-world discovery/entry denial, and access denial after a scene entitlement is revoked for entity-list reads, room-audio reads and checkpoint writes. Session heartbeat renewal and resume already reject revoked package access.
+The Runtime WebSocket ticket and fan-out paths are scoped to exact `world_instance_id`. Regression coverage verifies wrong-instance ticket rejection, no cross-instance scene-event delivery, private-world discovery/entry denial, and access denial after a scene entitlement is revoked for entity-list reads, room-audio reads, snapshot creation/retrieval and checkpoint writes. Session heartbeat renewal and resume already reject revoked package access.
 
 This is an initial isolation slice, not a completed tenant-security certification. Terrain read policy, every HTTP resource handler, private asset delivery, cache boundaries, administrative access, invitation lifecycle, and cross-tenant data queries still require systematic audit and targeted integration tests. Keep the implementation Draft until those gates pass.
