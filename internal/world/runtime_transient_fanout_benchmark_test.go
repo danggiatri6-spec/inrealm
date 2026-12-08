@@ -95,8 +95,19 @@ func BenchmarkPostgresTransientFanoutSnapshotRecovery(b *testing.B) {
 					hubB.mu.Lock()
 					presenceCount := len(hubB.presenceEvents[instanceID])
 					avatarCount := len(hubB.avatarStates[instanceID])
-					hubB.mu.Unlock()
 					recovered = presenceCount == sessionCount && avatarCount == sessionCount
+					if recovered {
+						for sessionID, member := range members {
+							presence, hasPresence := hubB.presenceEvents[instanceID][sessionID]
+							avatar, hasAvatar := hubB.avatarStates[instanceID][sessionID]
+							if !hasPresence || !hasAvatar || presence.UserID != member.principal.UserID ||
+								presence.Type != "presence.joined" || avatar.UserID != member.principal.UserID || avatar.Sequence != 1 {
+								recovered = false
+								break
+							}
+						}
+					}
+					hubB.mu.Unlock()
 					if recovered {
 						break
 					}
@@ -120,6 +131,11 @@ func BenchmarkPostgresTransientFanoutSnapshotRecovery(b *testing.B) {
 					select { case <-deadline.C: default: }
 				}
 				b.ReportMetric(float64(time.Since(started).Microseconds()), "recovery-us/op")
+				if queueUsage, err := fanoutA.NotificationQueueUsage(ctx); err == nil {
+					b.ReportMetric(queueUsage, "notify-queue-fraction")
+				} else {
+					b.Fatalf("read PostgreSQL notification queue usage: %v", err)
+				}
 			}
 		})
 	}
