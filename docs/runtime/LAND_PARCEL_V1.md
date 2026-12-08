@@ -1,0 +1,80 @@
+# Land Parcel Runtime Contract v1
+
+**Status:** implementation baseline for InRealm land ownership and parcel permissions.
+**Compatibility target:** Second Life parcel semantics, implemented as native InRealm data.
+
+## 1. Core model
+
+InRealm adopts the SL land model: a region is divided into fixed 4 m × 4 m land units, and each unit belongs to exactly one parcel. Parcel boundaries are therefore cell-aligned and may be irregular. A parcel is an ownership/permission object, not a terrain tile and not a scene package.
+
+The initial region footprint is 256 m × 256 m (64 × 64 land units, 4,096 units). Region coordinates are signed, so worlds may extend in any horizontal direction. The model must not assume a single region per world.
+
+Terrain remains continuous and independent. Terrain chunks may cross parcel boundaries; one parcel may cover cells from multiple terrain chunks. Terrain height, seabed elevation and water depth are never stored in parcel records.
+
+## 2. Domain entities
+
+- **Land region:** one 256 m × 256 m parcel-allocation grid, addressed by signed region X/Y.
+- **Land unit:** one 4 m × 4 m cell in a region, addressed by cell X/Y in [0, 63].
+- **Parcel:** a named, owned set of land units within one region. A parcel can be non-rectangular and may be split/merged by reassignment of cells.
+- **Parcel owner:** an InRealm user or an InRealm group. An SL UUID is not an InRealm owner identity.
+- **Parcel revision:** monotonic region-level revision used for atomic cell reassignment and conflict detection.
+
+Every land unit in an initialized region belongs to exactly one parcel. The initial/default parcel owns all 4,096 units. Splitting creates a new parcel and moves selected cells atomically; merging moves cells into the destination parcel and can archive the empty source parcel.
+
+## 3. SL-style parcel controls
+
+The parcel policy surface is modeled after SL parcel controls, with server-side capability checks:
+
+- public access, invite/access list and ban list;
+- build/create-object permission;
+- object entry and object return policy;
+- script execution permission;
+- terraform permission;
+- fly, damage and push restrictions;
+- landing point and landing/look-at direction;
+- parcel name and description;
+- sale/listing state and integer price in the platform's configured currency unit;
+- owner/group ownership and group-deeded parcel support.
+
+The first API slice must persist the ownership grid, parcel metadata, revision and core flags. Access/ban lists, group role evaluation, sale transaction, object accounting/return and enforcement in the movement/object runtime are subsequent vertical slices. A stored flag is not considered enforced until the relevant server command checks it.
+
+## 4. Ownership and permissions
+
+World ownership does not imply unrestricted editing of every parcel after parcel ownership/deeding is enabled. World owner/admin retains platform-level management authority; parcel owner/group receives parcel-scoped rights. A visitor's access is evaluated against world visibility, parcel public/invite/ban policy and any group membership policy.
+
+The backend is authoritative. The Viewer can render parcel boundaries and show controls, but cannot decide land ownership, access, sale completion or edit authorization.
+
+SL integration is an adapter only. Do not reuse SL region IDs, local IDs, agent IDs, estate permissions or Grid database state as InRealm primary keys.
+
+## 5. Persistence and concurrency
+
+- Land units use integer cell coordinates, not floating-point polygons.
+- A cell can reference only one parcel in its own world and region.
+- Parcel cell changes run in one PostgreSQL transaction.
+- Every mutation supplies the expected region revision. Stale changes return HTTP 409 and do not partially move cells.
+- A successful region mutation increments the revision once and emits one durable land event for later realtime replication.
+- World/region/parcel ownership is derived from the authenticated principal and current database state, never request-supplied owner IDs without authorization.
+- Terrain chunk revisions and land region revisions are independent.
+
+## 6. Initial API shape
+
+- `GET /api/v1/worlds/{worldID}/land/regions/{regionX}/{regionY}`: return region revision, parcel metadata and cell ownership map.
+- `POST /api/v1/worlds/{worldID}/land/regions/{regionX}/{regionY}/parcels`: create a parcel and assign an initial cell set.
+- `PATCH /api/v1/worlds/{worldID}/land/parcels/{parcelID}`: update parcel name, description and supported policy flags.
+- `PUT /api/v1/worlds/{worldID}/land/regions/{regionX}/{regionY}/allocation`: atomically reassign cells using expected_revision.
+- `POST /api/v1/worlds/{worldID}/land/parcels/{parcelID}/split` and `POST .../merge`: convenience operations over the same atomic allocation primitive.
+
+The API must cap request size and cell count, reject duplicate/out-of-range cells, reject cross-region parcel assignment and prevent an allocation that leaves cells unowned.
+
+## 7. Rendering and runtime integration
+
+The Viewer receives a parcel allocation snapshot/delta and renders parcel boundaries/selection locally. Parcel borders are overlays, not terrain mesh seams. InRealm sends authoritative parcel metadata and revision; the Viewer does not infer ownership from terrain chunks.
+
+Movement, object placement, object entry, scripts and terraform commands must call the same parcel policy service. AOI and land events are replicated to authorized clients; land cell maps are not broadcast globally when a region is not subscribed.
+
+## 8. Explicit non-goals for this first slice
+
+- No SL Grid connection or SL land database mirroring.
+- No land sale settlement or payment processing; initial purchases remain within SL as previously decided.
+- No claim that access lists, bans, group roles, object return, terraform enforcement or realtime Viewer overlays are implemented by the schema alone.
+- No independent water depth, terrain ownership or terrain-chunk parcel binding.
