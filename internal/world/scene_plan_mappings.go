@@ -2,8 +2,6 @@ package world
 
 import (
     "context"
-    "database/sql"
-    "errors"
     "fmt"
     "strings"
 )
@@ -161,5 +159,3 @@ func (s SQLStore) GrantMappedSubscriptionScenePackages(ctx context.Context, subs
     return nil
 }
 
-var _ = sql.ErrNoRows
-var _ = errors.Is
