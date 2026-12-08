@@ -160,7 +160,7 @@ CREATE TABLE world_instance_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (instance_id, sequence),
     CONSTRAINT world_instance_events_entity_fk
-        FOREIGN KEY (entity_id, instance_id) REFERENCES world_entities(id, instance_id) ON DELETE SET NULL
+        FOREIGN KEY (entity_id, instance_id) REFERENCES world_entities(id, instance_id) ON DELETE RESTRICT
 );
 
 CREATE UNIQUE INDEX world_instance_events_op_id_unique_idx
