@@ -172,3 +172,14 @@ This is a calculator core, not yet a full SL mesh-weight implementation. The 202
 ### Calculator scope boundary
 
 The current package does not parse SL mesh assets, compute LOD Download Weight, calculate collision/Physics Weight, or derive current Server Weight from scripts. It also does not persist linksets, maintain parcel usage, or enforce parcel capacity. Those are subsequent slices.
+
+
+## Parcel capacity calculator (implemented)
+
+Package `internal/landimpact` now also provides:
+- `CalculateParcelCapacity`: region capacity × authoritative parcel area / 65,536 m² × object bonus, floored to an integer and capped at the region capacity.
+- `CalculateOwnerPoolCapacity`: the same proportional calculation for the sum of parcels held by one owner or deeded group in one region.
+- Input validation for region capacity, parcel area and object bonus (1.0–10.0).
+- Golden examples for 512 m² Mainland at 22,500 region LI (175), 2,048 m² on a 20,000 LI private region (625), 512 m² Homestead at 5,000 LI (39), object bonus, and region-cap clamping.
+
+The area must be derived from backend-owned 4m × 4m parcel cells. The calculator does not persist owner pools or enforce rez operations; those remain backend transaction work.
