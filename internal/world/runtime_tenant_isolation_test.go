@@ -1,13 +1,18 @@
 package world
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/danggiatri6-spec/inrealm/internal/platform"
 	"github.com/gorilla/websocket"
 )
 
@@ -88,4 +93,53 @@ func TestRuntimePresenceAndSceneEventsAreIsolatedAcrossTenantInstances(t *testin
 		t.Fatalf("expected a read timeout proving no cross-tenant event, got %v", err)
 	}
 	_ = b.SetReadDeadline(time.Time{})
+}
+
+// Private tenant worlds must remain undiscoverable and unenterable by an
+// unrelated account even if that account knows the world's UUID.
+func TestPrivateTenantWorldIsNotDiscoverableOrEnterableByOtherUser(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" { t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test") }
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := platform.OpenDatabase(ctx, dsn)
+	if err != nil { t.Fatalf("open database: %v", err) }
+	defer db.Close()
+	if err := platform.Migrate(ctx, db); err != nil { t.Fatalf("migrate: %v", err) }
+
+	suffix := time.Now().UTC().Format("20060102150405.000000000")
+	createUser := func(label string) string {
+		t.Helper()
+		var id string
+		if err := db.QueryRowContext(ctx, "INSERT INTO users(email,display_name) VALUES($1,$2) RETURNING id::text",
+			fmt.Sprintf("tenant-isolation-%s-%s@example.test", label, suffix), label).Scan(&id); err != nil {
+			t.Fatalf("create %s: %v", label, err)
+		}
+		return id
+	}
+	ownerID, outsiderID := createUser("owner"), createUser("outsider")
+	store := SQLStore{DB: db}
+	tenantWorld, err := store.Create(ctx, ownerID, CreateInput{
+		Slug: "tenant-private-" + time.Now().UTC().Format("20060102150405"),
+		Name: "Private Tenant World", Type: TypeResident, Visibility: VisibilityPrivate,
+	})
+	if err != nil { t.Fatalf("create private tenant world: %v", err) }
+
+	if _, err := store.Get(ctx, outsiderID, tenantWorld.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unrelated user must not read private tenant world by UUID: %v", err)
+	}
+	worlds, err := store.List(ctx, outsiderID)
+	if err != nil { t.Fatalf("list outsider worlds: %v", err) }
+	for _, item := range worlds {
+		if item.ID == tenantWorld.ID {
+			t.Fatal("private tenant world leaked into unrelated user's world catalog")
+		}
+	}
+	if _, err := store.EnterWorld(ctx, outsiderID, tenantWorld.ID, EnterWorldInput{
+		ScenePackageID: "33333333-3333-4333-8333-333333333333",
+		RoomKey: "private",
+		ProtocolVersion: runtimeProtocolVersion,
+	}); !errors.Is(err, ErrRuntimeAccess) {
+		t.Fatalf("unrelated user must not enter private tenant world: %v", err)
+	}
 }
