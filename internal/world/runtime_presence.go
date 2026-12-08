@@ -327,9 +327,16 @@ func (h *PresenceHub) join(c *presenceClient) {
 	h.mu.Lock()
 	members := h.instances[c.principal.WorldInstanceID]
 	if members == nil { members = make(map[string]*presenceClient); h.instances[c.principal.WorldInstanceID] = members }
-	existing := make([]PresenceEvent, 0, len(members))
+	existing := make([]PresenceEvent, 0, len(members)+len(h.presenceEvents[c.principal.WorldInstanceID]))
+	existingSessions := make(map[string]struct{}, len(members))
 	for _, member := range members {
 		existing = append(existing, PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:c.principal.WorldInstanceID, SessionID:member.principal.SessionID, UserID:member.principal.UserID, At:member.joinedAt})
+		existingSessions[member.principal.SessionID] = struct{}{}
+	}
+	for sessionID, event := range h.presenceEvents[c.principal.WorldInstanceID] {
+		if event.Type != "presence.joined" { continue }
+		if _, alreadyIncluded := existingSessions[sessionID]; alreadyIncluded { continue }
+		existing = append(existing, event)
 	}
 	states := make([]PresenceEvent, 0, len(h.avatarStates[c.principal.WorldInstanceID]))
 	for _, state := range h.avatarStates[c.principal.WorldInstanceID] { states = append(states, state) }
