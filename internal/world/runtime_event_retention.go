@@ -2,6 +2,8 @@ package world
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -79,4 +81,53 @@ func (s SQLStore) RuntimeEventRetentionWatermarks(ctx context.Context) ([]Runtim
 		return nil, fmt.Errorf("close runtime event retention watermarks: %w", err)
 	}
 	return result, nil
+}
+
+
+// PruneRuntimeEvents deletes only the prefix covered by a persisted snapshot,
+// all unexpired active/suspended Viewer ACKs and every registered dispatcher
+// cursor. The instance row lock serializes this decision with state mutations
+// and snapshot creation, both of which also lock the instance while allocating
+// their durable sequence.
+func (s SQLStore) PruneRuntimeEvents(ctx context.Context, instanceID string) (int64, int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil { return 0, 0, fmt.Errorf("begin runtime event retention: %w", err) }
+	defer tx.Rollback()
+
+	var latest int64
+	err = tx.QueryRowContext(ctx, `
+		SELECT last_event_sequence FROM world_instances
+		WHERE id=$1 FOR UPDATE
+	`, instanceID).Scan(&latest)
+	if errors.Is(err, sql.ErrNoRows) { return 0, 0, nil }
+	if err != nil { return 0, 0, fmt.Errorf("lock runtime instance for event retention: %w", err) }
+
+	var snapshotSequence, activeAck, dispatcherCursor int64
+	err = tx.QueryRowContext(ctx, `
+		SELECT
+			COALESCE((SELECT MAX(through_sequence) FROM world_instance_snapshots WHERE instance_id=$1),0),
+			COALESCE((SELECT MIN(last_ack_server_sequence) FROM world_sessions
+				WHERE instance_id=$1 AND status IN ('active','suspended') AND lease_expires_at>now()),$2),
+			COALESCE((SELECT MIN(last_sequence) FROM world_runtime_dispatch_cursors WHERE instance_id=$1),0)
+	`, instanceID, latest).Scan(&snapshotSequence, &activeAck, &dispatcherCursor)
+	if err != nil { return 0, 0, fmt.Errorf("calculate locked runtime event retention barriers: %w", err) }
+
+	safeThrough := latest
+	if snapshotSequence < safeThrough { safeThrough = snapshotSequence }
+	if activeAck < safeThrough { safeThrough = activeAck }
+	if dispatcherCursor < safeThrough { safeThrough = dispatcherCursor }
+	if safeThrough <= 0 {
+		if err := tx.Commit(); err != nil { return 0, 0, fmt.Errorf("commit empty runtime event retention: %w", err) }
+		return 0, safeThrough, nil
+	}
+
+	result, err := tx.ExecContext(ctx, `
+		DELETE FROM world_instance_events
+		WHERE instance_id=$1 AND sequence <= $2
+	`, instanceID, safeThrough)
+	if err != nil { return 0, 0, fmt.Errorf("delete safe runtime event prefix: %w", err) }
+	deleted, err := result.RowsAffected()
+	if err != nil { return 0, 0, fmt.Errorf("read deleted runtime event count: %w", err) }
+	if err := tx.Commit(); err != nil { return 0, 0, fmt.Errorf("commit runtime event retention: %w", err) }
+	return deleted, safeThrough, nil
 }
