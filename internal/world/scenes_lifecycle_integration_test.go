@@ -106,7 +106,8 @@ func TestSQLStorePublishesPreStagedPrivateOriginPackage(t *testing.T) {
 	store := SQLStore{DB:db}
 	world, err := store.Create(ctx, ownerID, CreateInput{Slug:"private-origin-"+suffix, Name:"Private Origin", Type:TypeResident, Visibility:VisibilityPublic})
 	if err != nil { t.Fatalf("create world: %v", err) }
-	packageID := "323e4567-e89b-42d3-a456-426614174000"
+	var packageID string
+	if err := db.QueryRowContext(ctx, "SELECT gen_random_uuid()::text").Scan(&packageID); err != nil { t.Fatalf("generate package ID: %v", err) }
 	pkg, err := store.PublishScenePackage(ctx, ownerID, world.ID, PublishScenePackageInput{
 		PackageID:packageID, SceneID:"private_forest", Version:"1.0.0", Name:"Private Forest",
 		ManifestSHA256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
