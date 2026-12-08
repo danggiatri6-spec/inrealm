@@ -481,6 +481,62 @@ paths:
           description: Caller is not the owner
         "404":
           description: World not found
+  /api/v1/worlds/{worldID}/scenes:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: List published scene packages in a world visible to the authenticated user
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Published scene packages; binary assets remain on the configured HTTPS asset host
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ScenePackage"
+        "400":
+          description: Invalid world ID
+        "404":
+          description: World not found or not visible
+    post:
+      summary: Publish a scene package version (world owner only)
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublishScenePackage"
+      responses:
+        "201":
+          description: Scene package published
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScenePackage"
+        "400":
+          description: Invalid metadata or manifest URL
+        "403":
+          description: Caller is not the world owner
+        "404":
+          description: World not found
+        "409":
+          description: Scene version already exists
   /api/v1/worlds/{worldID}/members:
     parameters:
       - in: path
@@ -584,6 +640,62 @@ components:
       name: X-InRealm-Dev-User-ID
       description: Local development only. Never enable on a public or shared network.
   schemas:
+    PublishScenePackage:
+      type: object
+      additionalProperties: false
+      required: [scene_id, version, name, manifest_url, manifest_sha256]
+      properties:
+        scene_id:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9_-]{0,95}$"
+        version:
+          type: string
+          minLength: 1
+          maxLength: 64
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 1000
+        manifest_url:
+          type: string
+          format: uri
+          pattern: "^https://"
+        manifest_sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+    ScenePackage:
+      type: object
+      required: [id, world_id, scene_id, version, name, description, manifest_url, manifest_sha256, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        world_id:
+          type: string
+          format: uuid
+        scene_id:
+          type: string
+        version:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        manifest_url:
+          type: string
+          format: uri
+        manifest_sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
     CreateWorld:
       type: object
       additionalProperties: false

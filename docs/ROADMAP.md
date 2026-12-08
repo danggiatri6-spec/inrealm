@@ -35,6 +35,9 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] Versioned Resident/Commercial capability profile evaluator with deny-by-default tests.
 - [x] PostgreSQL authorization evaluator for membership roles, lifecycle, public visibility and resource-scoped grants; grants cannot exceed product capabilities or transfer ownership.
 - [ ] Persisted subscription/entitlement plans, grant revocation/expiry and end-to-end API/runtime enforcement.
+- [x] Versioned scene package metadata catalog scoped to worlds, with authenticated visibility and owner-only publishing.
+- [x] Manifest URL must be HTTPS and its SHA-256 must be supplied as catalog metadata.
+- [ ] Verify remote manifest bytes at publish time and add signed, expiring download authorization.
 - [ ] World lifecycle transition policy and administrative audit trail.
 - [ ] World ownership transfer workflow and audit trail.
 - [ ] World invitations with scoped, expiring and revocable tokens.
@@ -68,7 +71,8 @@ A milestone is complete only when implementation, tests and documentation agree.
 ## M5 — Assets and creator workflows
 - [ ] Asset metadata, ownership and permissions.
 - [ ] Object storage, upload validation and content hashing.
-- [ ] Scene/package references and dependency validation.
+- [x] Scene/package references and versioned catalog metadata.
+- [ ] Binary object storage, package upload and dependency validation.
 - [ ] Creator-facing APIs.
 
 ## M6 — Social and economy

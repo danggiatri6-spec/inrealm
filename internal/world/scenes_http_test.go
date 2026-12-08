@@ -1,0 +1,121 @@
+package world
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/danggiatri6-spec/inrealm/internal/identity"
+)
+
+const sceneTestUserID = "123e4567-e89b-42d3-a456-426614174000"
+const sceneTestWorldID = "223e4567-e89b-42d3-a456-426614174000"
+
+type sceneCatalogWorldStore struct { visible bool }
+func (f sceneCatalogWorldStore) Create(context.Context, string, CreateInput) (World, error) { return World{}, nil }
+func (f sceneCatalogWorldStore) Get(context.Context, string, string) (World, error) {
+	if !f.visible { return World{}, ErrNotFound }
+	return World{ID:sceneTestWorldID, State:StateActive}, nil
+}
+func (f sceneCatalogWorldStore) List(context.Context, string) ([]World, error) { return nil, nil }
+func (f sceneCatalogWorldStore) Update(context.Context, string, string, UpdateInput) (World, error) { return World{}, nil }
+
+type sceneCatalogPackageStore struct {
+	published PublishScenePackageInput
+	ownerID string
+	listed []ScenePackage
+	publishErr error
+}
+func (f *sceneCatalogPackageStore) ListScenePackages(context.Context, string) ([]ScenePackage, error) {
+	return f.listed, nil
+}
+func (f *sceneCatalogPackageStore) PublishScenePackage(_ context.Context, ownerID, _ string, in PublishScenePackageInput) (ScenePackage, error) {
+	f.ownerID, f.published = ownerID, in
+	if f.publishErr != nil { return ScenePackage{}, f.publishErr }
+	return ScenePackage{ID:"323e4567-e89b-42d3-a456-426614174000", WorldID:sceneTestWorldID,
+		SceneID:in.SceneID, Version:in.Version, Name:in.Name, ManifestURL:in.ManifestURL,
+		ManifestSHA256:in.ManifestSHA256}, nil
+}
+
+func sceneCatalogTestHandler(worlds Store, packages ScenePackageStore) http.Handler {
+	mux := http.NewServeMux()
+	ScenePackagesHandler{Worlds:worlds, Packages:packages}.Register(mux,
+		identity.Authenticator{Resolver:testResolver{}})
+	return mux
+}
+
+func TestListScenePackagesRequiresVisibleWorld(t *testing.T) {
+	packages := &sceneCatalogPackageStore{listed: []ScenePackage{{SceneID:"forest", Version:"1.0.0"}}}
+	handler := sceneCatalogTestHandler(sceneCatalogWorldStore{visible:false}, packages)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/worlds/"+sceneTestWorldID+"/scenes", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound { t.Fatalf("expected 404, got %d: %s", rec.Code, rec.Body.String()) }
+}
+
+func TestListScenePackagesReturnsPublishedCatalog(t *testing.T) {
+	packages := &sceneCatalogPackageStore{listed: []ScenePackage{{SceneID:"forest", Version:"1.0.0"}}}
+	handler := sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/worlds/"+sceneTestWorldID+"/scenes", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK { t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String()) }
+	if !strings.Contains(rec.Body.String(), "\"scene_id\":\"forest\"") { t.Fatalf("catalog item missing: %s", rec.Body.String()) }
+}
+
+func TestPublishScenePackageUsesAuthenticatedPrincipal(t *testing.T) {
+	packages := &sceneCatalogPackageStore{}
+	body := `{"scene_id":"starter_forest","version":"1.0.0","name":"Starter Forest","manifest_url":"https://assets.example.test/scenes/forest/scene_manifest.json","manifest_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/worlds/"+sceneTestWorldID+"/scenes", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated { t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String()) }
+	if packages.ownerID != sceneTestUserID { t.Fatalf("publisher identity was not taken from auth context: %q", packages.ownerID) }
+}
+
+func TestPublishScenePackageRejectsUnknownFields(t *testing.T) {
+	body := `{"scene_id":"forest","version":"1","name":"Forest","manifest_url":"https://assets.example.test/manifest.json","manifest_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","published_by":"attacker"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/worlds/"+sceneTestWorldID+"/scenes", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, &sceneCatalogPackageStore{}).ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest { t.Fatalf("expected 400, got %d", rec.Code) }
+}
+
+func TestPublishScenePackageRejectsNonHTTPSAndInvalidDigest(t *testing.T) {
+	base := PublishScenePackageInput{SceneID:"forest", Version:"1.0", Name:"Forest",
+		ManifestURL:"https://assets.example.test/manifest.json",
+		ManifestSHA256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	cases := []struct{name string; mutate func(*PublishScenePackageInput)}{
+		{"http URL", func(in *PublishScenePackageInput){ in.ManifestURL = "http://assets.example.test/manifest.json" }},
+		{"URL credentials", func(in *PublishScenePackageInput){ in.ManifestURL = "https://user:pass@assets.example.test/manifest.json" }},
+		{"invalid hostname", func(in *PublishScenePackageInput){ in.ManifestURL = "https://.example.test/manifest.json" }},
+		{"invalid port", func(in *PublishScenePackageInput){ in.ManifestURL = "https://assets.example.test:99999/manifest.json" }},
+		{"backslash URL", func(in *PublishScenePackageInput){ in.ManifestURL = "https://assets.example.test\\\\@evil.test/manifest.json" }},
+		{"digest", func(in *PublishScenePackageInput){ in.ManifestSHA256 = "not-a-digest" }},
+		{"scene id", func(in *PublishScenePackageInput){ in.SceneID = "../escape" }},
+	}
+	for _, tc := range cases { t.Run(tc.name, func(t *testing.T) {
+		in := base; tc.mutate(&in)
+		if err := validateScenePackageInput(in); err == nil { t.Fatal("expected validation error") }
+	}) }
+}
+
+func TestPublishScenePackageAcceptsSignedHTTPSURL(t *testing.T) {
+	in := PublishScenePackageInput{SceneID:"forest", Version:"1.0", Name:"Forest",
+		ManifestURL:"https://assets.example.test/manifest.json?token=short-lived",
+		ManifestSHA256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	if err := validateScenePackageInput(in); err != nil { t.Fatalf("valid signed HTTPS URL rejected: %v", err) }
+}
+
+func TestPublishScenePackageMapsOwnerAuthorizationFailure(t *testing.T) {
+	packages := &sceneCatalogPackageStore{publishErr:ErrScenePackageForbidden}
+	body := `{"scene_id":"forest","version":"1.0","name":"Forest","manifest_url":"https://assets.example.test/manifest.json","manifest_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/worlds/"+sceneTestWorldID+"/scenes", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden { t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body.String()) }
+	if !errors.Is(packages.publishErr, ErrScenePackageForbidden) { t.Fatal("test setup invalid") }
+}

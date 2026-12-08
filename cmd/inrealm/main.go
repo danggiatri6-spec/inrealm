@@ -155,6 +155,7 @@ func main() {
 		store := world.SQLStore{DB: db}
 		world.Handler{Store: store}.Register(mux, auth)
 		world.MembersHandler{Store: store}.Register(mux, auth)
+		world.ScenePackagesHandler{Worlds: store, Packages: store}.Register(mux, auth)
 	}
 	server := &http.Server{
 		Addr: addr, Handler: mux,
