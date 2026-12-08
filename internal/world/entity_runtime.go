@@ -201,7 +201,7 @@ func (s SQLStore) UpdateEntity(ctx context.Context, userID, instanceID, entityID
 	payload, _ := json.Marshal(entity)
 	if err := insertEntityEvent(ctx, tx, instanceID, userID, entity.ID, "entity.updated", sequence, payload); err != nil { return EntityMutation{}, err }
 	if err := tx.Commit(); err != nil { return EntityMutation{}, err }
-	return EntityMutation{Entity:entity, Sequence:sequence, EventType:"entity.updated"}, nil
+	return EntityMutation{ActorUserID:userID, Entity:entity, Sequence:sequence, EventType:"entity.updated"}, nil
 }
 
 func (s SQLStore) DeleteEntity(ctx context.Context, userID, instanceID, entityID string, baseRevision int64) (EntityMutation, error) {
@@ -226,7 +226,7 @@ func (s SQLStore) DeleteEntity(ctx context.Context, userID, instanceID, entityID
 	payload, _ := json.Marshal(map[string]any{"id":entity.ID,"revision":entity.Revision})
 	if err := insertEntityEvent(ctx, tx, instanceID, userID, entity.ID, "entity.deleted", sequence, payload); err != nil { return EntityMutation{}, err }
 	if err := tx.Commit(); err != nil { return EntityMutation{}, err }
-	return EntityMutation{Entity:entity, Sequence:sequence, EventType:"entity.deleted"}, nil
+	return EntityMutation{ActorUserID:userID, Entity:entity, Sequence:sequence, EventType:"entity.deleted"}, nil
 }
 
 func (s SQLStore) ListEntities(ctx context.Context, userID, instanceID string) ([]Entity, error) {
