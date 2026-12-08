@@ -128,13 +128,14 @@ func (s SQLStore) RedeemSceneClaimKey(ctx context.Context, userID, rawKey string
 	}
 
 	var item ClaimedScene
+	var entitlementUserID, entitlementPackageID string
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO world_scene_entitlements
 			(user_id, scene_package_id, source_type, source_reference, starts_at)
 		VALUES ($1, $2, 'purchase', $3, $4)
 		RETURNING id::text, user_id::text, scene_package_id::text, starts_at, expires_at
 	`, userID, packageID, keyID, now).Scan(
-		&item.EntitlementID, new(string), new(string), &item.StartsAt, &item.ExpiresAt)
+		&item.EntitlementID, &entitlementUserID, &entitlementPackageID, &item.StartsAt, &item.ExpiresAt)
 	if err != nil {
 		return ClaimedScene{}, fmt.Errorf("create purchased scene entitlement: %w", err)
 	}
