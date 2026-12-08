@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -166,6 +167,83 @@ type presenceClient struct {
 	writeMu sync.Mutex
 }
 
+type AvatarStateInput struct {
+	ProtocolVersion int       `json:"protocol_version"`
+	Type            string    `json:"type"`
+	Sequence        uint64    `json:"sequence"`
+	Position        [3]float64 `json:"position"`
+	Rotation        [4]float64 `json:"rotation"`
+	MotionState     string    `json:"motion_state"`
+	Grounded        bool      `json:"grounded"`
+}
+
+const (
+	maxAvatarCoordinate = 1000000.0
+	maxAvatarSpeed      = 12.0
+	avatarMoveAllowance = 1.25
+)
+
+func validateAvatarState(in AvatarStateInput, principal PresencePrincipal, lastSequence uint64,
+	lastPosition [3]float64, hasLastPosition bool, lastAccepted time.Time, now time.Time) (PresenceEvent, bool) {
+	if in.ProtocolVersion != runtimeProtocolVersion || in.Type != "avatar.state" ||
+		in.Sequence == 0 || in.Sequence <= lastSequence || in.Sequence > math.MaxInt64 {
+		return PresenceEvent{}, false
+	}
+	for _, value := range in.Position {
+		if math.IsNaN(value) || math.IsInf(value, 0) || math.Abs(value) > maxAvatarCoordinate {
+			return PresenceEvent{}, false
+		}
+	}
+	for _, value := range in.Rotation {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return PresenceEvent{}, false
+		}
+	}
+	rotationNorm := math.Sqrt(in.Rotation[0]*in.Rotation[0] + in.Rotation[1]*in.Rotation[1] +
+		in.Rotation[2]*in.Rotation[2] + in.Rotation[3]*in.Rotation[3])
+	if rotationNorm < 0.5 || rotationNorm > 1.5 {
+		return PresenceEvent{}, false
+	}
+	switch in.MotionState {
+	case "idle", "walk", "run", "jump", "fall", "land":
+	default:
+		return PresenceEvent{}, false
+	}
+	if hasLastPosition {
+		elapsed := now.Sub(lastAccepted).Seconds()
+		if elapsed < 0.01 {
+			return PresenceEvent{}, false
+		}
+		dx := in.Position[0] - lastPosition[0]
+		dy := in.Position[1] - lastPosition[1]
+		dz := in.Position[2] - lastPosition[2]
+		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if distance > maxAvatarSpeed*elapsed+avatarMoveAllowance {
+			return PresenceEvent{}, false
+		}
+	}
+	for i := range in.Rotation {
+		in.Rotation[i] /= rotationNorm
+	}
+	payload, err := json.Marshal(map[string]any{
+		"position": in.Position, "rotation": in.Rotation,
+		"motion_state": in.MotionState, "grounded": in.Grounded,
+	})
+	if err != nil {
+		return PresenceEvent{}, false
+	}
+	return PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion,
+		Type: "avatar.state",
+		WorldInstanceID: principal.WorldInstanceID,
+		SessionID: principal.SessionID,
+		UserID: principal.UserID,
+		At: now.UTC(),
+		Sequence: int64(in.Sequence),
+		Payload: payload,
+	}, true
+}
+
 func (c *presenceClient) send(event PresenceEvent) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
@@ -176,10 +254,14 @@ func (c *presenceClient) send(event PresenceEvent) error {
 type PresenceHub struct {
 	mu sync.Mutex
 	instances map[string]map[string]*presenceClient
+	avatarStates map[string]map[string]PresenceEvent
 }
 
 func NewPresenceHub() *PresenceHub {
-	return &PresenceHub{instances: make(map[string]map[string]*presenceClient)}
+	return &PresenceHub{
+		instances: make(map[string]map[string]*presenceClient),
+		avatarStates: make(map[string]map[string]PresenceEvent),
+	}
 }
 
 func (h *PresenceHub) join(c *presenceClient) {
@@ -188,6 +270,8 @@ func (h *PresenceHub) join(c *presenceClient) {
 	if members == nil { members = make(map[string]*presenceClient); h.instances[c.principal.WorldInstanceID] = members }
 	existing := make([]PresencePrincipal, 0, len(members))
 	for _, member := range members { existing = append(existing, member.principal) }
+	states := make([]PresenceEvent, 0, len(h.avatarStates[c.principal.WorldInstanceID]))
+	for _, state := range h.avatarStates[c.principal.WorldInstanceID] { states = append(states, state) }
 	previous := members[c.principal.SessionID]
 	members[c.principal.SessionID] = c
 	h.mu.Unlock()
@@ -195,6 +279,7 @@ func (h *PresenceHub) join(c *presenceClient) {
 	for _, member := range existing {
 		_ = c.send(PresenceEvent{ProtocolVersion: runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:c.principal.WorldInstanceID, SessionID:member.SessionID, UserID:member.UserID, At:time.Now().UTC()})
 	}
+	for _, state := range states { _ = c.send(state) }
 	h.broadcast(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:c.principal.WorldInstanceID, SessionID:c.principal.SessionID, UserID:c.principal.UserID, At:time.Now().UTC()})
 }
 
@@ -204,6 +289,10 @@ func (h *PresenceHub) leave(c *presenceClient) {
 	removed := false
 	if members != nil && members[c.principal.SessionID] == c {
 		delete(members, c.principal.SessionID)
+		if states := h.avatarStates[c.principal.WorldInstanceID]; states != nil {
+			delete(states, c.principal.SessionID)
+			if len(states) == 0 { delete(h.avatarStates, c.principal.WorldInstanceID) }
+		}
 		removed = true
 		if len(members) == 0 { delete(h.instances, c.principal.WorldInstanceID) }
 	}
@@ -214,6 +303,18 @@ func (h *PresenceHub) leave(c *presenceClient) {
 }
 
 func (h *PresenceHub) publish(event PresenceEvent) { h.broadcast(event) }
+
+func (h *PresenceHub) publishAvatarState(event PresenceEvent) {
+	h.mu.Lock()
+	states := h.avatarStates[event.WorldInstanceID]
+	if states == nil {
+		states = make(map[string]PresenceEvent)
+		h.avatarStates[event.WorldInstanceID] = states
+	}
+	states[event.SessionID] = event
+	h.mu.Unlock()
+	h.broadcast(event)
+}
 
 func (h *PresenceHub) broadcast(event PresenceEvent) {
 	h.mu.Lock()
@@ -283,7 +384,24 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(1024)
 	_ = conn.SetReadDeadline(time.Now().Add(90*time.Second))
 	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(90*time.Second)) })
+	var lastSequence uint64
+	var lastPosition [3]float64
+	hasLastPosition := false
+	var lastAccepted time.Time
 	for {
-		if _, _, err := conn.ReadMessage(); err != nil { return }
+		messageType, message, err := conn.ReadMessage()
+		if err != nil { return }
+		if messageType != websocket.TextMessage { continue }
+		var input AvatarStateInput
+		if err := json.Unmarshal(message, &input); err != nil { continue }
+		now := time.Now()
+		event, valid := validateAvatarState(input, principal, lastSequence, lastPosition,
+			hasLastPosition, lastAccepted, now)
+		if !valid { continue }
+		lastSequence = input.Sequence
+		lastPosition = input.Position
+		hasLastPosition = true
+		lastAccepted = now
+		h.Hub.publishAvatarState(event)
 	}
 }
