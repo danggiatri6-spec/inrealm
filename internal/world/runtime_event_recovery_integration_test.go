@@ -236,6 +236,14 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 		t.Fatalf("replay beyond high-water mark must be rejected, got %v", err)
 	}
 
+	// Resume must return the durable server ACK cursor so a restarted Viewer
+	// does not replay from zero after the server has safely acknowledged history.
+	resumed, err := store.ResumeWorldSession(ctx, entry.SessionID, userID)
+	if err != nil { t.Fatalf("resume world session after ACK: %v", err) }
+	if resumed.LastAckServerSequence != scheduledSequence {
+		t.Fatalf("resume returned ACK cursor %d, want %d", resumed.LastAckServerSequence, scheduledSequence)
+	}
+
 	// The destructive path rechecks the same barriers under the instance lock.
 	deleted, safeThrough, err := store.PruneRuntimeEvents(ctx, entry.WorldInstanceID)
 	if err != nil { t.Fatalf("prune safely acknowledged event prefix: %v", err) }
