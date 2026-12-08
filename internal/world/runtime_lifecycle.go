@@ -129,19 +129,21 @@ func (s SQLStore) CompleteRuntimeSleep(ctx context.Context, lease RuntimeLease, 
 	var epoch int64
 	var status string
 	var leaseExpires time.Time
+	var leaseValid bool
 	err = tx.QueryRowContext(ctx, `
-		SELECT runtime_owner_id, runtime_epoch, status, runtime_lease_expires_at
+		SELECT runtime_owner_id, runtime_epoch, status, runtime_lease_expires_at,
+		       runtime_lease_expires_at > now()
 		FROM world_instances
 		WHERE id = $1
 		FOR UPDATE
-	`, lease.InstanceID).Scan(&owner, &epoch, &status, &leaseExpires)
+	`, lease.InstanceID).Scan(&owner, &epoch, &status, &leaseExpires, &leaseValid)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrRuntimeInstanceUnavailable
 	}
 	if err != nil {
 		return fmt.Errorf("lock runtime instance for sleep: %w", err)
 	}
-	if owner != lease.OwnerID || epoch != lease.Epoch || status != "running" || !leaseExpires.After(time.Now()) {
+	if owner != lease.OwnerID || epoch != lease.Epoch || status != "running" || !leaseValid {
 		return ErrRuntimeLeaseLost
 	}
 
@@ -254,6 +256,11 @@ func (m RuntimeLifecycleManager) SweepOnce(ctx context.Context) error {
 					failures = append(failures, fmt.Errorf("resume reactivated instance %s: %w", candidate.Lease.InstanceID, resumeErr))
 				}
 				continue
+			}
+			if !errors.Is(err, ErrRuntimeLeaseLost) {
+				if resumeErr := m.Driver.Resume(ctx, candidate.Lease.InstanceID); resumeErr != nil {
+					failures = append(failures, fmt.Errorf("resume instance %s after sleep failure: %w", candidate.Lease.InstanceID, resumeErr))
+				}
 			}
 			failures = append(failures, fmt.Errorf("complete sleep for instance %s: %w", candidate.Lease.InstanceID, err))
 		}
