@@ -2,6 +2,8 @@ package world
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -62,4 +64,46 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	if _, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket); err == nil {
 		t.Fatal("websocket ticket must be single-use")
 	}
+
+	if _, err := store.AddMember(ctx, ownerID, w.ID, visitorID, "editor"); err != nil {
+		t.Fatalf("grant editor role: %v", err)
+	}
+	created, err := store.CreateEntity(ctx, ownerID, first.WorldInstanceID, CreateEntityInput{
+		EntityType:"primitive",
+		Transform:EntityTransform{Position:[3]float64{1,2,3},Rotation:[4]float64{0,0,0,1},Scale:[3]float64{1,1,1}},
+		Components:[]byte(`{"shape":"cube"}`),
+	})
+	if err != nil { t.Fatalf("create persistent entity: %v",err) }
+	moved := EntityTransform{Position:[3]float64{4,5,6},Rotation:[4]float64{0,0,0,1},Scale:[3]float64{2,2,2}}
+	updated, err := store.UpdateEntity(ctx,visitorID,first.WorldInstanceID,created.Entity.ID,UpdateEntityInput{BaseRevision:1,Transform:&moved})
+	if err != nil { t.Fatalf("update entity as editor: %v",err) }
+	if updated.Entity.Revision != 2 || updated.Sequence != created.Sequence+1 {
+		t.Fatalf("unexpected entity revision/sequence: %+v",updated)
+	}
+	if _, err := store.UpdateEntity(ctx,ownerID,first.WorldInstanceID,created.Entity.ID,UpdateEntityInput{BaseRevision:1,Transform:&moved}); !errors.Is(err,ErrEntityRevision) {
+		t.Fatalf("stale edit should conflict, got %v",err)
+	}
+	deleted, err := store.DeleteEntity(ctx,ownerID,first.WorldInstanceID,created.Entity.ID,2)
+	if err != nil { t.Fatalf("delete entity: %v",err) }
+	if deleted.Entity.Revision != 3 { t.Fatalf("delete should advance revision to 3, got %d",deleted.Entity.Revision) }
+
+	// A fresh database connection must observe the committed entity and event log.
+	reopened, err := platform.OpenDatabase(ctx,dsn)
+	if err != nil { t.Fatalf("open fresh database connection: %v",err) }
+	defer reopened.Close()
+	var persistedRevision int64
+	var persistedTransform []byte
+	if err := reopened.QueryRowContext(ctx,`SELECT revision, transform FROM world_entities WHERE id=$1`,created.Entity.ID).Scan(&persistedRevision,&persistedTransform); err != nil {
+		t.Fatalf("read persisted entity from fresh connection: %v",err)
+	}
+	var decodedTransform EntityTransform
+	if err := json.Unmarshal(persistedTransform,&decodedTransform); err != nil { t.Fatalf("decode persisted transform: %v",err) }
+	if persistedRevision != 3 || decodedTransform.Position[0] != 4 {
+		t.Fatalf("unexpected persisted entity state: revision=%d transform=%s",persistedRevision,persistedTransform)
+	}
+	var eventCount int
+	if err := reopened.QueryRowContext(ctx,`SELECT count(*) FROM world_instance_events WHERE instance_id=$1 AND entity_id=$2`,first.WorldInstanceID,created.Entity.ID).Scan(&eventCount); err != nil {
+		t.Fatalf("read persisted entity event log: %v",err)
+	}
+	if eventCount != 3 { t.Fatalf("expected create/update/delete event log, got %d",eventCount) }
 }

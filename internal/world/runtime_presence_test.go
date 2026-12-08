@@ -2,6 +2,7 @@ package world
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -54,4 +55,43 @@ func TestWebSocketTicketIsSingleUse(t *testing.T) {
 	store:=&testTicketStore{tickets:map[string]PresencePrincipal{"one-time":{WorldInstanceID:"11111111-1111-4111-8111-111111111111",SessionID:"s",UserID:"u"}}}
 	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time");err!=nil{t.Fatal(err)}
 	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time");err==nil{t.Fatal("expected consumed ticket to be rejected")}
+}
+
+func TestTwoClientsReceiveEntityEditBroadcast(t *testing.T) {
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	store := &testTicketStore{tickets: map[string]PresencePrincipal{
+		"ticket-a": {WorldInstanceID:instanceID, SessionID:"session-a", UserID:"user-a"},
+		"ticket-b": {WorldInstanceID:instanceID, SessionID:"session-b", UserID:"user-b"},
+	}}
+	hub := NewPresenceHub()
+	handler := RuntimeHandler{Store:store, Hub:hub}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", handler.realtime)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL,"http") + "/api/v1/instances/" + instanceID + "/realtime"
+	dial := func(ticket string) *websocket.Conn {
+		t.Helper()
+		header := http.Header{"Authorization":[]string{"Bearer "+ticket}}
+		conn, resp, err := websocket.DefaultDialer.Dial(wsURL,header)
+		if err != nil { if resp != nil { t.Fatalf("dial websocket: %v (HTTP %d)",err,resp.StatusCode) }; t.Fatalf("dial websocket: %v",err) }
+		return conn
+	}
+	a := dial("ticket-a")
+	defer a.Close()
+	_ = readPresence(t,a)
+	b := dial("ticket-b")
+	defer b.Close()
+	_ = readPresence(t,b) // existing client A
+	_ = readPresence(t,b) // B joined
+	_ = readPresence(t,a) // B joined
+	payload := json.RawMessage(`{"entity_type":"primitive","transform":{"position":[1,2,3]}}`)
+	hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion,Type:"entity.updated",WorldInstanceID:instanceID,UserID:"user-a",Sequence:7,EntityID:"entity-1",Revision:2,Payload:payload,At:time.Now().UTC()})
+	for name, conn := range map[string]*websocket.Conn{"client-a":a,"client-b":b} {
+		event := readPresence(t,conn)
+		if event.Type != "entity.updated" || event.EntityID != "entity-1" || event.Revision != 2 || event.Sequence != 7 {
+			t.Fatalf("%s did not receive entity update: %+v",name,event)
+		}
+		if string(event.Payload) != string(payload) { t.Fatalf("%s received wrong entity payload: %s",name,event.Payload) }
+	}
 }

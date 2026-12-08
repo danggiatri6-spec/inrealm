@@ -46,6 +46,7 @@ type UpdateEntityInput struct {
 }
 
 type EntityMutation struct {
+	ActorUserID string
 	Entity Entity
 	Sequence int64
 	EventType string
@@ -155,7 +156,7 @@ func (s SQLStore) CreateEntity(ctx context.Context, userID, instanceID string, i
 	payload, _ := json.Marshal(entity)
 	if err := insertEntityEvent(ctx, tx, instanceID, userID, entity.ID, "entity.created", sequence, payload); err != nil { return EntityMutation{}, err }
 	if err := tx.Commit(); err != nil { return EntityMutation{}, err }
-	return EntityMutation{Entity:entity, Sequence:sequence, EventType:"entity.created"}, nil
+	return EntityMutation{ActorUserID:userID, Entity:entity, Sequence:sequence, EventType:"entity.created"}, nil
 }
 
 func (s SQLStore) UpdateEntity(ctx context.Context, userID, instanceID, entityID string, in UpdateEntityInput) (EntityMutation, error) {
@@ -315,7 +316,7 @@ func (h EntityHandler) respondMutation(w http.ResponseWriter,m EntityMutation,er
 	default:
 		eventPayload,_:=json.Marshal(m.Entity)
 		if m.EventType=="entity.deleted" { eventPayload,_=json.Marshal(map[string]any{"id":m.Entity.ID,"revision":m.Entity.Revision}) }
-		if h.Hub!=nil { h.Hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion,Type:m.EventType,WorldInstanceID:m.Entity.InstanceID,SessionID:"",UserID:m.Entity.OwnerUserID,Sequence:m.Sequence,EntityID:m.Entity.ID,Revision:m.Entity.Revision,Payload:eventPayload,At:time.Now().UTC()}) }
+		if h.Hub!=nil { h.Hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion,Type:m.EventType,WorldInstanceID:m.Entity.InstanceID,SessionID:"",UserID:m.ActorUserID,Sequence:m.Sequence,EntityID:m.Entity.ID,Revision:m.Entity.Revision,Payload:eventPayload,At:time.Now().UTC()}) }
 		writeJSON(w,http.StatusOK,map[string]any{"entity":m.Entity,"sequence":m.Sequence})
 	}
 }
