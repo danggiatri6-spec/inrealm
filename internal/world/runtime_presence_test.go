@@ -212,3 +212,20 @@ func TestRealtimeHeartbeatRenewsSessionLease(t *testing.T) {
 		t.Fatalf("unexpected session heartbeat acknowledgement: %+v", ack)
 	}
 }
+
+func TestWrongInstanceDoesNotConsumeWebSocketTicket(t *testing.T) {
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	wrongInstanceID := "22222222-2222-4222-8222-222222222222"
+	store := &testTicketStore{tickets: map[string]PresencePrincipal{
+		"bound-ticket": {WorldInstanceID: instanceID, SessionID: "session-a", UserID: "user-a"},
+	}}
+	if _, err := store.ConsumeWorldSessionTicket(context.Background(), "bound-ticket", wrongInstanceID); err == nil {
+		t.Fatal("ticket must not authorize a different world instance")
+	}
+	if _, ok := store.tickets["bound-ticket"]; !ok {
+		t.Fatal("wrong-instance request consumed a valid ticket")
+	}
+	principal, err := store.ConsumeWorldSessionTicket(context.Background(), "bound-ticket", instanceID)
+	if err != nil { t.Fatalf("ticket should remain usable for its bound instance: %v", err) }
+	if principal.WorldInstanceID != instanceID { t.Fatalf("ticket resolved to unexpected instance: %+v", principal) }
+}
