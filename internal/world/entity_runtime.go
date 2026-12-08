@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"strings"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/danggiatri6-spec/inrealm/internal/identity"
@@ -298,24 +298,31 @@ func (h EntityHandler) update(w http.ResponseWriter,r *http.Request) {
 	h.respondMutation(w,mutation,err)
 }
 
+func parseEntityDeleteBaseRevision(w http.ResponseWriter, r *http.Request) (int64, error) {
+	if queryRevision := r.URL.Query().Get("base_revision"); queryRevision != "" {
+		parsed, err := strconv.ParseInt(queryRevision, 10, 64)
+		if err != nil || parsed < 1 {
+			return 0, errors.New("base_revision must be a positive integer")
+		}
+		return parsed, nil
+	}
+	var input struct { BaseRevision int64 `json:"base_revision"` }
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input); err != nil {
+		return 0, err
+	}
+	if input.BaseRevision < 1 {
+		return 0, errors.New("base_revision must be a positive integer")
+	}
+	return input.BaseRevision, nil
+}
+
 func (h EntityHandler) delete(w http.ResponseWriter,r *http.Request) {
 	instanceID,entityID:=r.PathValue("instanceID"),r.PathValue("entityID")
 	if !uuidPattern.MatchString(instanceID)||!uuidPattern.MatchString(entityID) { writeError(w,http.StatusBadRequest,"invalid_id","instanceID and entityID must be UUIDs");return }
-	baseRevision := int64(0)
-	if queryRevision := r.URL.Query().Get("base_revision"); queryRevision != "" {
-		parsed, parseErr := strconv.ParseInt(queryRevision, 10, 64)
-		if parseErr != nil || parsed < 1 {
-			writeError(w, http.StatusBadRequest, "invalid_base_revision", "base_revision must be a positive integer")
-			return
-		}
-		baseRevision = parsed
-	} else {
-		var input struct { BaseRevision int64 `json:"base_revision"` }
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
-			return
-		}
-		baseRevision = input.BaseRevision
+	baseRevision, err := parseEntityDeleteBaseRevision(w, r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_base_revision", err.Error())
+		return
 	}
 	p,_:=identity.FromContext(r.Context())
 	mutation,err:=h.Store.DeleteEntity(r.Context(),p.UserID,instanceID,entityID,baseRevision)
