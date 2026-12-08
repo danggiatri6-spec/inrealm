@@ -10,6 +10,12 @@ import (
 	"time"
 )
 
+type LandMutationStore interface {
+	LandRegionStore
+	CreateLandParcel(ctx context.Context, userID, worldID string, regionX, regionY int32, in CreateLandParcelInput) (LandMutationResult, error)
+	AllocateLandCells(ctx context.Context, userID, worldID string, regionX, regionY int32, in AllocateLandCellsInput) (LandMutationResult, error)
+}
+
 var (
 	ErrLandForbidden = errors.New("land mutation forbidden")
 	ErrLandRevisionConflict = errors.New("land region revision conflict")
