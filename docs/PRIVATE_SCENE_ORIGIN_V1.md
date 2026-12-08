@@ -56,7 +56,7 @@ The origin verifies signature, issuer, audience, scope, expiry and signed world/
 ## Important limitations before production
 
 1. This adapter is local filesystem only. A production S3/R2/CDN adapter still needs private bucket policy, server-generated object keys, immutable object versioning and equivalent per-object authorization.
-2. Package ingestion and publishing are not implemented here. Files must be staged by a trusted process into the immutable layout above; do not expose this directory to user uploads.
+2. A trusted local ingestion CLI is now available: `go run ./cmd/scene-ingest --source <package-dir> --root <storage-root> --world <world-uuid> --package <package-uuid> --version <version>`. It validates the exact v1 manifest, checks every declared asset digest and size, rejects symlinks and undeclared files, then atomically stages an immutable version directory. It does not expose an upload endpoint and must only be run by a trusted operator against a trusted local source directory. The owner then publishes catalog metadata with the same `package_id` and returned `manifest_sha256`, omitting `manifest_url`.
 3. The service currently uses filesystem symlink resolution and containment checks. Keep the storage root writable only by trusted processes to prevent concurrent filesystem mutation/TOCTOU attacks; a hardened platform-specific open-beneath implementation should replace this before multi-tenant hostile-host deployment.
 4. TLS is expected at a trusted reverse proxy/load balancer; the Go listener itself is plain HTTP. Configure TLS, origin isolation, request rate limits, access logs with Authorization redaction, and network policy at deployment.
 5. Grants live for up to five minutes. Entitlement revocation after issuance is not immediate.
@@ -64,6 +64,38 @@ The origin verifies signature, issuer, audience, scope, expiry and signed world/
 7. No byte-range support is implemented. Viewer should use bounded full-object downloads and restart after interruption.
 8. The adapter verifies SHA-256 integrity, not publisher identity or copyright/license ownership.
 9. Only GET is exposed. HEAD, byte ranges, conditional requests and directory listings are intentionally unsupported; the Viewer must perform bounded full-object downloads and verify the digest before cache promotion.
+
+## Trusted local package ingestion
+
+Prepare a directory containing only `scene_manifest.json` and the assets declared by that manifest. The manifest and all declared assets must match the v1 schema and SHA-256 values. Generate a package UUID, then stage the bytes before publishing catalog metadata:
+
+```sh
+go run ./cmd/scene-ingest \
+  --source ./prepared-forest-package \
+  --root /srv/inrealm-scenes \
+  --world <world-uuid> \
+  --package <package-uuid> \
+  --version 1.0.0
+```
+
+The command prints the exact manifest SHA-256. Only after successful staging, the authenticated world owner publishes the catalog record:
+
+```http
+POST /api/v1/worlds/<world-uuid>/scenes
+Authorization: Bearer <inrealm-session>
+Content-Type: application/json
+
+{
+  "package_id": "<same-package-uuid>",
+  "scene_id": "forest",
+  "version": "1.0.0",
+  "name": "Forest",
+  "manifest_sha256": "<digest-printed-by-scene-ingest>",
+  "access_policy": "world_access"
+}
+```
+
+The database migration allows an empty legacy `manifest_url` for these private-origin records. The catalog never exposes this field. The order matters: stage and verify bytes first; publish the catalog record only after staging succeeds. The local CLI is an operator tool, not a multi-tenant upload service.
 
 ## Local run
 
