@@ -125,7 +125,7 @@ func validateEntityComponents(entityType, worldID string, raw []byte) error {
 			shape = "box"
 		}
 		switch shape {
-		case "box", "sphere", "cylinder", "cone", "torus":
+		case "box", "cube", "sphere", "cylinder", "cone", "torus":
 			return nil
 		default:
 			return errors.New("unsupported primitive shape")
