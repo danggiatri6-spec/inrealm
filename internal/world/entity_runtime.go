@@ -286,7 +286,7 @@ func (s SQLStore) ListEntityEvents(ctx context.Context, userID, instanceID strin
 
 	rows, err := s.DB.QueryContext(ctx, `SELECT sequence, event_type, actor_user_id::text, entity_id::text, payload
 		FROM world_instance_events
-		WHERE instance_id=$1 AND sequence>$2
+		WHERE instance_id=$1 AND sequence>$2 AND event_type LIKE 'entity.%'
 		ORDER BY sequence ASC LIMIT $3`, instanceID, after, limit+1)
 	if err != nil { return nil, false, fmt.Errorf("query entity event replay: %w", err) }
 	defer rows.Close()
