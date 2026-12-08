@@ -133,24 +133,28 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 }
 
 func (s SQLStore) LeaveWorldSession(ctx context.Context, sessionID, userID string) error {
- tx, err := s.DB.BeginTx(ctx, nil)
- if err != nil { return fmt.Errorf("begin world session leave: %w", err) }
- defer tx.Rollback()
- var ownerID, status string
- err = tx.QueryRowContext(ctx, `SELECT user_id::text, status FROM world_sessions WHERE id = $1 FOR UPDATE`, sessionID).Scan(&ownerID, &status)
- if errors.Is(err, sql.ErrNoRows) { return ErrRuntimeAccess }
- if err != nil { return fmt.Errorf("load world session for leave: %w", err) }
- if ownerID != userID { return ErrRuntimeAccess }
- if status == "left" { return tx.Commit() }
- if status != "active" && status != "suspended" { return ErrRuntimeAccess }
- if _, err := tx.ExecContext(ctx, `UPDATE world_sessions SET status = 'left', last_seen_at = now(), lease_expires_at = now() WHERE id = $1 AND user_id = $2`, sessionID, userID); err != nil {
-  return fmt.Errorf("mark world session left: %w", err)
- }
- if _, err := tx.ExecContext(ctx, `UPDATE world_session_tickets SET revoked_at = now() WHERE session_id = $1 AND consumed_at IS NULL AND revoked_at IS NULL`, sessionID); err != nil {
-  return fmt.Errorf("revoke outstanding world session tickets: %w", err)
- }
- if err := tx.Commit(); err != nil { return fmt.Errorf("commit world session leave: %w", err) }
- return nil
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil { return fmt.Errorf("begin world session leave: %w", err) }
+	defer tx.Rollback()
+
+	var ownerID, status string
+	err = tx.QueryRowContext(ctx, `SELECT user_id::text, status FROM world_sessions WHERE id = $1 FOR UPDATE`, sessionID).Scan(&ownerID, &status)
+	if errors.Is(err, sql.ErrNoRows) { return ErrRuntimeAccess }
+	if err != nil { return fmt.Errorf("load world session for leave: %w", err) }
+	if ownerID != userID { return ErrRuntimeAccess }
+	if status == "left" { return tx.Commit() }
+	if status != "active" && status != "suspended" { return ErrRuntimeAccess }
+
+	result, err := tx.ExecContext(ctx, `UPDATE world_sessions SET status = 'left', last_seen_at = now() WHERE id = $1 AND user_id = $2`, sessionID, userID)
+	if err != nil { return fmt.Errorf("mark world session left: %w", err) }
+	if count, err := result.RowsAffected(); err != nil { return fmt.Errorf("check world session leave: %w", err) } else if count != 1 {
+		return ErrRuntimeAccess
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE world_session_tickets SET revoked_at = now() WHERE session_id = $1 AND consumed_at IS NULL AND revoked_at IS NULL`, sessionID); err != nil {
+		return fmt.Errorf("revoke outstanding world session tickets: %w", err)
+	}
+	if err := tx.Commit(); err != nil { return fmt.Errorf("commit world session leave: %w", err) }
+	return nil
 }
 
 func (s SQLStore) RenewWorldSession(ctx context.Context, principal PresencePrincipal) error {
@@ -350,6 +354,16 @@ func (h *PresenceHub) leave(c *presenceClient) {
 	}
 }
 
+func (h *PresenceHub) disconnectSession(sessionID string) {
+	h.mu.Lock()
+	var client *presenceClient
+	for _, members := range h.instances {
+		if candidate := members[sessionID]; candidate != nil { client = candidate; break }
+	}
+	h.mu.Unlock()
+	if client != nil { _ = client.conn.Close() }
+}
+
 func (h *PresenceHub) publish(event PresenceEvent) { h.broadcast(event) }
 
 func (h *PresenceHub) publishAvatarState(event PresenceEvent) {
@@ -384,6 +398,7 @@ type RuntimeHandler struct {
 func (h RuntimeHandler) Register(mux *http.ServeMux, auth identity.Authenticator) {
 	mux.Handle("POST /api/v1/worlds/{worldID}/enter", auth.Middleware(http.HandlerFunc(h.enter)))
 	mux.Handle("POST /api/v1/sessions/{sessionID}/leave", auth.Middleware(http.HandlerFunc(h.leave)))
+	mux.Handle("DELETE /api/v1/world-sessions/{sessionID}", auth.Middleware(http.HandlerFunc(h.leaveSession)))
 	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", h.realtime)
 }
 
@@ -397,6 +412,29 @@ func (h RuntimeHandler) leave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "leave_failed", "could not leave world session")
 		return
 	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h RuntimeHandler) leaveSession(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("sessionID")
+	if !uuidPattern.MatchString(sessionID) {
+		writeError(w, http.StatusBadRequest, "invalid_session_id", "sessionID must be a UUID")
+		return
+	}
+	principal, ok := identity.FromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	if err := h.Store.LeaveWorldSession(r.Context(), sessionID, principal.UserID); err != nil {
+		if errors.Is(err, ErrRuntimeAccess) {
+			writeError(w, http.StatusNotFound, "session_not_found", "world session was not found")
+		} else {
+			writeError(w, http.StatusInternalServerError, "runtime_leave_failed", "could not leave world")
+		}
+		return
+	}
+	if h.Hub != nil { h.Hub.disconnectSession(sessionID) }
 	w.WriteHeader(http.StatusNoContent)
 }
 
