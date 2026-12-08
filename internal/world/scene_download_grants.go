@@ -219,6 +219,13 @@ func (h SceneDownloadGrantHandler) issue(w http.ResponseWriter, r *http.Request)
 	// Keep the advertised timestamp identical to the integer Unix expiry in the signed claims.
 	now = time.Unix(now.Unix(), 0).UTC()
 	expires := now.Add(sceneGrantTTL)
+	if access.ExpiresAt != nil && access.ExpiresAt.Before(expires) {
+		expires = time.Unix(access.ExpiresAt.UTC().Unix(), 0).UTC()
+	}
+	if !expires.After(now) {
+		writeError(w, http.StatusForbidden, "scene_access_denied", "scene entitlement expires before a download grant can be issued")
+		return
+	}
 	claims := SceneDownloadGrantClaims{
 		Issuer:sceneGrantIssuer, Audience:sceneGrantAudience, Subject:principal.UserID,
 		WorldID:worldID, PackageID:packageID, SceneID:info.SceneID, Version:info.Version,
