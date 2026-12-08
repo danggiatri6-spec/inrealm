@@ -20,6 +20,129 @@ paths:
           description: PostgreSQL is ready
         "503":
           description: PostgreSQL is unavailable or not configured
+  /api/v1/me/scene-deployments:
+    get:
+      summary: List the authenticated user's customer-owned Scene deployments
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Customer deployments with separate target World and creator source Package identities
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SceneDeployment"
+    post:
+      summary: Deploy a licensed creator Scene Package into the customer's own World and SL location
+      description: The target World must be owned/administered by the caller. The source package must be published and licensed to the caller, unless it is explicitly world_access. The server generates a unique room key for this deployment.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [target_world_id, source_package_id, name, skybox_id, grid_id, region_id, region_handle, min_x, min_y, min_z, max_x, max_y, max_z]
+              properties:
+                target_world_id: { type: string, format: uuid }
+                source_package_id: { type: string, format: uuid }
+                name: { type: string, minLength: 1, maxLength: 120 }
+                skybox_id: { type: string, format: uuid }
+                grid_id: { type: string, pattern: "^[a-z0-9][a-z0-9._-]{0,31}$" }
+                region_id: { type: string, format: uuid }
+                region_handle: { type: integer, format: int64, minimum: 0 }
+                min_x: { type: number, minimum: 0, maximum: 256 }
+                min_y: { type: number, minimum: 0, maximum: 256 }
+                min_z: { type: number }
+                max_x: { type: number, minimum: 0, maximum: 256 }
+                max_y: { type: number, minimum: 0, maximum: 256 }
+                max_z: { type: number }
+      responses:
+        "201":
+          description: Customer-owned Scene deployment created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SceneDeployment"
+        "400":
+          description: Invalid Scene deployment or SL bounds
+        "403":
+          description: Caller cannot manage target World or has no active source-package license
+        "404":
+          description: Target World or published source Package not found
+        "409":
+          description: SL Skybox already registered
+  /api/v1/me/scene-deployments/{deploymentID}:
+    parameters:
+      - in: path
+        name: deploymentID
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      summary: Delete the authenticated user's own Scene deployment
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "204":
+          description: Deployment deleted
+        "404":
+          description: Deployment not found or not owned by caller
+  /api/v1/scene-deployments/resolve:
+    get:
+      summary: Resolve an SL Grid/Region/XYZ position to an accessible customer Scene deployment
+      description: Uses target World visibility/membership and the deployer's active source-package license. Overlapping active deployment volumes fail closed.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      parameters:
+        - in: query
+          name: grid_id
+          required: true
+          schema: { type: string, pattern: "^[a-z0-9][a-z0-9._-]{0,31}$" }
+        - in: query
+          name: region_id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: region_handle
+          required: true
+          schema: { type: integer, format: int64, minimum: 0 }
+        - in: query
+          name: x
+          required: true
+          schema: { type: number }
+        - in: query
+          name: y
+          required: true
+          schema: { type: number }
+        - in: query
+          name: z
+          required: true
+          schema: { type: number }
+      responses:
+        "200":
+          description: Resolved customer deployment and target/source identifiers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SceneDeployment"
+        "400":
+          description: Invalid SL location
+        "404":
+          description: No accessible deployment contains this position
+        "409":
+          description: Multiple deployments overlap this position
   /api/v1/scene-claims/redeem:
     post:
       summary: Redeem a one-time Scene purchase claim key
@@ -1707,6 +1830,31 @@ components:
         updated_at:
           type: string
           format: date-time
+    SceneDeployment:
+      type: object
+      required: [id, owner_user_id, target_world_id, source_world_id, source_package_id, name, skybox_id, room_key, grid_id, region_id, region_handle, min_x, min_y, min_z, max_x, max_y, max_z, status, revision, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        owner_user_id: { type: string, format: uuid }
+        target_world_id: { type: string, format: uuid, description: Customer-owned InRealm World used for runtime tenancy }
+        source_world_id: { type: string, format: uuid, description: Creator World that owns the immutable source package }
+        source_package_id: { type: string, format: uuid }
+        name: { type: string }
+        skybox_id: { type: string, format: uuid }
+        room_key: { type: string, description: Server-generated isolated room key }
+        grid_id: { type: string }
+        region_id: { type: string, format: uuid }
+        region_handle: { type: integer, format: int64 }
+        min_x: { type: number }
+        min_y: { type: number }
+        min_z: { type: number }
+        max_x: { type: number }
+        max_y: { type: number }
+        max_z: { type: number }
+        status: { type: string, enum: [active, suspended] }
+        revision: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     CreateWorld:
       type: object
       additionalProperties: false
