@@ -66,6 +66,7 @@ func (h ScenePackagesHandler) publish(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
+	in.PackageID = strings.TrimSpace(in.PackageID)
 	in.SceneID = strings.TrimSpace(in.SceneID)
 	in.Version = strings.TrimSpace(in.Version)
 	in.Name = strings.TrimSpace(in.Name)
