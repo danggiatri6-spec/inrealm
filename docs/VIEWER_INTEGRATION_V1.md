@@ -110,15 +110,46 @@ Each event has a common envelope:
 }
 ~~~
 
-Relevant event types: presence.joined, presence.left, avatar.state, room.audio.state, session.heartbeat.ack and command.rejected.
+Relevant event types: presence.joined, presence.left, avatar.state, room.audio.state,
+entity.created, entity.updated, entity.deleted, session.heartbeat.ack and command.rejected.
+
+Entity events use the common envelope's `entity_id`, `revision` and `sequence`
+fields. For create/update, `payload` is the complete Entity object. For delete,
+`payload` contains the entity ID and resulting revision. Entity events have an empty
+`session_id`; clients must not require a session ID to process them.
 
 For audio synchronization, seek_ms is the cursor at updated_at. When playing=true, clients advance the cursor using server time. Volume is normalized to 0.0–1.0. The Viewer fetches/plays the HTTPS media URL directly; InRealm does not fetch, proxy or transcode it.
 
-## 5. Current implementation boundary
+## 5. Persistent InRealm entities
+
+Entities are scoped to a running world instance and are independent of SL
+`LLViewerObject` instances.
+
+- `GET /api/v1/instances/{instanceID}/entities` returns
+  `{"items":[Entity,...]}` for the authenticated active session.
+- `POST /api/v1/instances/{instanceID}/entities` creates an entity and returns
+  `{"entity":Entity,"sequence":N}`.
+- `PATCH /api/v1/instances/{instanceID}/entities/{entityID}` updates transform
+  and/or components. The JSON body must include `base_revision`.
+- `DELETE /api/v1/instances/{instanceID}/entities/{entityID}` deletes using
+  `base_revision`. Clients may send it as a JSON body; clients whose HTTP stack
+  cannot attach a DELETE body may use `?base_revision=N`.
+
+An Entity contains `id`, `entity_type`, `transform` (position, quaternion rotation
+and scale), `components` and `revision`. Update/delete operations use optimistic
+revision checks and return HTTP 409 on a stale base revision. A conflict requires
+reloading the authoritative entity before applying another edit.
+
+The current Viewer entity convention uses `entity_type="primitive"` with
+`components.primitive_shape` for primitives, or `entity_type="gltf_instance"`
+with `components.asset_uri` for glTF instances. Components remain a JSON object
+owned by InRealm; SL object IDs are never used as Entity IDs.
+
+## 6. Current implementation boundary
 
 The two-client runtime currently provides shared instance entry, one-use ticket consumption, presence, entity persistence/broadcast and validated avatar presentation-state synchronization. The avatar-state endpoint validates sequence, coordinate/quaternion ranges and a bounded displacement envelope; it is not yet a collision-authoritative movement simulator. Server-side collision, jump/acceleration simulation, AOI and production reconnect/recovery remain separate acceptance gates. Do not treat the current state-sync message as proof that free-roam physics is complete.
 
-## 6. Session checkpoint and reconnect
+## 7. Session checkpoint and reconnect
 
 Before an orderly disconnect (and periodically while active), save the current movement state with:
 
