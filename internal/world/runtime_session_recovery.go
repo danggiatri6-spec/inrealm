@@ -39,6 +39,7 @@ type ResumeWorldSessionResult struct {
 	WorldInstanceID string `json:"world_instance_id"`
 	SessionID string `json:"session_id"`
 	RuntimeEpoch int64 `json:"runtime_epoch"`
+	LastAckServerSequence int64 `json:"last_ack_server_sequence"`
 	WSTicket string `json:"ws_ticket"`
 	WSTicketExpiresAt time.Time `json:"ws_ticket_expires_at"`
 	RealtimePath string `json:"realtime_path"`
@@ -83,9 +84,6 @@ func normalizeCheckpoint(in WorldSessionCheckpointInput) (WorldSessionCheckpoint
 }
 
 func (s SQLStore) SaveWorldSessionCheckpoint(ctx context.Context, sessionID, userID string, input WorldSessionCheckpointInput) error {
-	if err := s.checkRuntimeSessionAccess(ctx, sessionID, userID); err != nil {
-		return ErrRuntimeAccess
-	}
 	in, err := normalizeCheckpoint(input)
 	if err != nil { return err }
 	result, err := s.DB.ExecContext(ctx, `
@@ -153,13 +151,13 @@ func (s SQLStore) ResumeWorldSession(ctx context.Context, sessionID, userID stri
 	var leaseValid bool
 	var instanceStatus string
 	err = tx.QueryRowContext(ctx, `
-		SELECT s.instance_id::text, s.id::text, i.runtime_epoch, s.status,
+		SELECT s.instance_id::text, s.id::text, i.runtime_epoch, s.last_ack_server_sequence, s.status,
 			(s.lease_expires_at > now()), i.status
 		FROM world_sessions s
 		JOIN world_instances i ON i.id=s.instance_id AND i.world_id=s.world_id
 		WHERE s.id=$1 AND s.user_id=$2
 		FOR UPDATE OF s`, sessionID, userID).Scan(
-		&result.WorldInstanceID, &result.SessionID, &result.RuntimeEpoch, &status, &leaseValid, &instanceStatus)
+		&result.WorldInstanceID, &result.SessionID, &result.RuntimeEpoch, &result.LastAckServerSequence, &status, &leaseValid, &instanceStatus)
 	if errors.Is(err, sql.ErrNoRows) { return ResumeWorldSessionResult{}, ErrRuntimeAccess }
 	if err != nil { return ResumeWorldSessionResult{}, fmt.Errorf("load world session for resume: %w", err) }
 	if status != "active" && status != "suspended" { return ResumeWorldSessionResult{}, ErrRuntimeAccess }

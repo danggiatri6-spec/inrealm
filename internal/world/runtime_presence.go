@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,7 @@ type EnterWorldResult struct {
 	WorldInstanceID string `json:"world_instance_id"`
 	SessionID string `json:"session_id"`
 	RuntimeEpoch int64 `json:"runtime_epoch"`
+	LastAckServerSequence int64 `json:"last_ack_server_sequence"`
 	WSTicket string `json:"ws_ticket"`
 	WSTicketExpiresAt time.Time `json:"ws_ticket_expires_at"`
 	RealtimePath string `json:"realtime_path"`
@@ -112,6 +114,7 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 	if err != nil { return EnterWorldResult{}, fmt.Errorf("resolve world instance: %w", err) }
 	if _, err := tx.ExecContext(ctx, `INSERT INTO world_instance_audio_state(instance_id) VALUES($1) ON CONFLICT (instance_id) DO NOTHING`, instanceID); err != nil { return EnterWorldResult{}, fmt.Errorf("initialize room audio state: %w", err) }
 
+	var result EnterWorldResult
 	var sessionID string
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO world_sessions(world_id, instance_id, user_id, status, lease_expires_at, protocol_version, client_build)
@@ -120,7 +123,7 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 		DO UPDATE SET status = 'active', last_seen_at = now(),
 			lease_expires_at = now() + interval '90 seconds',
 			protocol_version = EXCLUDED.protocol_version, client_build = EXCLUDED.client_build
-		RETURNING id::text`, worldID, instanceID, userID, in.ProtocolVersion, in.ClientBuild).Scan(&sessionID)
+		RETURNING id::text, last_ack_server_sequence`, worldID, instanceID, userID, in.ProtocolVersion, in.ClientBuild).Scan(&sessionID, &result.LastAckServerSequence)
 	if err != nil { return EnterWorldResult{}, fmt.Errorf("create world session: %w", err) }
 
 	expiresAt := time.Now().UTC().Add(30 * time.Second)
@@ -132,6 +135,7 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 	if err := tx.Commit(); err != nil { return EnterWorldResult{}, fmt.Errorf("commit world enter: %w", err) }
 	return EnterWorldResult{
 		WorldInstanceID: instanceID, SessionID: sessionID, RuntimeEpoch: epoch,
+		LastAckServerSequence: result.LastAckServerSequence,
 		WSTicket: ticket, WSTicketExpiresAt: expiresAt,
 		RealtimePath: "/api/v1/instances/" + instanceID + "/realtime",
 	}, nil
@@ -519,12 +523,68 @@ func (h *PresenceHub) localSnapshotEvents(instanceID string) []PresenceEvent {
 	return h.localSnapshotEventsLocked(instanceID)
 }
 
-func (h *PresenceHub) localSnapshotEventsAll() []PresenceEvent {
+// localSnapshotEventsAllBatched copies only one bounded event batch at a
+// time. It never holds the hub lock while the caller publishes to PostgreSQL.
+// Session IDs are captured per instance so the event payload memory remains
+// bounded even when a node has a large number of connected sessions.
+func (h *PresenceHub) localSnapshotEventsAllBatched(batchSize int, publish func([]PresenceEvent) error) error {
+	if batchSize <= 0 {
+		return errors.New("presence snapshot batch size must be positive")
+	}
+	if publish == nil {
+		return errors.New("presence snapshot publisher is required")
+	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	var events []PresenceEvent
-	for instanceID := range h.instances { events = append(events, h.localSnapshotEventsLocked(instanceID)...)}
-	return events
+	instanceIDs := make([]string, 0, len(h.instances))
+	for instanceID := range h.instances {
+		instanceIDs = append(instanceIDs, instanceID)
+	}
+	h.mu.Unlock()
+	sort.Strings(instanceIDs)
+
+	for _, instanceID := range instanceIDs {
+		h.mu.Lock()
+		sessionIDs := make([]string, 0, len(h.instances[instanceID]))
+		for sessionID := range h.instances[instanceID] {
+			sessionIDs = append(sessionIDs, sessionID)
+		}
+		h.mu.Unlock()
+		sort.Strings(sessionIDs)
+
+		for start := 0; start < len(sessionIDs); start += batchSize {
+			end := start + batchSize
+			if end > len(sessionIDs) {
+				end = len(sessionIDs)
+			}
+			h.mu.Lock()
+			events := make([]PresenceEvent, 0, (end-start)*2)
+			for _, sessionID := range sessionIDs[start:end] {
+				member := h.instances[instanceID][sessionID]
+				if member == nil {
+					continue
+				}
+				lastSeen := member.lastSeenAt
+				if lastSeen.IsZero() {
+					lastSeen = member.joinedAt
+				}
+				events = append(events, PresenceEvent{
+					ProtocolVersion: runtimeProtocolVersion, Type: "presence.joined",
+					WorldInstanceID: instanceID, SessionID: member.principal.SessionID,
+					UserID: member.principal.UserID, At: lastSeen,
+				})
+				if state, ok := h.avatarStates[instanceID][sessionID]; ok {
+					events = append(events, state)
+				}
+			}
+			h.mu.Unlock()
+			if len(events) > 0 {
+				if err := publish(events); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (h *PresenceHub) localSnapshotEventsLocked(instanceID string) []PresenceEvent {

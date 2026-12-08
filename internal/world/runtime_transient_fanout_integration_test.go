@@ -4,10 +4,39 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"github.com/jackc/pgx/v5"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestPostgresTransientFanoutNotificationQueueUsage(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	fanout := &PostgresRuntimeTransientFanout{DSN: dsn, Hub: NewPresenceHub(), NodeID: "queue-usage-test"}
+	ready := make(chan struct{})
+	fanout.Ready = ready
+	runErr := make(chan error, 1)
+	go func() { runErr <- fanout.Run(ctx) }()
+	select {
+	case <-ready:
+	case err := <-runErr:
+		t.Fatalf("start transient fanout: %v", err)
+	case <-ctx.Done():
+		t.Fatal("transient fanout did not become ready")
+	}
+	usage, err := fanout.NotificationQueueUsage(ctx)
+	if err != nil {
+		t.Fatalf("read notification queue usage: %v", err)
+	}
+	if usage < 0 || usage > 1 {
+		t.Fatalf("notification queue usage outside [0,1]: %f", usage)
+	}
+}
 
 func TestPostgresTransientFanoutDeliversAvatarStateAcrossNodes(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
@@ -323,7 +352,7 @@ func TestPostgresTransientFanoutConcurrentMultiInstanceIsolation(t *testing.T) {
 }
 
 
-func TestPostgresTransientFanoutSnapshotPublicationRestoresPeerState(t *testing.T) {
+func TestPostgresTransientFanoutListenerReconnectRestoresPeerState(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" { t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test") }
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -344,49 +373,81 @@ func TestPostgresTransientFanoutSnapshotPublicationRestoresPeerState(t *testing.
 		}
 	}
 
-	member := &presenceClient{
-		principal: PresencePrincipal{WorldInstanceID: instanceID, SessionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", UserID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"},
-		joinedAt: time.Now().UTC(),
-		lastSeenAt: time.Now().UTC(),
-	}
-	avatar := PresenceEvent{
-		ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state", WorldInstanceID: instanceID,
-		SessionID: member.principal.SessionID, UserID: member.principal.UserID, Sequence: 12,
-		At: time.Now().UTC(), Payload: []byte(`{"position":[7,8,9],"rotation":[0,0,0,1]}`),
+	const memberCount = 16
+	members := make(map[string]*presenceClient, memberCount)
+	avatars := make(map[string]PresenceEvent, memberCount)
+	for i := 0; i < memberCount; i++ {
+		sessionID := fmt.Sprintf("aaaaaaaa-aaaa-4aaa-8aaa-%012x", i+1)
+		userID := fmt.Sprintf("bbbbbbbb-bbbb-4bbb-8bbb-%012x", i+1)
+		now := time.Now().UTC()
+		member := &presenceClient{
+			principal: PresencePrincipal{WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID},
+			joinedAt: now,
+			lastSeenAt: now,
+		}
+		members[sessionID] = member
+		avatars[sessionID] = PresenceEvent{
+			ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state", WorldInstanceID: instanceID,
+			SessionID: sessionID, UserID: userID, Sequence: int64(12+i),
+			At: now, Payload: []byte(`{"position":[7,8,9],"rotation":[0,0,0,1]}`),
+		}
 	}
 	hubA.mu.Lock()
-	hubA.instances[instanceID] = map[string]*presenceClient{member.principal.SessionID: member}
-	hubA.avatarStates[instanceID] = map[string]PresenceEvent{member.principal.SessionID: avatar}
+	hubA.instances[instanceID] = members
+	hubA.avatarStates[instanceID] = avatars
 	hubA.mu.Unlock()
 
-	// Model the remote node having missed both the join and avatar notification
+	// Model the remote node having missed every join and avatar notification
 	// while its LISTEN connection was unavailable.
-	hubA.mu.Lock()
-	delete(hubA.presenceEvents, instanceID)
-	delete(hubA.avatarStates, instanceID)
-	hubA.mu.Unlock()
+	hubB.mu.Lock()
+	delete(hubB.presenceEvents, instanceID)
+	delete(hubB.avatarStates, instanceID)
+	hubB.mu.Unlock()
 
-	if err := fanoutA.publishLocalSnapshot(ctx); err != nil { t.Fatalf("publish reconnect snapshot: %v", err) }
-	deadline := time.NewTimer(3 * time.Second)
+	// Terminate node A's actual LISTEN backend. Its Run loop must reconnect,
+	// execute LISTEN again, and automatically publish the local snapshot.
+	adminConn, err := pgx.Connect(ctx, dsn)
+	if err != nil { t.Fatalf("connect to PostgreSQL to terminate listener: %v", err) }
+	defer adminConn.Close(context.Background())
+	var listenerPID int
+	if err := adminConn.QueryRow(ctx,
+		"SELECT pid FROM pg_stat_activity WHERE application_name = $1 AND state = 'idle' LIMIT 1",
+		"inrealm-transient-reconnect-node-a").Scan(&listenerPID); err != nil {
+		t.Fatalf("find node A LISTEN backend: %v", err)
+	}
+	var terminated bool
+	if err := adminConn.QueryRow(ctx, "SELECT pg_terminate_backend($1)", listenerPID).Scan(&terminated); err != nil {
+		t.Fatalf("terminate node A LISTEN backend: %v", err)
+	}
+	if !terminated { t.Fatal("PostgreSQL did not terminate node A LISTEN backend") }
+
+	deadline := time.NewTimer(8 * time.Second)
 	defer deadline.Stop()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		hubB.mu.Lock()
-		presence, hasPresence := hubB.presenceEvents[instanceID][member.principal.SessionID]
-		state, hasAvatar := hubB.avatarStates[instanceID][member.principal.SessionID]
-		hubB.mu.Unlock()
-		if hasPresence && hasAvatar {
-			if presence.Type != "presence.joined" || presence.UserID != member.principal.UserID || state.Sequence != avatar.Sequence {
-				t.Fatalf("unexpected rehydrated state: presence=%+v avatar=%+v", presence, state)
+		restored := 0
+		for sessionID, member := range members {
+			presence, hasPresence := hubB.presenceEvents[instanceID][sessionID]
+			state, hasAvatar := hubB.avatarStates[instanceID][sessionID]
+			if hasPresence && hasAvatar {
+				if presence.Type != "presence.joined" || presence.UserID != member.principal.UserID || state.Sequence != avatars[sessionID].Sequence {
+					hubB.mu.Unlock()
+					t.Fatalf("unexpected rehydrated state for %s: presence=%+v avatar=%+v", sessionID, presence, state)
+				}
+				restored++
 			}
+		}
+		hubB.mu.Unlock()
+		if restored == memberCount {
 			return
 		}
 		select {
 		case <-ticker.C:
 		case err := <-errA: t.Fatalf("node A listener stopped: %v", err)
 		case err := <-errB: t.Fatalf("node B listener stopped: %v", err)
-		case <-deadline.C: t.Fatal("peer did not rehydrate presence and avatar after reconnect snapshot")
+		case <-deadline.C: t.Fatal("peer did not rehydrate presence and avatar after the LISTEN connection was terminated and reconnected")
 		case <-ctx.Done(): t.Fatalf("context ended before rehydration: %v", ctx.Err())
 		}
 	}

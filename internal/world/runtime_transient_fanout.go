@@ -18,6 +18,7 @@ import (
 const (
 	runtimeTransientChannel = "inrealm_runtime_transient"
 	maxRuntimeTransientBytes = 7900
+	runtimeTransientSnapshotBatchSize = 128
 )
 
 // RuntimeTransientFanout carries high-frequency presence and avatar frames
@@ -93,7 +94,12 @@ func (f *PostgresRuntimeTransientFanout) Run(ctx context.Context) error {
 }
 
 func (f *PostgresRuntimeTransientFanout) listen(ctx context.Context, onReady func()) error {
-	conn, err := pgx.Connect(ctx, f.DSN)
+	config, err := pgx.ParseConfig(f.DSN)
+	if err != nil {
+		return fmt.Errorf("parse runtime transient listener config: %w", err)
+	}
+	config.RuntimeParams["application_name"] = "inrealm-transient-" + f.NodeID
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return fmt.Errorf("connect runtime transient listener: %w", err)
 	}
@@ -149,6 +155,29 @@ func (f *PostgresRuntimeTransientFanout) handleNotification(ctx context.Context,
 	return nil
 }
 
+// NotificationQueueUsage reports PostgreSQL's shared NOTIFY queue usage as
+// a fraction in [0, 1]. It is an instantaneous database-wide gauge, not a
+// per-node counter. Metrics adapters can sample it periodically and alert on
+// sustained growth; the method intentionally does not add a polling goroutine.
+func (f *PostgresRuntimeTransientFanout) NotificationQueueUsage(ctx context.Context) (float64, error) {
+	if f == nil {
+		return 0, errors.New("runtime transient fanout is not configured")
+	}
+	f.poolMu.RLock()
+	defer f.poolMu.RUnlock()
+	if f.pool == nil {
+		return 0, errors.New("runtime transient publisher is not ready")
+	}
+	var usage float64
+	if err := f.pool.QueryRow(ctx, "SELECT pg_notification_queue_usage()").Scan(&usage); err != nil {
+		return 0, fmt.Errorf("read PostgreSQL notification queue usage: %w", err)
+	}
+	if usage < 0 || usage > 1 {
+		return 0, fmt.Errorf("PostgreSQL notification queue usage out of range: %f", usage)
+	}
+	return usage, nil
+}
+
 func (f *PostgresRuntimeTransientFanout) Publish(ctx context.Context, event PresenceEvent) error {
 	return f.publishNotification(ctx, event, true)
 }
@@ -157,11 +186,17 @@ func (f *PostgresRuntimeTransientFanout) Publish(ctx context.Context, event Pres
 // their latest avatar frames. It deliberately skips local echo: those clients
 // already own that state, and replaying their avatar frame would duplicate it.
 func (f *PostgresRuntimeTransientFanout) publishLocalSnapshot(ctx context.Context) error {
-	if f == nil || f.Hub == nil { return errors.New("runtime transient fanout is not configured") }
-	for _, event := range f.Hub.localSnapshotEventsAll() {
-		if err := f.publishNotification(ctx, event, false); err != nil { return err }
+	if f == nil || f.Hub == nil {
+		return errors.New("runtime transient fanout is not configured")
 	}
-	return nil
+	return f.Hub.localSnapshotEventsAllBatched(runtimeTransientSnapshotBatchSize, func(events []PresenceEvent) error {
+		for _, event := range events {
+			if err := f.publishNotification(ctx, event, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (f *PostgresRuntimeTransientFanout) publishNotification(ctx context.Context, event PresenceEvent, localAvatarEcho bool) error {
