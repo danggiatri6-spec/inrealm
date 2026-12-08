@@ -212,6 +212,14 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 		fallbackReplay.SnapshotThroughSequence != loadedSnapshot.ThroughSequence || len(fallbackReplay.Events) != 0 {
 		t.Fatalf("event replay did not advertise the older intact recovery checkpoint: %+v", fallbackReplay)
 	}
+	corruptWatermarks, err := store.RuntimeEventRetentionWatermarks(ctx)
+	if err != nil {
+		t.Fatalf("read retention watermark with corrupt newest snapshot: %v", err)
+	}
+	corruptWatermark := findWatermark(corruptWatermarks)
+	if corruptWatermark.LatestSnapshotSequence != loadedSnapshot.ThroughSequence {
+		t.Fatalf("retention diagnostics must use the older checksum-valid snapshot: got=%d want=%d", corruptWatermark.LatestSnapshotSequence, loadedSnapshot.ThroughSequence)
+	}
 	if _, err := db.ExecContext(ctx, `UPDATE world_instance_snapshots
 		SET snapshot_payload=$2::jsonb WHERE id=$1`, snapshot.ID, string(snapshot.SnapshotPayload)); err != nil {
 		t.Fatalf("restore newest runtime snapshot after fallback test: %v", err)
