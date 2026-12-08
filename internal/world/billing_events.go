@@ -45,6 +45,12 @@ func (s SQLStore) ApplyVerifiedSubscriptionEvent(ctx context.Context, in Verifie
     in.EventID = strings.TrimSpace(in.EventID)
     in.EventType = strings.TrimSpace(in.EventType)
     in.PayloadSHA256 = strings.TrimSpace(strings.ToLower(in.PayloadSHA256))
+    // PostgreSQL TIMESTAMPTZ stores microsecond precision. Normalize before both
+    // persistence and in-memory stale-event comparisons so an equal event time
+    // cannot appear older after a database round trip.
+    if !in.EventCreatedAt.IsZero() {
+        in.EventCreatedAt = in.EventCreatedAt.UTC().Truncate(time.Microsecond)
+    }
     in.Subscription.Provider = in.Provider
     in.Subscription.ProviderSubscriptionID = strings.TrimSpace(in.Subscription.ProviderSubscriptionID)
     in.Subscription.PlanCode = strings.TrimSpace(in.Subscription.PlanCode)
@@ -68,6 +74,11 @@ func (s SQLStore) ApplyVerifiedSubscriptionEvent(ctx context.Context, in Verifie
     tx, err := s.DB.BeginTx(ctx, nil)
     if err != nil { return BillingEventResult{}, fmt.Errorf("begin billing event transaction: %w", err) }
     defer tx.Rollback()
+
+    // Serialize billing-driven grants with owner mapping changes for this world.
+    if err := lockSceneEntitlementWorld(ctx, tx, sub.WorldID); err != nil {
+        return BillingEventResult{}, err
+    }
 
     var eventRowID string
     err = tx.QueryRowContext(ctx, `
@@ -103,7 +114,7 @@ func (s SQLStore) ApplyVerifiedSubscriptionEvent(ctx context.Context, in Verifie
         WHERE world_subscriptions.user_id=EXCLUDED.user_id
           AND world_subscriptions.world_id=EXCLUDED.world_id
           AND (world_subscriptions.last_provider_event_at IS NULL
-               OR world_subscriptions.last_provider_event_at <= EXCLUDED.last_provider_event_at)
+               OR world_subscriptions.last_provider_event_at < EXCLUDED.last_provider_event_at)
         RETURNING id::text, user_id::text, world_id::text, provider,
                   provider_subscription_id, plan_code, status, current_period_start,
                   current_period_end, cancel_at_period_end
@@ -131,7 +142,7 @@ func (s SQLStore) ApplyVerifiedSubscriptionEvent(ctx context.Context, in Verifie
         if existingUser != sub.UserID || existingWorld != sub.WorldID {
             return BillingEventResult{}, ErrSubscriptionIdentityConflict
         }
-        if lastEvent.Valid && lastEvent.Time.After(in.EventCreatedAt) {
+        if lastEvent.Valid && !lastEvent.Time.Before(in.EventCreatedAt) {
             if err := tx.Commit(); err != nil { return BillingEventResult{}, fmt.Errorf("commit stale billing event: %w", err) }
             item.UserID, item.WorldID, item.Provider = existingUser, existingWorld, in.Provider
             item.ProviderSubscriptionID = sub.ProviderSubscriptionID

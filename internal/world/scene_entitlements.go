@@ -65,8 +65,18 @@ func (s SQLStore) UpsertWorldSubscription(ctx context.Context, in WorldSubscript
 	if !in.CurrentPeriodEnd.After(in.CurrentPeriodStart) {
 		return WorldSubscription{}, errors.New("subscription period end must be after period start")
 	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return WorldSubscription{}, fmt.Errorf("begin verified subscription upsert: %w", err)
+	}
+	defer tx.Rollback()
+	if err := lockSceneEntitlementWorld(ctx, tx, in.WorldID); err != nil {
+		return WorldSubscription{}, err
+	}
+
 	var item WorldSubscription
-	err := s.DB.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO world_subscriptions
 			(user_id, world_id, provider, provider_subscription_id, plan_code, status,
 			 current_period_start, current_period_end, cancel_at_period_end)
@@ -93,6 +103,9 @@ func (s SQLStore) UpsertWorldSubscription(ctx context.Context, in WorldSubscript
 	if err != nil {
 		return WorldSubscription{}, fmt.Errorf("upsert verified world subscription: %w", err)
 	}
+	if err := tx.Commit(); err != nil {
+		return WorldSubscription{}, fmt.Errorf("commit verified subscription upsert: %w", err)
+	}
 	return item, nil
 }
 
@@ -100,7 +113,25 @@ func (s SQLStore) UpsertWorldSubscription(ctx context.Context, in WorldSubscript
 // subscription. The subscription's current period end is the effective expiry;
 // renewals therefore extend access without requiring a new grant row.
 func (s SQLStore) GrantSubscriptionScenePackage(ctx context.Context, subscriptionID, packageID string) error {
-	result, err := s.DB.ExecContext(ctx, `
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin subscription scene package grant: %w", err)
+	}
+	defer tx.Rollback()
+
+	var worldID string
+	if err := tx.QueryRowContext(ctx,
+		"SELECT world_id::text FROM world_subscriptions WHERE id=$1", subscriptionID).Scan(&worldID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrSubscriptionUnavailable
+		}
+		return fmt.Errorf("load subscription world for entitlement lock: %w", err)
+	}
+	if err := lockSceneEntitlementWorld(ctx, tx, worldID); err != nil {
+		return err
+	}
+
+	result, err := tx.ExecContext(ctx, `
 		INSERT INTO world_scene_entitlements
 			(user_id, scene_package_id, source_type, source_reference, subscription_id, starts_at, expires_at)
 		SELECT sub.user_id, p.id, 'subscription', sub.id::text, sub.id,
@@ -122,11 +153,17 @@ func (s SQLStore) GrantSubscriptionScenePackage(ctx context.Context, subscriptio
 		return fmt.Errorf("grant subscription scene package: %w", err)
 	}
 	affected, err := result.RowsAffected()
-	if err != nil { return fmt.Errorf("read subscription entitlement result: %w", err) }
-	if affected == 0 { return ErrSubscriptionUnavailable }
+	if err != nil {
+		return fmt.Errorf("read subscription entitlement result: %w", err)
+	}
+	if affected == 0 {
+		return ErrSubscriptionUnavailable
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit subscription scene package grant: %w", err)
+	}
 	return nil
 }
-
 
 type ScenePackageAccess struct {
 	Allowed   bool       `json:"allowed"`
