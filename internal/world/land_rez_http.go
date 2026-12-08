@@ -15,7 +15,7 @@ type LandRezStore interface {
 type LandRezHandler struct { Store LandRezStore }
 
 func (h LandRezHandler) Register(mux *http.ServeMux, auth identity.Authenticator) {
-	mux.Handle("POST /api/v1/instances/{instanceID}/land-linksets",auth.Middleware(http.HandlerFunc(h.rez)))
+	mux.Handle("POST /api/v1/instances/{instanceID}/land-linksets",auth.Middleware(http.HandlerFunc(h.rez)))\n\tmux.Handle("DELETE /api/v1/instances/{instanceID}/land-linksets/{linksetID}",auth.Middleware(http.HandlerFunc(h.delete)))
 }
 
 func (h LandRezHandler) rez(w http.ResponseWriter,r *http.Request) {
@@ -52,5 +52,37 @@ func (h LandRezHandler) rez(w http.ResponseWriter,r *http.Request) {
 		writeError(w,http.StatusInternalServerError,"land_rez_failed","could not rez linkset")
 	default:
 		writeJSON(w,http.StatusCreated,result)
+	}
+}
+
+ 
+func (h LandRezHandler) delete(w http.ResponseWriter,r *http.Request) {
+	instanceID,linksetID:=r.PathValue("instanceID"),r.PathValue("linksetID")
+	if !uuidPattern.MatchString(instanceID)||!uuidPattern.MatchString(linksetID) {
+		writeError(w,http.StatusBadRequest,"invalid_id","instanceID and linksetID must be UUIDs")
+		return
+	}
+	baseRevision,err:=parseEntityDeleteBaseRevision(w,r)
+	if err!=nil {
+		writeError(w,http.StatusBadRequest,"invalid_base_revision",err.Error())
+		return
+	}
+	principal,_:=identity.FromContext(r.Context())
+	result,err:=h.Store.DeleteLandLinkset(r.Context(),principal.UserID,instanceID,linksetID,DeleteLandLinksetInput{BaseRevision:baseRevision})
+	switch {
+	case errors.Is(err,ErrNotFound):
+		writeError(w,http.StatusNotFound,"not_found","active linkset not found")
+	case errors.Is(err,ErrEntityForbidden):
+		writeError(w,http.StatusForbidden,"forbidden","an active world editor session is required")
+	case errors.Is(err,ErrEntityRevision):
+		writeError(w,http.StatusConflict,"revision_conflict","linkset revision is stale")
+	case errors.Is(err,ErrLandAccountingUnknown):
+		writeError(w,http.StatusConflict,"land_impact_accounting_unknown","other active linksets in the parcel have unknown Land Impact")
+	case errors.Is(err,ErrInvalidLandMutation):
+		writeError(w,http.StatusBadRequest,"invalid_linkset_delete",err.Error())
+	case err!=nil:
+		writeError(w,http.StatusInternalServerError,"land_linkset_delete_failed","could not delete linkset")
+	default:
+		writeJSON(w,http.StatusOK,result)
 	}
 }
