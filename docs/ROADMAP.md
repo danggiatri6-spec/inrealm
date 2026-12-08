@@ -52,28 +52,29 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [ ] Capability vocabulary and policy versioning.
 
 ## M2 — Shared world entry and presence (first-release critical path)
-- [x] First-party opaque session storage foundation: cryptographically random bearer token, SHA-256 digest at rest, expiry checks, revoked-session rejection and active-user check.
-- [x] OAuth callback session issuance, logout/revocation, refresh rotation/replay detection and per-device session management.
-- [ ] Enter/leave workflow resolving users by (world_id, room_key) to the same shared instance.
-- [ ] Single-use, scoped WebSocket ticket and authenticated realtime connection.
-- [ ] Presence leases, disconnect cleanup, reconnect and session resumption.
+- [x] Enter/leave workflow resolving users by (world_id, scene_package_id, room_key) to the same shared instance.
+- [x] Single-use, instance-bound WebSocket ticket and authenticated realtime connection.
+- [x] 90-second presence lease renewal, heartbeat acknowledgement and disconnect notification.
+- [ ] Reconnect/resume after client process restart and durable session recovery.
 - [ ] Runtime ownership lease and epoch fencing.
 
 ## M3 — Authoritative movement and object editing (first-release critical path)
 - [ ] Versioned scene collision artifact usable by both Viewer and server.
-- [ ] Kinematic movement simulation, input sequence validation, speed/bounds/collision checks and authoritative correction.
-- [ ] Entity identity, transform/component schema and capability checks.
-- [ ] Create, transform preview/commit, property patch, delete and idempotent operation handling.
-- [ ] Durable entity mutation + revision + event transaction; tombstones and audit.
-- [ ] Checkpoints, snapshots, event replay and sleep/wake recovery.
+- [ ] Kinematic movement simulation, collision checks and authoritative correction. Current avatar frames are bounded presentation-state sync only.
+- [x] Entity identity, transform/component schema and active-session role checks.
+- [x] Entity create, transform/property update and delete APIs with optimistic revisions.
+- [x] Durable entity mutation, revision and event transaction.
+- [ ] Idempotent operation IDs, audit trail, checkpoints and complete snapshot/event replay recovery.
 
 ## M4 — Realtime multiplayer replication (first-release critical path)
-- [ ] Versioned WebSocket v1 protocol and strict message validation.
-- [ ] Presence, authoritative movement state, entity events and snapshot/delta resync.
-- [ ] Bounded queues, backpressure, reconnect and runtime-epoch resync.
+- [x] Versioned WebSocket v1 envelope, one-use ticket binding and bounded avatar frame validation.
+- [x] Presence, avatar presentation-state and entity-event broadcast.
+- [ ] Collision-authoritative movement replication, snapshot/delta resync and runtime-epoch recovery.
+- [ ] Bounded queues, backpressure and reconnect recovery.
 - [ ] Spatial-cell AOI and permission-aware filtering.
-- [ ] Two-or-more-client integration tests covering movement, editing, room audio, unauthorized commands, reconnect and restart.
-- [ ] Shared room-audio state read/write with revision checks and WebSocket broadcast; Viewer loads HTTPS media directly.
+- [x] Two-client integration for shared instance entry, presence and room-audio state broadcast.
+- [x] Shared room-audio state read/write with revision checks and WebSocket broadcast; Viewer loads HTTPS media directly.
+- [ ] Full two-Viewer end-to-end acceptance for free-roam movement, object editing, reconnect and restart.
 
 M2, M3 and M4 are one required first-release vertical slice. Do not defer one of the three core capabilities to a later product release.
 
