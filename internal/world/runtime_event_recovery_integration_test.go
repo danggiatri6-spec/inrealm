@@ -71,7 +71,7 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 	}
 
 	entity, err := store.CreateEntity(ctx, userID, entry.WorldInstanceID, CreateEntityInput{
-		EntityType:"snapshot-prop",
+		EntityType:"primitive",
 		Transform:EntityTransform{Position:[3]float64{1,2,3}, Rotation:[4]float64{0,0,0,1}, Scale:[3]float64{1,1,1}},
 	})
 	if err != nil { t.Fatalf("create snapshot entity: %v", err) }
