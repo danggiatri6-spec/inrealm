@@ -59,10 +59,22 @@ func scanRoomAudio(row interface{Scan(...any)error})(RoomAudioState,error){
 }
 const roomAudioColumns=`audio_url, playing, seek_ms, volume, revision, updated_by_user_id::text, updated_at`
 func(s SQLStore)GetRoomAudioState(ctx context.Context,userID,instanceID string)(RoomAudioState,error){
+ var sessionID string
+ err:=s.DB.QueryRowContext(ctx,`SELECT ws.id::text FROM world_sessions ws
+ JOIN world_instances i ON i.id=ws.instance_id AND i.world_id=ws.world_id
+ WHERE ws.instance_id=$1 AND ws.user_id=$2 AND ws.status='active'
+ AND ws.lease_expires_at>now() AND i.status='running'
+ ORDER BY ws.last_seen_at DESC LIMIT 1`,instanceID,userID).Scan(&sessionID)
+ if errors.Is(err,sql.ErrNoRows){return RoomAudioState{},ErrRoomAudioForbidden}
+ if err!=nil{return RoomAudioState{},fmt.Errorf("find active room audio session: %w",err)}
+ // Re-evaluate current world membership/visibility and package entitlement;
+ // a previously issued session is not a durable permission after revocation.
+ if err:=s.checkRuntimeSessionAccess(ctx,sessionID,userID);err!=nil{return RoomAudioState{},ErrRoomAudioForbidden}
  state,err:=scanRoomAudio(s.DB.QueryRowContext(ctx,`SELECT `+roomAudioColumns+` FROM world_instance_audio_state a
- JOIN world_sessions ws ON ws.instance_id=a.instance_id
- WHERE a.instance_id=$1 AND ws.user_id=$2 AND ws.status='active' AND ws.lease_expires_at>now() LIMIT 1`,instanceID,userID))
- if errors.Is(err,sql.ErrNoRows){return RoomAudioState{},ErrRoomAudioForbidden};if err!=nil{return RoomAudioState{},fmt.Errorf("read room audio state: %w",err)};return state,nil
+ WHERE a.instance_id=$1`,instanceID))
+ if errors.Is(err,sql.ErrNoRows){return RoomAudioState{},ErrRoomAudioForbidden}
+ if err!=nil{return RoomAudioState{},fmt.Errorf("read room audio state: %w",err)}
+ return state,nil
 }
 func(s SQLStore)SetRoomAudioState(ctx context.Context,userID,instanceID string,in RoomAudioInput)(RoomAudioMutation,error){
  in.AudioURL=strings.TrimSpace(in.AudioURL);if err:=validateRoomAudioInput(in);err!=nil{return RoomAudioMutation{},err}
