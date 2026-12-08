@@ -17,6 +17,12 @@ import (
 // IngestPackage validates a complete package directory and atomically stages an
 // immutable copy at <root>/<world>/<package>/<version>. The source must be a
 // trusted local directory; this function never fetches publisher URLs.
+const (
+	maxPackageEntries = 256
+	maxPackageDepth = 16
+	maxPackageBytes int64 = maxGLBBytes + maxCollisionBytes + maxHeightmapBytes + maxManifestBytes
+)
+
 func IngestPackage(sourceDir, storageRoot, worldID, packageID, version string) (string, error) {
 	if !uuidRE.MatchString(worldID) || !uuidRE.MatchString(packageID) || !versionRE.MatchString(version) {
 		return "", errors.New("invalid world, package or version identifier")
@@ -57,18 +63,28 @@ func IngestPackage(sourceDir, storageRoot, worldID, packageID, version string) (
 	if manifest.HeightmapFile != "" { declared[manifest.HeightmapFile] = maxHeightmapBytes }
 
 	actual := make(map[string]struct{})
+	entryCount := 0
+	var totalBytes int64
 	err = filepath.WalkDir(sourceAbs, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil { return walkErr }
 		if path == sourceAbs { return nil }
 		rel, err := filepath.Rel(sourceAbs, path)
 		if err != nil { return err }
 		rel = filepath.ToSlash(rel)
+		entryCount++
+		if entryCount > maxPackageEntries { return fmt.Errorf("package contains more than %d filesystem entries", maxPackageEntries) }
+		if err := validateRelativeAsset(rel); err != nil { return fmt.Errorf("invalid package path %q: %w", rel, err) }
+		if strings.Count(rel, "/")+1 > maxPackageDepth { return fmt.Errorf("package path exceeds maximum depth of %d: %s", maxPackageDepth, rel) }
 		if entry.Type()&os.ModeSymlink != 0 { return fmt.Errorf("package contains symlink: %s", rel) }
 		if entry.IsDir() { return nil }
 		info, err := entry.Info()
 		if err != nil { return err }
 		if !info.Mode().IsRegular() { return fmt.Errorf("package contains non-regular file: %s", rel) }
-		if _, ok := declared[rel]; !ok { return fmt.Errorf("package contains undeclared file: %s", rel) }
+		limit, ok := declared[rel]
+		if !ok { return fmt.Errorf("package contains undeclared file: %s", rel) }
+		if info.Size() < 0 || info.Size() > limit { return fmt.Errorf("package file exceeds its size limit: %s", rel) }
+		totalBytes += info.Size()
+		if totalBytes > maxPackageBytes { return fmt.Errorf("package exceeds total size limit of %d bytes", maxPackageBytes) }
 		actual[rel] = struct{}{}
 		return nil
 	})
