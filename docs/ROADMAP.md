@@ -41,7 +41,8 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] Server-controlled world plan-to-scene-package mapping with transactional reconciliation of active subscription grants.
 - [x] Authenticated world-owner API for managing plan-to-package mappings.
 - [x] Five-minute Ed25519-signed, package/version/digest-scoped scene download grant issuance and offline verification; access is rechecked when the grant is issued.
-- [ ] Private CDN/object-storage origin adapter that verifies grants and serves only the exact authorized manifest/assets; byte delivery is not implemented yet.
+- [ ] Production private CDN/object-storage origin adapter with immutable object keys, private bucket policy and hardened per-object authorization.
+- [x] Initial separate local-filesystem scene origin process: Ed25519 grant validation, world/package/version binding, manifest digest validation, manifest-declared relative asset allowlist, asset digest verification and bounded file sizes (not yet production-hardened).
 - [x] Versioned scene package metadata catalog scoped to worlds, with authenticated visibility and owner-only publishing.
 - [x] Owner-controlled scene package lifecycle: disable and republish immutable versions; disabled versions disappear from the catalog.
 - [x] Manifest URL must be HTTPS and its SHA-256 must be supplied as catalog metadata.
