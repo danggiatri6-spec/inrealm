@@ -64,6 +64,15 @@ type RuntimeSnapshotStore interface {
 }
 
 func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID string) (RuntimeSnapshot, error) {
+	var sessionID string
+	err := s.DB.QueryRowContext(ctx, `SELECT id::text FROM world_sessions
+		WHERE instance_id=$1 AND user_id=$2 AND status='active' AND lease_expires_at>now()
+		ORDER BY last_seen_at DESC LIMIT 1`, instanceID, userID).Scan(&sessionID)
+	if errors.Is(err, sql.ErrNoRows) { return RuntimeSnapshot{}, ErrRuntimeSnapshotForbidden }
+	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("find active snapshot session: %w", err) }
+	if err := s.checkRuntimeSessionAccess(ctx, sessionID, userID); err != nil {
+		return RuntimeSnapshot{}, ErrRuntimeSnapshotForbidden
+	}
 	snapshot, _, err := s.createRuntimeSnapshot(ctx, userID, instanceID, false, 0)
 	return snapshot, err
 }
@@ -226,6 +235,9 @@ func (s SQLStore) createRuntimeSnapshot(ctx context.Context, userID, instanceID 
 }
 
 func (s SQLStore) GetLatestRuntimeSnapshot(ctx context.Context, sessionID, userID string) (RuntimeSnapshot, error) {
+	if err := s.checkRuntimeSessionAccess(ctx, sessionID, userID); err != nil {
+		return RuntimeSnapshot{}, ErrRuntimeSnapshotForbidden
+	}
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT snap.id::text,snap.instance_id::text,snap.through_sequence,
 		       snap.snapshot_format_version,snap.snapshot_payload::text,snap.payload_sha256,snap.created_at
