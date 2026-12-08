@@ -86,6 +86,10 @@ func TestSQLStoreSceneEntitlementsAndSubscriptionStatus(t *testing.T) {
 		t.Fatalf("revoked grant must not allow access: %#v, %v", residentAccess, err)
 	}
 
+	if err := store.SetWorldPlanScenePackages(ctx, ownerID, world.ID, "resident_plus", []string{pkg.ID}); err != nil {
+		t.Fatalf("configure subscription plan mapping: %v", err)
+	}
+
 	periodStart, periodEnd := time.Now().UTC().Add(-time.Hour), time.Now().UTC().Add(48*time.Hour)
 	subscriptionInput := WorldSubscriptionInput{
 		UserID: residentID, WorldID: world.ID, Provider: "test-provider",
