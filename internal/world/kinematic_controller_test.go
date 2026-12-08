@@ -47,7 +47,7 @@ func TestKinematicControllerHeightFieldSupport(t *testing.T) {
 	c := newTestController(t)
 	c.SetHeightField(RuntimeHeightField{Width:2,Height:2,CellSize:1,Samples:[]float64{0.2,0.2,0.2,0.2}})
 	c.Step(MovementIntent{MoveY:1})
-	if math.Abs(c.State().Position.Z-1)>1e-9 { t.Fatalf("did not follow heightfield: %+v",c.State()) }
+	if math.Abs(c.State().Position.Z-0.2)>1e-9 { t.Fatalf("did not follow heightfield: %+v",c.State()) }
 }
 
 func TestKinematicControllerRejectsMalformedColliderAndInput(t *testing.T) {
