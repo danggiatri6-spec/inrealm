@@ -48,9 +48,11 @@ func NewHandler(root string, publicKey ed25519.PublicKey) (*Handler, error) {
 	}
 	abs, err := filepath.Abs(root)
 	if err != nil { return nil, fmt.Errorf("resolve scene storage root: %w", err) }
-	info, err := os.Stat(abs)
+	info, err := os.Lstat(abs)
 	if err != nil { return nil, fmt.Errorf("stat scene storage root: %w", err) }
-	if !info.IsDir() { return nil, errors.New("scene storage root must be a directory") }
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("scene storage root must be a real directory, not a symlink")
+	}
 	return &Handler{root: abs, publicKey: append(ed25519.PublicKey(nil), publicKey...), now: time.Now}, nil
 }
 
