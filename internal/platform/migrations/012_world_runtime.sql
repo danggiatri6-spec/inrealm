@@ -158,9 +158,7 @@ CREATE TABLE world_instance_events (
     entity_id UUID,
     payload JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(payload) = 'object'),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (instance_id, sequence),
-    CONSTRAINT world_instance_events_entity_fk
-        FOREIGN KEY (entity_id, instance_id) REFERENCES world_entities(id, instance_id) ON DELETE RESTRICT
+    PRIMARY KEY (instance_id, sequence)
 );
 
 CREATE UNIQUE INDEX world_instance_events_op_id_unique_idx
