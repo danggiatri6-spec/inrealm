@@ -65,8 +65,18 @@ func (s SQLStore) UpsertWorldSubscription(ctx context.Context, in WorldSubscript
 	if !in.CurrentPeriodEnd.After(in.CurrentPeriodStart) {
 		return WorldSubscription{}, errors.New("subscription period end must be after period start")
 	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return WorldSubscription{}, fmt.Errorf("begin verified subscription upsert: %w", err)
+	}
+	defer tx.Rollback()
+	if err := lockSceneEntitlementWorld(ctx, tx, in.WorldID); err != nil {
+		return WorldSubscription{}, err
+	}
+
 	var item WorldSubscription
-	err := s.DB.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO world_subscriptions
 			(user_id, world_id, provider, provider_subscription_id, plan_code, status,
 			 current_period_start, current_period_end, cancel_at_period_end)
@@ -92,6 +102,9 @@ func (s SQLStore) UpsertWorldSubscription(ctx context.Context, in WorldSubscript
 	}
 	if err != nil {
 		return WorldSubscription{}, fmt.Errorf("upsert verified world subscription: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return WorldSubscription{}, fmt.Errorf("commit verified subscription upsert: %w", err)
 	}
 	return item, nil
 }
