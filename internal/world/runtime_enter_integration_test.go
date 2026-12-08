@@ -54,14 +54,22 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	if first.WorldInstanceID != second.WorldInstanceID { t.Fatalf("users resolved to different instances: %s != %s", first.WorldInstanceID, second.WorldInstanceID) }
 	if first.SessionID == second.SessionID { t.Fatal("different users received the same session id") }
 
-	one, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket)
+	one, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket, first.WorldInstanceID)
 	if err != nil { t.Fatalf("consume first websocket ticket: %v", err) }
-	two, err := store.ConsumeWorldSessionTicket(ctx, second.WSTicket)
+	two, err := store.ConsumeWorldSessionTicket(ctx, second.WSTicket, second.WorldInstanceID)
 	if err != nil { t.Fatalf("consume second websocket ticket: %v", err) }
 	if one.WorldInstanceID != two.WorldInstanceID || one.UserID != ownerID || two.UserID != visitorID {
 		t.Fatalf("ticket identities do not match shared instance: first=%+v second=%+v", one, two)
 	}
-	if _, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket); err == nil {
+	if err := store.RenewWorldSession(ctx, one); err != nil {
+		t.Fatalf("renew active owner session: %v", err)
+	}
+	var leaseHasFreshWindow bool
+	if err := db.QueryRowContext(ctx, `SELECT lease_expires_at > now() + interval '80 seconds' FROM world_sessions WHERE id = $1`, one.SessionID).Scan(&leaseHasFreshWindow); err != nil {
+		t.Fatalf("read renewed session lease: %v", err)
+	}
+	if !leaseHasFreshWindow { t.Fatal("session renewal did not extend the lease by approximately 90 seconds") }
+	if _, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket, first.WorldInstanceID); err == nil {
 		t.Fatal("websocket ticket must be single-use")
 	}
 
