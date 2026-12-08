@@ -149,3 +149,17 @@ func TestOriginRejectsHEADRequests(t *testing.T) {
 		t.Fatalf("HEAD response = %d, Allow=%q", recorder.Code, recorder.Header().Get("Allow"))
 	}
 }
+
+
+func TestNewHandlerRejectsSymlinkedStorageRoot(t *testing.T) {
+	if os.PathSeparator == '\\' { t.Skip("symlink behavior differs on Windows") }
+	publicKey, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil { t.Fatal(err) }
+	realRoot := t.TempDir()
+	parent := t.TempDir()
+	link := filepath.Join(parent, "scene-root")
+	if err := os.Symlink(realRoot, link); err != nil { t.Skipf("symlink unavailable: %v", err) }
+	if _, err := NewHandler(link, publicKey); err == nil {
+		t.Fatal("symlinked storage root unexpectedly accepted")
+	}
+}
