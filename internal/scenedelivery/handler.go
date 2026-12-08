@@ -36,6 +36,7 @@ var (
 type Handler struct {
 	root string
 	publicKey ed25519.PublicKey
+	registry world.SceneDownloadGrantRegistry
 	now func() time.Time
 }
 
@@ -56,6 +57,20 @@ func NewHandler(root string, publicKey ed25519.PublicKey) (*Handler, error) {
 	return &Handler{root: abs, publicKey: append(ed25519.PublicKey(nil), publicKey...), now: time.Now}, nil
 }
 
+// NewHandlerWithRegistry configures the mandatory online grant check. The
+// standalone origin must not serve private bytes with signature-only validation.
+func NewHandlerWithRegistry(root string, publicKey ed25519.PublicKey, registry world.SceneDownloadGrantRegistry) (*Handler, error) {
+	if registry == nil {
+		return nil, world.ErrSceneGrantRegistryUnavailable
+	}
+	handler, err := NewHandler(root, publicKey)
+	if err != nil {
+		return nil, err
+	}
+	handler.registry = registry
+	return handler, nil
+}
+
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/worlds/{worldID}/packages/{packageID}/{version}/manifest", h.manifest)
 	mux.HandleFunc("GET /v1/worlds/{worldID}/packages/{packageID}/{version}/assets/{assetPath...}", h.asset)
@@ -69,9 +84,14 @@ func (h *Handler) claims(w http.ResponseWriter, r *http.Request) (world.SceneDow
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return world.SceneDownloadGrantClaims{}, false
 	}
-	claims, err := world.VerifySceneDownloadGrant(strings.TrimPrefix(header, prefix), h.publicKey, h.now().UTC())
+	claims, err := world.VerifySceneDownloadGrantWithRegistry(r.Context(),
+		strings.TrimPrefix(header, prefix), h.publicKey, h.now().UTC(), h.registry)
 	if err != nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		if errors.Is(err, world.ErrSceneGrantRegistryUnavailable) {
+			http.Error(w, "authorization registry unavailable", http.StatusServiceUnavailable)
+		} else {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		}
 		return world.SceneDownloadGrantClaims{}, false
 	}
 	worldID, packageID, version := r.PathValue("worldID"), r.PathValue("packageID"), r.PathValue("version")

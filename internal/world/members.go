@@ -76,6 +76,7 @@ func (s SQLStore) AddMember(ctx context.Context, actorID, worldID, userID, role 
 		JOIN users target ON target.id = $3 AND target.status = 'active'
 		JOIN world_memberships actor ON actor.world_id = w.id AND actor.user_id = $2
 		WHERE w.id = $1 AND actor.membership_role IN ('owner', 'admin')
+		  AND (actor.membership_role = 'owner' OR $4 <> 'admin')
 		  AND w.owner_user_id <> target.id
 		RETURNING user_id::text, membership_role, created_at
 	`, worldID, actorID, userID, role).Scan(&member.UserID, &member.Role, &member.JoinedAt)
@@ -83,9 +84,10 @@ func (s SQLStore) AddMember(ctx context.Context, actorID, worldID, userID, role 
 		var exists bool
 		if checkErr := s.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM worlds WHERE id = $1)", worldID).Scan(&exists); checkErr != nil { return Member{}, checkErr }
 		if !exists { return Member{}, ErrNotFound }
-		var actorCanManage bool
-		if checkErr := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM world_memberships WHERE world_id=$1 AND user_id=$2 AND membership_role IN ('owner','admin'))`, worldID, actorID).Scan(&actorCanManage); checkErr != nil { return Member{}, checkErr }
-		if !actorCanManage { return Member{}, ErrMemberForbidden }
+		var actorRole string
+		if checkErr := s.DB.QueryRowContext(ctx, `SELECT membership_role FROM world_memberships WHERE world_id=$1 AND user_id=$2`, worldID, actorID).Scan(&actorRole); checkErr != nil && !errors.Is(checkErr, sql.ErrNoRows) { return Member{}, checkErr }
+		if actorRole != "owner" && actorRole != "admin" { return Member{}, ErrMemberForbidden }
+		if actorRole == "admin" && role == "admin" { return Member{}, ErrMemberForbidden }
 		return Member{}, ErrMemberNotFound
 	}
 	if err != nil {
@@ -104,6 +106,7 @@ func (s SQLStore) RemoveMember(ctx context.Context, actorID, worldID, userID str
 		WHERE target.world_id = w.id AND target.world_id = $1 AND target.user_id = $3
 		  AND actor.world_id = w.id AND actor.user_id = $2
 		  AND actor.membership_role IN ('owner', 'admin')
+		  AND (actor.membership_role = 'owner' OR target.membership_role NOT IN ('owner', 'admin'))
 		  AND target.membership_role <> 'owner'
 	`, worldID, actorID, userID)
 	if err != nil { return fmt.Errorf("remove world member: %w", err) }
@@ -113,9 +116,14 @@ func (s SQLStore) RemoveMember(ctx context.Context, actorID, worldID, userID str
 		var exists bool
 		if err := s.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM worlds WHERE id = $1)", worldID).Scan(&exists); err != nil { return err }
 		if !exists { return ErrNotFound }
-		var allowed bool
-		if err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM world_memberships WHERE world_id=$1 AND user_id=$2 AND membership_role IN ('owner','admin'))`, worldID, actorID).Scan(&allowed); err != nil { return err }
-		if !allowed { return ErrMemberForbidden }
+		var actorRole string
+		if err := s.DB.QueryRowContext(ctx, `SELECT membership_role FROM world_memberships WHERE world_id=$1 AND user_id=$2`, worldID, actorID).Scan(&actorRole); err != nil && !errors.Is(err, sql.ErrNoRows) { return err }
+		if actorRole != "owner" && actorRole != "admin" { return ErrMemberForbidden }
+		if actorRole == "admin" {
+			var targetRole string
+			if err := s.DB.QueryRowContext(ctx, `SELECT membership_role FROM world_memberships WHERE world_id=$1 AND user_id=$2`, worldID, userID).Scan(&targetRole); err != nil && !errors.Is(err, sql.ErrNoRows) { return err }
+			if targetRole == "admin" { return ErrMemberForbidden }
+		}
 		return ErrMemberNotFound
 	}
 	return nil

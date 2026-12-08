@@ -39,6 +39,9 @@ func TestSQLStoreWorldMemberManagement(t *testing.T) {
 
 	if _, err := store.AddMember(ctx, ownerID, w.ID, adminID, "admin"); err != nil { t.Fatalf("owner add admin: %v", err) }
 	if _, err := store.AddMember(ctx, adminID, w.ID, editorID, "editor"); err != nil { t.Fatalf("admin add editor: %v", err) }
+	if _, err := store.AddMember(ctx, adminID, w.ID, residentID, "admin"); err != ErrMemberForbidden {
+		t.Fatalf("admin must not promote another user to admin, got %v", err)
+	}
 	if _, err := store.AddMember(ctx, editorID, w.ID, residentID, "resident"); err != ErrMemberForbidden {
 		t.Fatalf("editor must not manage members, got %v", err)
 	}
@@ -57,6 +60,11 @@ func TestSQLStoreWorldMemberManagement(t *testing.T) {
 	}
 	if err := store.RemoveMember(ctx, adminID, w.ID, ownerID); err != ErrMemberNotFound {
 		t.Fatalf("admin must not remove owner, got %v", err)
+	}
+	if err := store.RemoveMember(ctx, adminID, w.ID, editorID); err != nil { t.Fatalf("admin remove editor: %v", err) }
+	if _, err := store.AddMember(ctx, ownerID, w.ID, editorID, "admin"); err != nil { t.Fatalf("owner promote editor to admin: %v", err) }
+	if err := store.RemoveMember(ctx, adminID, w.ID, editorID); err != ErrMemberForbidden {
+		t.Fatalf("admin must not remove another admin, got %v", err)
 	}
 	if err := store.RemoveMember(ctx, adminID, w.ID, residentID); err != nil { t.Fatalf("admin remove resident: %v", err) }
 	if err := store.RemoveMember(ctx, editorID, w.ID, adminID); err != ErrMemberForbidden {

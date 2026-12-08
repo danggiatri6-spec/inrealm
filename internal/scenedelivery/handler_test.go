@@ -1,7 +1,9 @@
 package scenedelivery
 
 import (
+	"context"
 	"crypto/ed25519"
+	"errors"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,6 +27,16 @@ func digest(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
+
+type testGrantRegistry struct {
+	active bool
+	err error
+}
+
+func (r *testGrantRegistry) IsSceneDownloadGrantActive(_ context.Context, _ world.SceneDownloadGrantClaims, _ time.Time) (bool, error) {
+	return r.active, r.err
+}
+
 
 func setupOrigin(t *testing.T) (*Handler, string, string, string) {
 	t.Helper()
@@ -54,7 +66,7 @@ func setupOrigin(t *testing.T) (*Handler, string, string, string) {
 	manifestBytes, err := json.Marshal(manifest)
 	if err != nil { t.Fatal(err) }
 	if err := os.WriteFile(filepath.Join(dir, "scene_manifest.json"), manifestBytes, 0o600); err != nil { t.Fatal(err) }
-	handler, err := NewHandler(root, publicKey)
+	handler, err := NewHandlerWithRegistry(root, publicKey, &testGrantRegistry{active:true})
 	if err != nil { t.Fatal(err) }
 	signer, err := world.NewSceneGrantSigner(privateKey)
 	if err != nil { t.Fatal(err) }
@@ -161,5 +173,26 @@ func TestNewHandlerRejectsSymlinkedStorageRoot(t *testing.T) {
 	if err := os.Symlink(realRoot, link); err != nil { t.Skipf("symlink unavailable: %v", err) }
 	if _, err := NewHandler(link, publicKey); err == nil {
 		t.Fatal("symlinked storage root unexpectedly accepted")
+	}
+}
+
+
+func TestOriginRejectsRevokedGrantImmediately(t *testing.T) {
+	handler, token, version, _ := setupOrigin(t)
+	registry := handler.registry.(*testGrantRegistry)
+	registry.active = false
+	recorder := request(t, handler, token, "/v1/worlds/"+testWorldID+"/packages/"+testPackageID+"/"+version+"/manifest")
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked grant status = %d, want 401", recorder.Code)
+	}
+}
+
+func TestOriginFailsClosedWhenGrantRegistryIsUnavailable(t *testing.T) {
+	handler, token, version, _ := setupOrigin(t)
+	registry := handler.registry.(*testGrantRegistry)
+	registry.err = errors.New("database unavailable")
+	recorder := request(t, handler, token, "/v1/worlds/"+testWorldID+"/packages/"+testPackageID+"/"+version+"/manifest")
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("registry outage status = %d, want 503", recorder.Code)
 	}
 }

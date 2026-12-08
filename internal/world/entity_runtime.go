@@ -238,12 +238,19 @@ func (s SQLStore) DeleteEntity(ctx context.Context, userID, instanceID, entityID
 }
 
 func (s SQLStore) ListEntities(ctx context.Context, userID, instanceID string) ([]Entity, error) {
-	var allowed bool
-	if err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM world_instances i JOIN world_sessions s ON s.instance_id=i.id
-		WHERE i.id=$1 AND s.user_id=$2 AND s.status='active' AND s.lease_expires_at>now())`,
-		instanceID, userID).Scan(&allowed); err != nil { return nil, err }
-	if !allowed { return nil, ErrEntityForbidden }
+	var sessionID string
+	err := s.DB.QueryRowContext(ctx, `SELECT s.id::text
+		FROM world_instances i JOIN world_sessions s ON s.instance_id=i.id
+		WHERE i.id=$1 AND s.user_id=$2 AND s.status='active'
+		  AND s.lease_expires_at>now() AND i.status='running'
+		ORDER BY s.last_seen_at DESC LIMIT 1`, instanceID, userID).Scan(&sessionID)
+	if errors.Is(err, sql.ErrNoRows) { return nil, ErrEntityForbidden }
+	if err != nil { return nil, fmt.Errorf("find active entity session: %w", err) }
+	// An active session is not a permanent entitlement. Recheck world membership,
+	// visibility and the selected scene-package grant on every entity-list read.
+	if err := s.checkRuntimeSessionAccess(ctx, sessionID, userID); err != nil {
+		return nil, ErrEntityForbidden
+	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT `+entityReturning+`
 		FROM world_entities WHERE instance_id=$1 AND deleted_at IS NULL ORDER BY created_at, id`, instanceID)
 	if err != nil { return nil, err }
@@ -256,6 +263,7 @@ func (s SQLStore) ListEntities(ctx context.Context, userID, instanceID string) (
 	}
 	return entities, rows.Err()
 }
+
 
 type EntityEventRecord struct {
 	Sequence int64           `json:"sequence"`

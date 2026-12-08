@@ -69,6 +69,12 @@ func TestGetChunkUsesAuthenticatedPrincipalAndCoordinates(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
+	if got := rec.Header().Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("tenant terrain response cache policy = %q, want private, no-store", got)
+	}
+	if got := rec.Header().Get("Vary"); got != "Authorization" {
+		t.Fatalf("tenant terrain response Vary = %q, want Authorization", got)
+	}
 	if store.getUserID != testUserID || store.getWorldID != testWorldID ||
 		store.getX != -2 || store.getY != 3 {
 		t.Fatalf("unexpected store args: %+v", store)

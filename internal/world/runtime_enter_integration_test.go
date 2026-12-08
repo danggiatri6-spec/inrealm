@@ -165,6 +165,26 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	privatePrincipal := PresencePrincipal{WorldInstanceID:privateEntry.WorldInstanceID, SessionID:privateEntry.SessionID, UserID:visitorID}
 	if err := store.RenewWorldSession(ctx, privatePrincipal); !errors.Is(err, ErrRuntimeAccess) { t.Fatalf("revoked scene entitlement must block heartbeat renewal: %v", err) }
 	if _, err := store.ResumeWorldSession(ctx, privateEntry.SessionID, visitorID); !errors.Is(err, ErrRuntimeAccess) { t.Fatalf("revoked scene entitlement must block session resume: %v", err) }
+	if _, err := store.ListEntities(ctx, visitorID, privateEntry.WorldInstanceID); !errors.Is(err, ErrEntityForbidden) {
+		t.Fatalf("revoked scene entitlement must block entity-list reads on an existing session: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO world_instance_audio_state(instance_id) VALUES($1) ON CONFLICT(instance_id) DO NOTHING`, privateEntry.WorldInstanceID); err != nil {
+		t.Fatalf("seed private room audio state: %v", err)
+	}
+	if _, err := store.GetRoomAudioState(ctx, visitorID, privateEntry.WorldInstanceID); !errors.Is(err, ErrRoomAudioForbidden) {
+		t.Fatalf("revoked scene entitlement must block room-audio reads on an existing session: %v", err)
+	}
+	if err := store.SaveWorldSessionCheckpoint(ctx, privateEntry.SessionID, visitorID, WorldSessionCheckpointInput{
+		Rotation: [4]float64{0, 0, 0, 1},
+	}); !errors.Is(err, ErrRuntimeAccess) {
+		t.Fatalf("revoked scene entitlement must block checkpoint writes on an existing session: %v", err)
+	}
+	if _, err := store.CreateRuntimeSnapshot(ctx, visitorID, privateEntry.WorldInstanceID); !errors.Is(err, ErrRuntimeSnapshotForbidden) {
+		t.Fatalf("revoked scene entitlement must block snapshot creation on an existing session: %v", err)
+	}
+	if _, err := store.GetLatestRuntimeSnapshot(ctx, privateEntry.SessionID, visitorID); !errors.Is(err, ErrRuntimeSnapshotForbidden) {
+		t.Fatalf("revoked scene entitlement must block snapshot reads on an existing session: %v", err)
+	}
 
 	input := EnterWorldInput{ScenePackageID:pkg.ID, RoomKey:"main", ClientBuild:"integration-test", ProtocolVersion:runtimeProtocolVersion}
 	first, err := store.EnterWorld(ctx, ownerID, w.ID, input)

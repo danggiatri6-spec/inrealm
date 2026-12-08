@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
@@ -10,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/danggiatri6-spec/inrealm/internal/platform"
 	"github.com/danggiatri6-spec/inrealm/internal/scenedelivery"
+	"github.com/danggiatri6-spec/inrealm/internal/world"
 )
 
 func main() {
@@ -21,7 +24,14 @@ func main() {
 	key, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil { key, err = base64.RawStdEncoding.DecodeString(encoded) }
 	if err != nil || len(key) != ed25519.PublicKeySize { log.Fatal("INREALM_SCENE_GRANT_PUBLIC_KEY must be a base64 Ed25519 public key") }
-	handler, err := scenedelivery.NewHandler(root, ed25519.PublicKey(key))
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dsn == "" { log.Fatal("DATABASE_URL is required for online scene grant revocation checks") }
+	startupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	db, err := platform.OpenDatabase(startupCtx, dsn)
+	cancel()
+	if err != nil { log.Fatalf("connect scene grant registry: %v", err) }
+	defer db.Close()
+	handler, err := scenedelivery.NewHandlerWithRegistry(root, ed25519.PublicKey(key), world.SQLStore{DB: db})
 	if err != nil { log.Fatalf("configure scene origin: %v", err) }
 	mux := http.NewServeMux()
 	handler.Register(mux)
