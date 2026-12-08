@@ -112,11 +112,14 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 - [Architecture](docs/ARCHITECTURE.md)
 - [Product backend requirements (migrated from Viewer planning)](docs/PRODUCT_BACKEND_REQUIREMENTS.md)
 - [Development roadmap](docs/ROADMAP.md)
+- [Creator source projects, Save As and SL-first delivery](docs/CREATOR_SOURCE_PROJECTS_AND_SL_DELIVERY_V1.md)
 - [Private scene delivery v1 security contract](docs/SCENE_DELIVERY_V1.md)
 - [Private scene origin filesystem adapter](docs/PRIVATE_SCENE_ORIGIN_V1.md)
 - [Viewer HTTP/WebSocket integration protocol v1](docs/VIEWER_INTEGRATION_V1.md)
 - [ADR 0001: Modular monolith](docs/decisions/0001-modular-monolith.md)
 - [ADR 0002: PostgreSQL system of record](docs/decisions/0002-postgresql-system-of-record.md)
+
+The Creator source-project API now supports authenticated project creation, listing, reading, immutable Save revisions and independent Save As snapshots. This is source-project persistence only; it does not yet provide the visual Creator editor, asset library, SL exporter or product delivery workflow.
 
 ## Not implemented yet
 
