@@ -68,6 +68,17 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	if _, err := store.AddMember(ctx, ownerID, w.ID, visitorID, "editor"); err != nil {
 		t.Fatalf("grant editor role: %v", err)
 	}
+	offlineEditorID := createUser("runtime-offline-editor")
+	if _, err := store.AddMember(ctx, ownerID, w.ID, offlineEditorID, "editor"); err != nil {
+		t.Fatalf("grant offline editor role: %v", err)
+	}
+	if _, err := store.CreateEntity(ctx, offlineEditorID, first.WorldInstanceID, CreateEntityInput{
+		EntityType: "primitive",
+		Transform: EntityTransform{Position: [3]float64{1, 2, 3}, Rotation: [4]float64{0, 0, 0, 1}, Scale: [3]float64{1, 1, 1}},
+		Components: []byte(`{"shape":"cube"}`),
+	}); !errors.Is(err, ErrEntityForbidden) {
+		t.Fatalf("editor without active world session must be rejected, got %v", err)
+	}
 	created, err := store.CreateEntity(ctx, ownerID, first.WorldInstanceID, CreateEntityInput{
 		EntityType:"primitive",
 		Transform:EntityTransform{Position:[3]float64{1,2,3},Rotation:[4]float64{0,0,0,1},Scale:[3]float64{1,1,1}},
