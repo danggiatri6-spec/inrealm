@@ -153,6 +153,10 @@ type PresenceEvent struct {
 	SessionID string `json:"session_id"`
 	UserID string `json:"user_id"`
 	At time.Time `json:"at"`
+	Sequence int64 `json:"sequence,omitempty"`
+	EntityID string `json:"entity_id,omitempty"`
+	Revision int64 `json:"revision,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
 type presenceClient struct {
@@ -207,6 +211,8 @@ func (h *PresenceHub) leave(c *presenceClient) {
 		h.broadcast(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.left", WorldInstanceID:c.principal.WorldInstanceID, SessionID:c.principal.SessionID, UserID:c.principal.UserID, At:time.Now().UTC()})
 	}
 }
+
+func (h *PresenceHub) publish(event PresenceEvent) { h.broadcast(event) }
 
 func (h *PresenceHub) broadcast(event PresenceEvent) {
 	h.mu.Lock()

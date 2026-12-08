@@ -1,0 +1,321 @@
+package world
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/danggiatri6-spec/inrealm/internal/identity"
+)
+
+type EntityTransform struct {
+	Position [3]float64 `json:"position"`
+	Rotation [4]float64 `json:"rotation"`
+	Scale [3]float64 `json:"scale"`
+}
+
+type Entity struct {
+	ID string `json:"id"`
+	WorldID string `json:"world_id"`
+	InstanceID string `json:"instance_id"`
+	OwnerUserID string `json:"owner_user_id,omitempty"`
+	EntityType string `json:"entity_type"`
+	Transform EntityTransform `json:"transform"`
+	Components json.RawMessage `json:"components"`
+	Revision int64 `json:"revision"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type CreateEntityInput struct {
+	EntityType string `json:"entity_type"`
+	Transform EntityTransform `json:"transform"`
+	Components json.RawMessage `json:"components,omitempty"`
+}
+
+type UpdateEntityInput struct {
+	BaseRevision int64 `json:"base_revision"`
+	Transform *EntityTransform `json:"transform,omitempty"`
+	Components json.RawMessage `json:"components,omitempty"`
+}
+
+type EntityMutation struct {
+	Entity Entity
+	Sequence int64
+	EventType string
+}
+
+type EntityStore interface {
+	CreateEntity(context.Context, string, string, CreateEntityInput) (EntityMutation, error)
+	UpdateEntity(context.Context, string, string, string, UpdateEntityInput) (EntityMutation, error)
+	DeleteEntity(context.Context, string, string, string, int64) (EntityMutation, error)
+	ListEntities(context.Context, string, string) ([]Entity, error)
+}
+
+var (
+	ErrEntityForbidden = errors.New("entity edit forbidden")
+	ErrEntityNotFound = errors.New("entity not found")
+	ErrEntityRevision = errors.New("entity revision conflict")
+)
+
+func validateTransform(t EntityTransform) error {
+	for _, v := range t.Position {
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 1000000 {
+			return errors.New("position values must be finite and within +/-1000000")
+		}
+	}
+	norm := 0.0
+	for _, v := range t.Rotation {
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 1 {
+			return errors.New("rotation quaternion values must be finite and between -1 and 1")
+		}
+		norm += v*v
+	}
+	if norm < 0.000001 { return errors.New("rotation quaternion must not be zero") }
+	for _, v := range t.Scale {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0.001 || v > 10000 {
+			return errors.New("scale values must be finite and between 0.001 and 10000")
+		}
+	}
+	return nil
+}
+
+func normalizeComponents(raw json.RawMessage) ([]byte, error) {
+	if len(raw) == 0 { return []byte("{}"), nil }
+	if len(raw) > 64*1024 { return nil, errors.New("components exceed 64 KiB") }
+	var value map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+		return nil, errors.New("components must be a JSON object")
+	}
+	return json.Marshal(value)
+}
+
+func (s SQLStore) checkEntityEditor(ctx context.Context, tx *sql.Tx, userID, instanceID string) (string, error) {
+	var worldID string
+	err := tx.QueryRowContext(ctx, `
+		SELECT i.world_id::text
+		FROM world_instances i
+		JOIN world_memberships m ON m.world_id = i.world_id
+		WHERE i.id = $1 AND m.user_id = $2
+		  AND m.membership_role IN ('owner', 'admin', 'editor')`, instanceID, userID).Scan(&worldID)
+	if errors.Is(err, sql.ErrNoRows) { return "", ErrEntityForbidden }
+	if err != nil { return "", fmt.Errorf("check entity edit permission: %w", err) }
+	return worldID, nil
+}
+
+func nextEntitySequence(ctx context.Context, tx *sql.Tx, instanceID string) (int64, error) {
+	var sequence int64
+	err := tx.QueryRowContext(ctx, `UPDATE world_instances SET last_event_sequence = last_event_sequence + 1,
+		last_activity_at = now(), updated_at = now() WHERE id = $1 AND status = 'running'
+		RETURNING last_event_sequence`, instanceID).Scan(&sequence)
+	if errors.Is(err, sql.ErrNoRows) { return 0, ErrRuntimeAccess }
+	if err != nil { return 0, fmt.Errorf("advance world event sequence: %w", err) }
+	return sequence, nil
+}
+
+func insertEntityEvent(ctx context.Context, tx *sql.Tx, instanceID, actorID, entityID, eventType string, sequence int64, payload []byte) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO world_instance_events
+		(instance_id, sequence, event_type, actor_user_id, entity_id, payload)
+		VALUES($1, $2, $3, $4, $5, $6)`, instanceID, sequence, eventType, actorID, entityID, payload)
+	if err != nil { return fmt.Errorf("append world entity event: %w", err) }
+	return nil
+}
+
+func (s SQLStore) CreateEntity(ctx context.Context, userID, instanceID string, in CreateEntityInput) (EntityMutation, error) {
+	in.EntityType = strings.TrimSpace(in.EntityType)
+	if in.EntityType == "" || len(in.EntityType) > 64 { return EntityMutation{}, errors.New("entity_type must be 1 to 64 characters") }
+	if err := validateTransform(in.Transform); err != nil { return EntityMutation{}, err }
+	components, err := normalizeComponents(in.Components)
+	if err != nil { return EntityMutation{}, err }
+	transform, _ := json.Marshal(in.Transform)
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil { return EntityMutation{}, err }
+	defer tx.Rollback()
+	worldID, err := s.checkEntityEditor(ctx, tx, userID, instanceID)
+	if err != nil { return EntityMutation{}, err }
+	var entity Entity
+	err = tx.QueryRowContext(ctx, `INSERT INTO world_entities
+		(world_id, instance_id, owner_user_id, entity_type, transform, components)
+		VALUES($1, $2, $3, $4, $5, $6)
+		RETURNING id::text, world_id::text, instance_id::text, owner_user_id::text,
+			entity_type, transform, components, revision, created_at, updated_at`,
+		worldID, instanceID, userID, in.EntityType, transform, components).Scan(
+		&entity.ID, &entity.WorldID, &entity.InstanceID, &entity.OwnerUserID,
+		&entity.EntityType, &entity.Transform, &entity.Components, &entity.Revision, &entity.CreatedAt, &entity.UpdatedAt)
+	if err != nil { return EntityMutation{}, fmt.Errorf("create world entity: %w", err) }
+	sequence, err := nextEntitySequence(ctx, tx, instanceID)
+	if err != nil { return EntityMutation{}, err }
+	payload, _ := json.Marshal(entity)
+	if err := insertEntityEvent(ctx, tx, instanceID, userID, entity.ID, "entity.created", sequence, payload); err != nil { return EntityMutation{}, err }
+	if err := tx.Commit(); err != nil { return EntityMutation{}, err }
+	return EntityMutation{Entity:entity, Sequence:sequence, EventType:"entity.created"}, nil
+}
+
+func (s SQLStore) UpdateEntity(ctx context.Context, userID, instanceID, entityID string, in UpdateEntityInput) (EntityMutation, error) {
+	if in.BaseRevision < 1 { return EntityMutation{}, errors.New("base_revision must be positive") }
+	if in.Transform == nil && len(in.Components) == 0 { return EntityMutation{}, errors.New("transform or components must be supplied") }
+	var transform any
+	if in.Transform != nil {
+		if err := validateTransform(*in.Transform); err != nil { return EntityMutation{}, err }
+		encoded, _ := json.Marshal(*in.Transform)
+		transform = encoded
+	}
+	var components any
+	if len(in.Components) > 0 {
+		encoded, err := normalizeComponents(in.Components)
+		if err != nil { return EntityMutation{}, err }
+		components = encoded
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil { return EntityMutation{}, err }
+	defer tx.Rollback()
+	if _, err := s.checkEntityEditor(ctx, tx, userID, instanceID); err != nil { return EntityMutation{}, err }
+	var entity Entity
+	err = tx.QueryRowContext(ctx, `UPDATE world_entities SET
+		transform = COALESCE($5, transform), components = COALESCE($6, components),
+		revision = revision + 1, updated_at = now()
+		WHERE id = $1 AND instance_id = $2 AND deleted_at IS NULL AND revision = $3
+		RETURNING id::text, world_id::text, instance_id::text, owner_user_id::text,
+			entity_type, transform, components, revision, created_at, updated_at`,
+		entityID, instanceID, in.BaseRevision, userID, transform, components).Scan(
+		&entity.ID, &entity.WorldID, &entity.InstanceID, &entity.OwnerUserID,
+		&entity.EntityType, &entity.Transform, &entity.Components, &entity.Revision, &entity.CreatedAt, &entity.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		var exists bool
+		if checkErr := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM world_entities WHERE id=$1 AND instance_id=$2 AND deleted_at IS NULL)", entityID, instanceID).Scan(&exists); checkErr != nil { return EntityMutation{}, checkErr }
+		if exists { return EntityMutation{}, ErrEntityRevision }
+		return EntityMutation{}, ErrEntityNotFound
+	}
+	if err != nil { return EntityMutation{}, fmt.Errorf("update world entity: %w", err) }
+	sequence, err := nextEntitySequence(ctx, tx, instanceID)
+	if err != nil { return EntityMutation{}, err }
+	payload, _ := json.Marshal(entity)
+	if err := insertEntityEvent(ctx, tx, instanceID, userID, entity.ID, "entity.updated", sequence, payload); err != nil { return EntityMutation{}, err }
+	if err := tx.Commit(); err != nil { return EntityMutation{}, err }
+	return EntityMutation{Entity:entity, Sequence:sequence, EventType:"entity.updated"}, nil
+}
+
+func (s SQLStore) DeleteEntity(ctx context.Context, userID, instanceID, entityID string, baseRevision int64) (EntityMutation, error) {
+	if baseRevision < 1 { return EntityMutation{}, errors.New("base_revision must be positive") }
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil { return EntityMutation{}, err }
+	defer tx.Rollback()
+	if _, err := s.checkEntityEditor(ctx, tx, userID, instanceID); err != nil { return EntityMutation{}, err }
+	var entity Entity
+	err = tx.QueryRowContext(ctx, `UPDATE world_entities SET deleted_at = now(),
+		revision = revision + 1, updated_at = now()
+		WHERE id = $1 AND instance_id = $2 AND deleted_at IS NULL AND revision = $3
+		RETURNING id::text, world_id::text, instance_id::text, owner_user_id::text,
+			entity_type, transform, components, revision, created_at, updated_at`,
+		entityID, instanceID, baseRevision).Scan(
+		&entity.ID, &entity.WorldID, &entity.InstanceID, &entity.OwnerUserID,
+		&entity.EntityType, &entity.Transform, &entity.Components, &entity.Revision, &entity.CreatedAt, &entity.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) { return EntityMutation{}, ErrEntityRevision }
+	if err != nil { return EntityMutation{}, fmt.Errorf("delete world entity: %w", err) }
+	sequence, err := nextEntitySequence(ctx, tx, instanceID)
+	if err != nil { return EntityMutation{}, err }
+	payload, _ := json.Marshal(map[string]any{"id":entity.ID,"revision":entity.Revision})
+	if err := insertEntityEvent(ctx, tx, instanceID, userID, entity.ID, "entity.deleted", sequence, payload); err != nil { return EntityMutation{}, err }
+	if err := tx.Commit(); err != nil { return EntityMutation{}, err }
+	return EntityMutation{Entity:entity, Sequence:sequence, EventType:"entity.deleted"}, nil
+}
+
+func (s SQLStore) ListEntities(ctx context.Context, userID, instanceID string) ([]Entity, error) {
+	var allowed bool
+	if err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM world_instances i JOIN world_sessions s ON s.instance_id=i.id
+		WHERE i.id=$1 AND s.user_id=$2 AND s.status='active' AND s.lease_expires_at>now())`,
+		instanceID, userID).Scan(&allowed); err != nil { return nil, err }
+	if !allowed { return nil, ErrEntityForbidden }
+	rows, err := s.DB.QueryContext(ctx, `SELECT id::text, world_id::text, instance_id::text,
+		owner_user_id::text, entity_type, transform, components, revision, created_at, updated_at
+		FROM world_entities WHERE instance_id=$1 AND deleted_at IS NULL ORDER BY created_at, id`, instanceID)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	entities := make([]Entity,0)
+	for rows.Next() {
+		var entity Entity
+		if err := rows.Scan(&entity.ID,&entity.WorldID,&entity.InstanceID,&entity.OwnerUserID,
+			&entity.EntityType,&entity.Transform,&entity.Components,&entity.Revision,&entity.CreatedAt,&entity.UpdatedAt); err != nil { return nil, err }
+		entities=append(entities,entity)
+	}
+	return entities, rows.Err()
+}
+
+type EntityHandler struct {
+	Store EntityStore
+	Hub *PresenceHub
+}
+
+func (h EntityHandler) Register(mux *http.ServeMux, auth identity.Authenticator) {
+	mux.Handle("GET /api/v1/instances/{instanceID}/entities",auth.Middleware(http.HandlerFunc(h.list)))
+	mux.Handle("POST /api/v1/instances/{instanceID}/entities",auth.Middleware(http.HandlerFunc(h.create)))
+	mux.Handle("PATCH /api/v1/instances/{instanceID}/entities/{entityID}",auth.Middleware(http.HandlerFunc(h.update)))
+	mux.Handle("DELETE /api/v1/instances/{instanceID}/entities/{entityID}",auth.Middleware(http.HandlerFunc(h.delete)))
+}
+
+func (h EntityHandler) list(w http.ResponseWriter,r *http.Request) {
+	instanceID:=r.PathValue("instanceID")
+	if !uuidPattern.MatchString(instanceID) { writeError(w,http.StatusBadRequest,"invalid_instance_id","instanceID must be a UUID");return }
+	p,_:=identity.FromContext(r.Context())
+	items,err:=h.Store.ListEntities(r.Context(),p.UserID,instanceID)
+	if errors.Is(err,ErrEntityForbidden) { writeError(w,http.StatusForbidden,"forbidden","active world session required");return }
+	if err!=nil { writeError(w,http.StatusInternalServerError,"entity_list_failed","could not list entities");return }
+	writeJSON(w,http.StatusOK,map[string]any{"items":items})
+}
+
+func (h EntityHandler) create(w http.ResponseWriter,r *http.Request) {
+	instanceID:=r.PathValue("instanceID")
+	if !uuidPattern.MatchString(instanceID) { writeError(w,http.StatusBadRequest,"invalid_instance_id","instanceID must be a UUID");return }
+	var in CreateEntityInput
+	if err:=decodeJSON(w,r,&in);err!=nil { writeError(w,http.StatusBadRequest,"invalid_json",err.Error());return }
+	p,_:=identity.FromContext(r.Context())
+	mutation,err:=h.Store.CreateEntity(r.Context(),p.UserID,instanceID,in)
+	h.respondMutation(w,mutation,err)
+}
+
+func (h EntityHandler) update(w http.ResponseWriter,r *http.Request) {
+	instanceID,entityID:=r.PathValue("instanceID"),r.PathValue("entityID")
+	if !uuidPattern.MatchString(instanceID)||!uuidPattern.MatchString(entityID) { writeError(w,http.StatusBadRequest,"invalid_id","instanceID and entityID must be UUIDs");return }
+	var in UpdateEntityInput
+	if err:=decodeJSON(w,r,&in);err!=nil { writeError(w,http.StatusBadRequest,"invalid_json",err.Error());return }
+	p,_:=identity.FromContext(r.Context())
+	mutation,err:=h.Store.UpdateEntity(r.Context(),p.UserID,instanceID,entityID,in)
+	h.respondMutation(w,mutation,err)
+}
+
+func (h EntityHandler) delete(w http.ResponseWriter,r *http.Request) {
+	instanceID,entityID:=r.PathValue("instanceID"),r.PathValue("entityID")
+	if !uuidPattern.MatchString(instanceID)||!uuidPattern.MatchString(entityID) { writeError(w,http.StatusBadRequest,"invalid_id","instanceID and entityID must be UUIDs");return }
+	baseRevision:=int64(0)
+	if err:=json.NewDecoder(http.MaxBytesReader(w,r.Body,4096)).Decode(&struct{BaseRevision *int64 `json:"base_revision"`}{BaseRevision:&baseRevision});err!=nil { writeError(w,http.StatusBadRequest,"invalid_json",err.Error());return }
+	p,_:=identity.FromContext(r.Context())
+	mutation,err:=h.Store.DeleteEntity(r.Context(),p.UserID,instanceID,entityID,baseRevision)
+	h.respondMutation(w,mutation,err)
+}
+
+func (h EntityHandler) respondMutation(w http.ResponseWriter,m EntityMutation,err error) {
+	switch {
+	case errors.Is(err,ErrEntityForbidden),errors.Is(err,ErrRuntimeAccess):
+		writeError(w,http.StatusForbidden,"forbidden","world edit permission required")
+	case errors.Is(err,ErrEntityNotFound):
+		writeError(w,http.StatusNotFound,"entity_not_found","entity not found")
+	case errors.Is(err,ErrEntityRevision):
+		writeError(w,http.StatusConflict,"revision_conflict","entity changed; reload before editing")
+	case err!=nil:
+		writeError(w,http.StatusBadRequest,"invalid_entity_operation",err.Error())
+	default:
+		eventPayload,_:=json.Marshal(m.Entity)
+		if m.EventType=="entity.deleted" { eventPayload,_=json.Marshal(map[string]any{"id":m.Entity.ID,"revision":m.Entity.Revision}) }
+		if h.Hub!=nil { h.Hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion,Type:m.EventType,WorldInstanceID:m.Entity.InstanceID,SessionID:"",UserID:m.Entity.OwnerUserID,Sequence:m.Sequence,EntityID:m.Entity.ID,Revision:m.Entity.Revision,Payload:eventPayload,At:time.Now().UTC()}) }
+		writeJSON(w,http.StatusOK,map[string]any{"entity":m.Entity,"sequence":m.Sequence})
+	}
+}
