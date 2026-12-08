@@ -151,4 +151,4 @@ A session may fetch the latest snapshot with:
 
 `GET /api/v1/world-sessions/{sessionID}/snapshot`
 
-When event replay returns `snapshot_required=true`, inspect `snapshot_available`. If true, fetch and verify the snapshot, replace the corresponding local durable state, then replay from `snapshot_through_sequence`. If false, hydrate authoritative entities, audio and terrain from their state APIs. A snapshot is not generated automatically yet; operators or the world owner/admin must request one. There is no background snapshot scheduler or event-log pruning worker in this release.
+When event replay returns `snapshot_required=true`, inspect `snapshot_available`. If true, fetch and verify the snapshot, replace the corresponding local durable state, then replay from `snapshot_through_sequence`. If false, hydrate authoritative entities, audio and terrain from their state APIs. A snapshot is not generated automatically yet; operators or the world owner/admin must request one. Only the newest three snapshots per instance are retained. There is no background snapshot scheduler or event-log pruning worker in this release; durable events are not pruned.
