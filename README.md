@@ -8,9 +8,9 @@ It is intentionally separate from the Second Life viewer and from the reusable U
 
 The Go backend includes PostgreSQL persistence and migrations, health/readiness endpoints, an authenticated World Catalog API, OIDC discovery and signed ID-token verification. A first-party opaque-session layer is now present: access and refresh tokens are generated with cryptographic randomness and only SHA-256 digests are stored. OIDC authorization-code login issues a 15-minute access session plus a 30-day opaque refresh token. Refresh tokens rotate atomically; reuse of a rotated token revokes its entire token family and access session. Clients must serialize refresh requests. Sessions are accepted by API authentication and logout revokes the access session and its refresh family. Identity linking supports multiple explicitly configured OIDC issuers through a server-side provider registry.
 
-The scene package catalog stores versioned metadata and world-scoped visibility. Private manifest origins are withheld from catalog responses. Scene access is evaluated against owner status and explicit owner grants. Subscription-backed entitlements and plan mappings are a dormant future capability, not a payment integration. Initial purchases and payments remain inside Second Life; InRealm does not collect payments or integrate Stripe/Paddle. A future entitlement adapter requires a supported, verifiable SL-side purchase signal.
+The scene package catalog stores versioned metadata and world-scoped visibility. Private manifest origins are withheld from catalog responses. Scene access is evaluated against owner status and explicit owner grants. Subscription-backed entitlements and plan mappings are a dormant future capability, not a payment integration. Initial purchases and payments remain inside Second Life; InRealm does not collect payments or integrate Stripe/Paddle. A future entitlement adapter requires a supported, verifiable SL-side purchase signal. The separate local-filesystem scene origin and trusted local ingestion CLI are implemented; the optional owner-authenticated upload-intake API streams opaque package archives into an isolated quarantine directory with a one-use session, per-world session cap, 600 MiB hard limit and SHA-256 receipt. This is intake only: quarantined bytes are not extracted, scanned, promoted or served.
 
-The authenticated `POST /api/v1/worlds/{worldID}/scenes/{packageID}/download-grants` endpoint issues an Ed25519-signed capability for up to five minutes only after rechecking world visibility and current scene entitlement; the grant never outlives a time-limited entitlement. Its claims are bound to the user, world, immutable package version and manifest SHA-256. The response never includes the private origin URL and is marked `Cache-Control: no-store`. Configure `INREALM_SCENE_GRANT_SIGNING_KEY` with a base64-encoded 64-byte Ed25519 private key; generate a key pair with `go run ./cmd/scene-grant-keygen`, keep the private key only in InRealm, and provision the public key to the private delivery origin. The origin must verify the token and enforce the exact package/version for every requested object. This is grant issuance and verification logic only: an actual private CDN/object-storage adapter and byte-serving proxy are still pending. Do not forward InRealm access tokens to the delivery origin.
+The authenticated `POST /api/v1/worlds/{worldID}/scenes/{packageID}/download-grants` endpoint issues an Ed25519-signed capability for up to five minutes only after rechecking world visibility and current scene entitlement; the grant never outlives a time-limited entitlement. Its claims are bound to the user, world, immutable package version and manifest SHA-256. The response never includes the private origin URL and is marked `Cache-Control: no-store`. Configure `INREALM_SCENE_GRANT_SIGNING_KEY` with a base64-encoded 64-byte Ed25519 private key; generate a key pair with `go run ./cmd/scene-grant-keygen`, keep the private key only in InRealm, and provision the public key to the private delivery origin. The separate `cmd/scene-origin` process provides a local-filesystem byte-serving adapter. It verifies the Ed25519 grant, exact world/package/version binding, manifest digest, declared asset paths and asset digests before serving. It uses only the public key; the InRealm private key remains in the API service. A production CDN/object-storage adapter, immutable deployment workflow and hardened open-beneath filesystem access remain pending. Do not forward InRealm access tokens to the delivery origin.
 
 Verified subscription-event reconciliation and plan mapping mutations are serialized per world in PostgreSQL; provider event timestamps are normalized to database microsecond precision so stale or equal-time events cannot overwrite newer state. This is dormant entitlement infrastructure and does not accept payments.
 
@@ -63,6 +63,8 @@ For local API requests, provide a pre-existing users.id value in the X-InRealm-D
 - DELETE /api/v1/worlds/{worldID}/members/{userID} — owner/admin removes a member; owner membership is protected.
 - GET /api/v1/worlds/{worldID}/scenes — list published scene packages when the caller can view the world.
 - POST /api/v1/worlds/{worldID}/scenes — world owner registers a scene package version, manifest SHA-256 and `world_access` or `entitlement` access policy.
+- POST /api/v1/worlds/{worldID}/scene-upload-sessions — create an owner-only one-use upload session (enabled only when `INREALM_SCENE_QUARANTINE_ROOT` is configured).
+- PUT /api/v1/scene-upload-sessions/{sessionID}/content — stream one opaque archive into quarantine; returns byte count and SHA-256, not a published scene.
 - GET /api/v1/worlds/{worldID}/scenes/{packageID}/access — evaluate the authenticated user's scene access.
 - POST /api/v1/worlds/{worldID}/scenes/{packageID}/download-grants — issue a five-minute package-scoped signed download capability; does not serve bytes.
 - POST /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements — world owner grants administrative access.
@@ -98,6 +100,7 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 - [Product backend requirements (migrated from Viewer planning)](docs/PRODUCT_BACKEND_REQUIREMENTS.md)
 - [Development roadmap](docs/ROADMAP.md)
 - [Private scene delivery v1 security contract](docs/SCENE_DELIVERY_V1.md)
+- [Private scene origin filesystem adapter](docs/PRIVATE_SCENE_ORIGIN_V1.md)
 - [ADR 0001: Modular monolith](docs/decisions/0001-modular-monolith.md)
 - [ADR 0002: PostgreSQL system of record](docs/decisions/0002-postgresql-system-of-record.md)
 
@@ -106,7 +109,8 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 - Account recovery and identity unlinking
 - Full authorization policy enforcement across every API/runtime operation, invitations and audit trail
 - Optional SL-side purchase/entitlement verification adapter, only if a supported and verifiable SL-side transaction signal becomes available; no external payment processor is planned for the initial product
-- Signed, expiring manifest/asset delivery through a private CDN or object-storage origin
+- Quarantine validation worker, archive traversal/bomb defenses, malware/content scanning, expired-file cleanup and explicit creator publishing UI
+- Production object-storage/CDN deployment and hardened filesystem operations
 - World runtime, simulation and realtime replication
 - Assets, economy and marketplace (payments remain in Second Life for the initial product)
 - Production deployment and multi-region operations
