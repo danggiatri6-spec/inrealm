@@ -179,6 +179,12 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	}); !errors.Is(err, ErrRuntimeAccess) {
 		t.Fatalf("revoked scene entitlement must block checkpoint writes on an existing session: %v", err)
 	}
+	if _, err := store.CreateRuntimeSnapshot(ctx, visitorID, privateEntry.WorldInstanceID); !errors.Is(err, ErrRuntimeSnapshotForbidden) {
+		t.Fatalf("revoked scene entitlement must block snapshot creation on an existing session: %v", err)
+	}
+	if _, err := store.GetLatestRuntimeSnapshot(ctx, privateEntry.SessionID, visitorID); !errors.Is(err, ErrRuntimeSnapshotForbidden) {
+		t.Fatalf("revoked scene entitlement must block snapshot reads on an existing session: %v", err)
+	}
 
 	input := EnterWorldInput{ScenePackageID:pkg.ID, RoomKey:"main", ClientBuild:"integration-test", ProtocolVersion:runtimeProtocolVersion}
 	first, err := store.EnterWorld(ctx, ownerID, w.ID, input)
