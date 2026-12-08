@@ -146,9 +146,8 @@ Each replayed event uses the same envelope fields as the WebSocket Entity event,
 including `world_instance_id`, an empty `session_id`, `sequence`, `entity_id`,
 `revision` and `payload`. Continue paging with `after=next_after` until
 `has_more=false`. Persist the last fully applied sequence only after the event
-has been applied successfully. The event log is currently retained without an
-automatic pruning policy; a future retention policy must expose a snapshot/reset
-cursor before deleting older events.
+has been applied successfully. The server currently exposes no retention-gap/reset marker. Do not prune old
+instance events until a snapshot cursor and explicit replay-gap response are added.
 
 An Entity contains `id`, `entity_type`, `transform` (position, quaternion rotation
 and scale), `components` and `revision`. Update/delete operations use optimistic
