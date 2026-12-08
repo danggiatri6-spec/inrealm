@@ -230,3 +230,110 @@ func (s SQLLandStore) RezLandLinkset(ctx context.Context, userID, instanceID str
 	},nil
 }
 
+
+
+type DeleteLandLinksetInput struct {
+	BaseRevision int64 `json:"base_revision"`
+}
+
+type DeleteLandLinksetResult struct {
+	ID string `json:"id"`
+	Revision int64 `json:"revision"`
+	ParcelID string `json:"parcel_id"`
+	ParcelUsedLandImpact int64 `json:"parcel_used_land_impact"`
+	ReleasedLandImpact int64 `json:"released_land_impact"`
+}
+
+func (s SQLLandStore) DeleteLandLinkset(ctx context.Context,userID,instanceID,linksetID string,in DeleteLandLinksetInput)(DeleteLandLinksetResult,error){
+	if s.DB==nil{return DeleteLandLinksetResult{},errors.New("land database is not configured")}
+	if !uuidPattern.MatchString(userID)||!uuidPattern.MatchString(instanceID)||!uuidPattern.MatchString(linksetID)||in.BaseRevision<1{
+		return DeleteLandLinksetResult{},fmt.Errorf("%w: invalid linkset ID or base_revision",ErrInvalidLandMutation)
+	}
+	tx,err:=s.DB.BeginTx(ctx,nil)
+	if err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("begin linkset delete: %w",err)}
+	defer tx.Rollback()
+
+	var worldID string
+	err=tx.QueryRowContext(ctx,`
+		SELECT i.world_id::text FROM world_instances i
+		JOIN world_memberships m ON m.world_id=i.world_id AND m.user_id=$2
+		JOIN world_sessions ws ON ws.instance_id=i.id AND ws.user_id=$2
+		WHERE i.id=$1 AND i.status='running'
+		  AND m.membership_role IN ('owner','admin','editor')
+		  AND ws.status='active' AND ws.lease_expires_at>now()
+		FOR UPDATE OF i
+	`,instanceID,userID).Scan(&worldID)
+	if errors.Is(err,sql.ErrNoRows){return DeleteLandLinksetResult{},ErrEntityForbidden}
+	if err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("authorize linkset delete: %w",err)}
+
+	var regionX,regionY int32
+	var parcelID string
+	err=tx.QueryRowContext(ctx,`
+		SELECT region_x,region_y,parcel_id::text FROM world_land_linksets
+		WHERE id=$1 AND world_id=$2 AND state='active' AND deleted_at IS NULL
+	`,linksetID,worldID).Scan(&regionX,&regionY,&parcelID)
+	if errors.Is(err,sql.ErrNoRows){return DeleteLandLinksetResult{},ErrNotFound}
+	if err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("resolve linkset region and parcel: %w",err)}
+
+	var lockedRegion string
+	err=tx.QueryRowContext(ctx,`
+		SELECT world_id::text FROM world_land_regions
+		WHERE world_id=$1 AND region_x=$2 AND region_y=$3 FOR UPDATE
+	`,worldID,regionX,regionY).Scan(&lockedRegion)
+	if errors.Is(err,sql.ErrNoRows){return DeleteLandLinksetResult{},ErrNotFound}
+	if err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("lock linkset region: %w",err)}
+	var lockedParcel string
+	err=tx.QueryRowContext(ctx,`
+		SELECT id::text FROM world_land_parcels
+		WHERE id=$1 AND world_id=$2 AND region_x=$3 AND region_y=$4
+		FOR UPDATE
+	`,parcelID,worldID,regionX,regionY).Scan(&lockedParcel)
+	if errors.Is(err,sql.ErrNoRows){return DeleteLandLinksetResult{},ErrNotFound}
+	if err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("lock linkset parcel: %w",err)}
+
+	var currentRevision int64
+	var currentLI sql.NullInt64
+	err=tx.QueryRowContext(ctx,`
+		SELECT revision,land_impact FROM world_land_linksets
+		WHERE id=$1 AND world_id=$2 AND parcel_id=$3 AND state='active' AND deleted_at IS NULL
+		FOR UPDATE
+	`,linksetID,worldID,parcelID).Scan(&currentRevision,&currentLI)
+	if errors.Is(err,sql.ErrNoRows){return DeleteLandLinksetResult{},ErrNotFound}
+	if err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("lock linkset: %w",err)}
+	if currentRevision!=in.BaseRevision{return DeleteLandLinksetResult{},ErrEntityRevision}
+	var unknownCount int
+	if err:=tx.QueryRowContext(ctx,`
+		SELECT count(*) FROM world_land_linksets
+		WHERE parcel_id=$1 AND state='active' AND deleted_at IS NULL
+		  AND land_impact_known=FALSE AND id<>$2
+	`,parcelID,linksetID).Scan(&unknownCount);err!=nil{return DeleteLandLinksetResult{},err}
+	if unknownCount>0{return DeleteLandLinksetResult{},ErrLandAccountingUnknown}
+
+	var released int64
+	if currentLI.Valid{released=currentLI.Int64}
+	var revision int64
+	err=tx.QueryRowContext(ctx,`
+		UPDATE world_land_linksets SET state='deleted',deleted_at=now(),
+			revision=revision+1,updated_at=now()
+		WHERE id=$1 AND revision=$2 RETURNING revision
+	`,linksetID,in.BaseRevision).Scan(&revision)
+	if errors.Is(err,sql.ErrNoRows){return DeleteLandLinksetResult{},ErrEntityRevision}
+	if err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("mark linkset deleted: %w",err)}
+
+	var parcelUsed int64
+	if err:=tx.QueryRowContext(ctx,`
+		SELECT COALESCE(sum(land_impact),0) FROM world_land_linksets
+		WHERE parcel_id=$1 AND state='active' AND deleted_at IS NULL AND land_impact_known=TRUE
+	`,parcelID).Scan(&parcelUsed);err!=nil{return DeleteLandLinksetResult{},err}
+	if _,err:=tx.ExecContext(ctx,`
+		UPDATE world_land_parcels SET used_land_impact=$2,updated_at=now() WHERE id=$1
+	`,parcelID,parcelUsed);err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("reconcile parcel LI cache: %w",err)}
+
+	sequence,err:=nextEntitySequence(ctx,tx,instanceID)
+	if err!=nil{return DeleteLandLinksetResult{},err}
+	payload,_:=json.Marshal(map[string]any{"id":linksetID,"parcel_id":parcelID,"revision":revision,"released_land_impact":released})
+	if err:=insertEntityEvent(ctx,tx,instanceID,userID,linksetID,"land.linkset.deleted",sequence,payload);err!=nil{return DeleteLandLinksetResult{},err}
+	if err:=tx.Commit();err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("commit linkset delete: %w",err)}
+	if s.Hub!=nil{s.Hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion,Type:"land.linkset.deleted",WorldInstanceID:instanceID,UserID:userID,Sequence:sequence,Payload:payload,At:time.Now().UTC()})}
+	return DeleteLandLinksetResult{ID:linksetID,Revision:revision,ParcelID:parcelID,ParcelUsedLandImpact:parcelUsed,ReleasedLandImpact:released},nil
+}

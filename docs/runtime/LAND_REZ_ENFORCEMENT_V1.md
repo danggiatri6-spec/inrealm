@@ -21,6 +21,10 @@ The service:
 8. Inserts the authoritative linkset ledger row, updates the parcel usage cache and appends `land.linkset.rezzed` in the same transaction.
 9. Publishes the event only after commit.
 
+## Linkset deletion and quota release
+
+`DELETE /api/v1/instances/{instanceID}/land-linksets/{linksetID}` requires a positive base revision. It locks the instance, region, parcel and linkset, marks the ledger row deleted, recomputes the parcel usage cache from remaining known active linksets and appends `land.linkset.deleted` atomically. A stale revision returns HTTP 409. The operation releases the deleted linkset's known LI for subsequent rez operations. If other active linksets in the parcel have unknown LI, deletion is blocked rather than publishing an incomplete parcel usage cache.
+
 ## Deliberate compatibility boundary
 
 This first rez endpoint accepts only legacy prim-only linksets. Mesh, non-Prim physics, non-root Prim physics and normal/specular-map triggers are rejected because the project does not yet have a trusted modern SL weight import/calculation pipeline. Client-provided weights are not accepted as trusted evidence and are never used to bypass quota.
@@ -29,7 +33,7 @@ Group-deeded parcel accounting is also rejected until group membership/role eval
 
 ## Not yet implemented
 
-- Linkset delete/return and quota release.
+- Object return policy and automatic return workflows (explicit linkset deletion is implemented).
 - Linkset transform/move between parcels with source + destination checks.
 - Link/unlink, resize, physics-shape and material-trigger updates.
 - Trusted modern Download/Physics/Server weight ingestion and fixtures.

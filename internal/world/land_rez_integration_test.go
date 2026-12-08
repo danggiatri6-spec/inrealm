@@ -71,15 +71,33 @@ func TestSQLLandStoreRezEnforcesParcelOwnerAndRegionBudgets(t *testing.T) {
 		t.Fatalf("query linkset ledger: %v",err)
 	}
 	if activeCount!=1 || used!=2 { t.Fatalf("failed rez changed ledger: count=%d used=%d",activeCount,used) }
+	var linksetID string
+	var linksetRevision int64
+	if err:=db.QueryRowContext(ctx,`SELECT id::text,revision FROM world_land_linksets
+		WHERE world_id=$1 AND state='active' AND deleted_at IS NULL`,w.ID).Scan(&linksetID,&linksetRevision);err!=nil {
+		t.Fatalf("read active linkset: %v",err)
+	}
+	if _,err:=landStore.DeleteLandLinkset(ctx,ownerID,entry.WorldInstanceID,linksetID,DeleteLandLinksetInput{BaseRevision:linksetRevision+1});!errors.Is(err,ErrEntityRevision) {
+		t.Fatalf("stale linkset delete must conflict, got %v",err)
+	}
+	deleted,err:=landStore.DeleteLandLinkset(ctx,ownerID,entry.WorldInstanceID,linksetID,DeleteLandLinksetInput{BaseRevision:linksetRevision})
+	if err!=nil { t.Fatalf("delete linkset: %v",err) }
+	if deleted.ReleasedLandImpact!=2 || deleted.ParcelUsedLandImpact!=0 { t.Fatalf("unexpected LI release: %+v",deleted) }
 	var cached int64
 	if err:=db.QueryRowContext(ctx,"SELECT used_land_impact FROM world_land_parcels WHERE id=$1",region.Parcels[0].ID).Scan(&cached);err!=nil {
 		t.Fatalf("read parcel cache: %v",err)
 	}
-	if cached!=2 { t.Fatalf("parcel LI cache=%d, want 2",cached) }
+	if cached!=0 { t.Fatalf("parcel LI cache=%d after delete, want 0",cached) }
+	// A successful delete releases capacity for the next rez in the same region.
+	reused,err:=landStore.RezLandLinkset(ctx,ownerID,entry.WorldInstanceID,RezLandLinksetInput{
+		RegionX:0,RegionY:0,CellX:4,CellY:1,PrimCount:1,
+	})
+	if err!=nil { t.Fatalf("rez after LI release: %v",err) }
+	if reused.RegionUsedLandImpact!=1 { t.Fatalf("released region quota was not reusable: %+v",reused) }
 	var eventCount int
 	if err:=db.QueryRowContext(ctx,"SELECT count(*) FROM world_instance_events WHERE instance_id=$1 AND event_type='land.linkset.rezzed'",entry.WorldInstanceID).Scan(&eventCount);err!=nil {
 		t.Fatalf("count rez events: %v",err)
 	}
-	if eventCount!=1 { t.Fatalf("rez event count=%d, want 1",eventCount) }
+	if eventCount!=2 { t.Fatalf("rez event count=%d, want 2",eventCount) }
 }
 
