@@ -125,7 +125,22 @@ func (s SQLStore) SaveWorldSessionCheckpoint(ctx context.Context, sessionID, use
 	return ErrRuntimeSessionExpired
 }
 
+func (s SQLStore) checkRuntimeSessionAccess(ctx context.Context, sessionID, userID string) error {
+	var worldID, packageID string
+	err := s.DB.QueryRowContext(ctx, `SELECT s.world_id::text, i.scene_package_id::text
+		FROM world_sessions s
+		JOIN world_instances i ON i.id = s.instance_id AND i.world_id = s.world_id
+		WHERE s.id = $1 AND s.user_id = $2`, sessionID, userID).Scan(&worldID, &packageID)
+	if errors.Is(err, sql.ErrNoRows) { return ErrRuntimeAccess }
+	if err != nil { return fmt.Errorf("load runtime session access context: %w", err) }
+	if _, err := s.Get(ctx, userID, worldID); err != nil { return ErrRuntimeAccess }
+	access, err := s.GetScenePackageAccess(ctx, userID, worldID, packageID)
+	if err != nil || !access.Allowed { return ErrRuntimeAccess }
+	return nil
+}
+
 func (s SQLStore) ResumeWorldSession(ctx context.Context, sessionID, userID string) (ResumeWorldSessionResult, error) {
+	if err := s.checkRuntimeSessionAccess(ctx, sessionID, userID); err != nil { return ResumeWorldSessionResult{}, ErrRuntimeAccess }
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil { return ResumeWorldSessionResult{}, fmt.Errorf("begin world session resume: %w", err) }
 	defer tx.Rollback()
