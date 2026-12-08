@@ -96,3 +96,65 @@ func TestSetWorldPlanScenePackagesRejectsInvalidInput(t *testing.T) {
 		})
 	}
 }
+
+
+func TestSceneEntitlementWorldLockSerializesTransactions(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	db, err := platform.OpenDatabase(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(4)
+
+	worldID := "lock-test-world-" + time.Now().UTC().Format("20060102150405.000000000")
+	holder, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin lock holder: %v", err)
+	}
+	defer holder.Rollback()
+	if err := lockSceneEntitlementWorld(ctx, holder, worldID); err != nil {
+		t.Fatalf("holder acquire world lock: %v", err)
+	}
+
+	started := make(chan struct{})
+	acquired := make(chan error, 1)
+	go func() {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			acquired <- fmt.Errorf("begin waiter transaction: %w", err)
+			return
+		}
+		defer tx.Rollback()
+		close(started)
+		if err := lockSceneEntitlementWorld(ctx, tx, worldID); err != nil {
+			acquired <- err
+			return
+		}
+		acquired <- tx.Commit()
+	}()
+
+	<-started
+	select {
+	case err := <-acquired:
+		t.Fatalf("second transaction acquired the same world lock before holder committed: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	if err := holder.Commit(); err != nil {
+		t.Fatalf("commit lock holder: %v", err)
+	}
+	select {
+	case err := <-acquired:
+		if err != nil {
+			t.Fatalf("waiting transaction should acquire after holder commits: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("waiting transaction did not acquire lock after holder committed")
+	}
+}

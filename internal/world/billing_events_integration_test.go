@@ -94,6 +94,22 @@ func TestApplyVerifiedBillingEventsIsIdempotentOrderedAndAtomic(t *testing.T) {
     access, err = store.GetScenePackageAccess(ctx, subscriberID, w.ID, pkg.ID)
     if err != nil || access.Allowed { t.Fatalf("cancellation must revoke access: %#v, %v", access, err) }
 
+    // Providers may timestamp distinct events at the same second. Treat an
+    // equal timestamp as ambiguous and fail closed rather than allowing a
+    // later-delivered active event to undo cancellation.
+    sameTimeActive := activeEvent
+    sameTimeActive.EventID = "evt_same_time_active_" + suffix
+    sameTimeActive.PayloadSHA256 = PayloadDigest([]byte("same-time active event"))
+    sameTimeActive.EventCreatedAt = canceledEvent.EventCreatedAt
+    sameTimeResult, err := store.ApplyVerifiedSubscriptionEvent(ctx, sameTimeActive)
+    if err != nil || !sameTimeResult.Stale {
+        t.Fatalf("same-time event must not override cancellation: %#v, %v", sameTimeResult, err)
+    }
+    access, err = store.GetScenePackageAccess(ctx, subscriberID, w.ID, pkg.ID)
+    if err != nil || access.Allowed {
+        t.Fatalf("same-time active event must not restore canceled access: %#v, %v", access, err)
+    }
+
     stale := activeEvent
     stale.EventID = "evt_old_active_" + suffix
     stale.EventType = "subscription.updated"
