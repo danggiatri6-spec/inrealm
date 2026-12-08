@@ -135,6 +135,21 @@ Entities are scoped to a running world instance and are independent of SL
   `base_revision`. Clients may send it as a JSON body; clients whose HTTP stack
   cannot attach a DELETE body may use `?base_revision=N`.
 
+For reconnect recovery, clients can replay durable Entity events with:
+
+`GET /api/v1/instances/{instanceID}/entity-events?after=N&limit=100`
+
+The endpoint requires an authenticated active session in the instance. `after` is an
+exclusive per-instance event sequence cursor (default 0); `limit` defaults to 100
+and is capped at 500. The response contains `events`, `next_after` and `has_more`.
+Each replayed event uses the same envelope fields as the WebSocket Entity event,
+including `world_instance_id`, an empty `session_id`, `sequence`, `entity_id`,
+`revision` and `payload`. Continue paging with `after=next_after` until
+`has_more=false`. Persist the last fully applied sequence only after the event
+has been applied successfully. The event log is currently retained without an
+automatic pruning policy; a future retention policy must expose a snapshot/reset
+cursor before deleting older events.
+
 An Entity contains `id`, `entity_type`, `transform` (position, quaternion rotation
 and scale), `components` and `revision`. Update/delete operations use optimistic
 revision checks and return HTTP 409 on a stale base revision. A conflict requires
