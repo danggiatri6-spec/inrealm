@@ -78,6 +78,21 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 		t.Fatalf("expected snapshot-required response for event gap, got %+v", gap)
 	}
 
+	// Also detect an interior gap even when the oldest retained event is the
+	// expected first sequence. A MIN(sequence)-only check would miss this case.
+	if _, err := db.ExecContext(ctx, `INSERT INTO world_instance_events(instance_id,sequence,event_type,payload)
+		VALUES($1,1,'test.recovery', '{}'::jsonb)`, entry.WorldInstanceID); err != nil {
+		t.Fatalf("restore first event for interior-gap test: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM world_instance_events WHERE instance_id=$1 AND sequence=2`, entry.WorldInstanceID); err != nil {
+		t.Fatalf("simulate interior event gap: %v", err)
+	}
+	interiorGap, err := store.ReplayRuntimeEvents(ctx, entry.SessionID, userID, 0, 10)
+	if err != nil { t.Fatalf("replay across interior gap: %v", err) }
+	if !interiorGap.SnapshotRequired || interiorGap.OldestSequence != 1 || len(interiorGap.Events) != 0 {
+		t.Fatalf("expected snapshot-required response for interior event gap, got %+v", interiorGap)
+	}
+
 	ack, err := store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, 2)
 	if err != nil || ack != 2 { t.Fatalf("ack sequence 2 = %d, %v", ack, err) }
 	ack, err = store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, 1)
