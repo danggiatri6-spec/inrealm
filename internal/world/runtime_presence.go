@@ -161,12 +161,20 @@ func (s SQLStore) ConsumeWorldSessionTicket(ctx context.Context, token, expected
 		&p.WorldInstanceID, &p.SessionID, &p.UserID)
 	if errors.Is(err, sql.ErrNoRows) { return PresencePrincipal{}, ErrRuntimeTicket }
 	if err != nil { return PresencePrincipal{}, fmt.Errorf("consume websocket ticket: %w", err) }
-	if _, err := tx.ExecContext(ctx, `UPDATE world_sessions SET last_seen_at = now(),
+	renewed, err := tx.ExecContext(ctx, `UPDATE world_sessions SET last_seen_at = now(),
 		lease_expires_at = now() + interval '90 seconds'
 		WHERE id = $1 AND instance_id = $2 AND user_id = $3
 		  AND status = 'active' AND lease_expires_at > now()`,
-		p.SessionID, p.WorldInstanceID, p.UserID); err != nil {
+		p.SessionID, p.WorldInstanceID, p.UserID)
+	if err != nil {
 		return PresencePrincipal{}, fmt.Errorf("renew world session: %w", err)
+	}
+	rows, err := renewed.RowsAffected()
+	if err != nil {
+		return PresencePrincipal{}, fmt.Errorf("check world session renewal: %w", err)
+	}
+	if rows != 1 {
+		return PresencePrincipal{}, ErrRuntimeTicket
 	}
 	if err := tx.Commit(); err != nil { return PresencePrincipal{}, err }
 	return p, nil
