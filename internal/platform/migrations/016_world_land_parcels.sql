@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS world_land_regions (
     region_x INTEGER NOT NULL,
     region_y INTEGER NOT NULL,
     revision BIGINT NOT NULL DEFAULT 1 CHECK (revision > 0),
+    land_impact_capacity BIGINT NOT NULL DEFAULT 15000 CHECK (land_impact_capacity > 0),
+    object_bonus NUMERIC(4,3) NOT NULL DEFAULT 1.000 CHECK (object_bonus >= 1.000 AND object_bonus <= 10.000),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (world_id, region_x, region_y)
@@ -29,6 +31,8 @@ CREATE TABLE IF NOT EXISTS world_land_parcels (
     allow_fly BOOLEAN NOT NULL DEFAULT TRUE,
     allow_damage BOOLEAN NOT NULL DEFAULT FALSE,
     restrict_push BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Cached usage for this parcel; transactionally reconciled against linkset records.
+    used_land_impact BIGINT NOT NULL DEFAULT 0 CHECK (used_land_impact >= 0),
     for_sale BOOLEAN NOT NULL DEFAULT FALSE,
     sale_price BIGINT NOT NULL DEFAULT 0 CHECK (sale_price >= 0),
     landing_cell_x SMALLINT,
