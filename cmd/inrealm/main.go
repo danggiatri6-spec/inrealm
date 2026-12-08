@@ -150,6 +150,7 @@ func main() {
 			log.Printf("short-lived scene download grants enabled; publish the derived Ed25519 public key to the private delivery origin")
 		}
 		world.SceneDownloadGrantHandler{Worlds: store, Packages: store, Signer: sceneGrantSigner}.Register(mux, auth)
+		world.RuntimeHandler{Store: store, Hub: world.NewPresenceHub()}.Register(mux, auth)
 	}
 	server := &http.Server{
 		Addr: addr, Handler: mux,
