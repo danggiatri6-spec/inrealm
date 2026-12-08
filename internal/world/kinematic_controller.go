@@ -200,8 +200,8 @@ func (c *KinematicController) Step(in MovementIntent) KinematicState {
 	}
 
 	switch {
+	case !c.state.Grounded && c.state.Velocity.Z > 0: c.state.MotionState = "jump"
 	case !c.state.Grounded: c.state.MotionState = "fall"
-	case in.Crouch && (moveX != 0 || moveY != 0): c.state.MotionState = "crouch"
 	case moveX != 0 || moveY != 0:
 		if in.Sprint && !in.Crouch { c.state.MotionState = "run" } else { c.state.MotionState = "walk" }
 	default: c.state.MotionState = "idle"
