@@ -8,8 +8,8 @@ import (
 )
 
 // RuntimeEventRetentionWatermark is a conservative per-instance upper bound
-// for future event deletion. It is diagnostic only: this release never prunes
-// world_instance_events.
+// for future event deletion. The optional retention worker uses the same
+// barriers again under an instance row lock before deleting an event prefix.
 type RuntimeEventRetentionWatermark struct {
 	WorldInstanceID       string `json:"world_instance_id"`
 	LatestSequence        int64  `json:"latest_sequence"`
