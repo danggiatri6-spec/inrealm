@@ -241,11 +241,9 @@ func (s SQLSkyboxStore) ResolveSkyboxBinding(ctx context.Context, userID string,
 	if len(matches) == 0 { return SkyboxBinding{}, ErrSkyboxNotFound }
 
 	item := matches[0]
-	// World visibility/membership and package entitlement are both required.
-	if _, err := (SQLStore{DB:s.DB}).Get(ctx, userID, item.WorldID); err != nil {
-		if errors.Is(err, ErrNotFound) { return SkyboxBinding{}, ErrSkyboxNotFound }
-		return SkyboxBinding{}, fmt.Errorf("authorize skybox world: %w", err)
-	}
+	// A purchased package is a license to this immutable package, not to the
+	// creator's private world. Authorize the package directly; do not require
+	// membership in the publisher's world.
 	access, err := (SQLStore{DB:s.DB}).GetScenePackageAccess(ctx, userID, item.WorldID, item.ScenePackageID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) { return SkyboxBinding{}, ErrSkyboxNotFound }
