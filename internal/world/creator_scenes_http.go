@@ -52,15 +52,12 @@ func (h CreatorSceneProjectsHandler) create(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	in.Name, in.Description, _ = validateCreatorProjectMetadata(in.Name, in.Description)
-	if in.Name == "" {
-		writeError(w, http.StatusBadRequest, "invalid_name", "name must be 1 to 120 characters")
+	name, description, metadataErr := validateCreatorProjectMetadata(in.Name, in.Description)
+	if metadataErr != nil {
+		writeError(w, http.StatusBadRequest, "invalid_project_metadata", metadataErr.Error())
 		return
 	}
-	if len(in.Description) > 1000 {
-		writeError(w, http.StatusBadRequest, "invalid_description", "description must be at most 1000 characters")
-		return
-	}
+	in.Name, in.Description = name, description
 	if _, err := validateCreatorSceneDocument(in.Document); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_scene_document", err.Error())
 		return
@@ -149,15 +146,12 @@ func (h CreatorSceneProjectsHandler) saveAs(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	in.Name, in.Description, _ = validateCreatorProjectMetadata(in.Name, in.Description)
-	if in.Name == "" {
-		writeError(w, http.StatusBadRequest, "invalid_name", "name must be 1 to 120 characters")
+	name, description, metadataErr := validateCreatorProjectMetadata(in.Name, in.Description)
+	if metadataErr != nil {
+		writeError(w, http.StatusBadRequest, "invalid_project_metadata", metadataErr.Error())
 		return
 	}
-	if len(in.Description) > 1000 {
-		writeError(w, http.StatusBadRequest, "invalid_description", "description must be at most 1000 characters")
-		return
-	}
+	in.Name, in.Description = name, description
 	if in.SourceRevision < 1 {
 		writeError(w, http.StatusBadRequest, "invalid_source_revision", "source_revision must be a positive revision number")
 		return
