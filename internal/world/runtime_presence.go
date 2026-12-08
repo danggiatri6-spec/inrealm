@@ -32,6 +32,7 @@ type EnterWorldResult struct {
 	WorldInstanceID string `json:"world_instance_id"`
 	SessionID string `json:"session_id"`
 	RuntimeEpoch int64 `json:"runtime_epoch"`
+	LastAckServerSequence int64 `json:"last_ack_server_sequence"`
 	WSTicket string `json:"ws_ticket"`
 	WSTicketExpiresAt time.Time `json:"ws_ticket_expires_at"`
 	RealtimePath string `json:"realtime_path"`
@@ -107,6 +108,7 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 	if err != nil { return EnterWorldResult{}, fmt.Errorf("resolve world instance: %w", err) }
 	if _, err := tx.ExecContext(ctx, `INSERT INTO world_instance_audio_state(instance_id) VALUES($1) ON CONFLICT (instance_id) DO NOTHING`, instanceID); err != nil { return EnterWorldResult{}, fmt.Errorf("initialize room audio state: %w", err) }
 
+	var result EnterWorldResult
 	var sessionID string
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO world_sessions(world_id, instance_id, user_id, status, lease_expires_at, protocol_version, client_build)
@@ -115,7 +117,7 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 		DO UPDATE SET status = 'active', last_seen_at = now(),
 			lease_expires_at = now() + interval '90 seconds',
 			protocol_version = EXCLUDED.protocol_version, client_build = EXCLUDED.client_build
-		RETURNING id::text`, worldID, instanceID, userID, in.ProtocolVersion, in.ClientBuild).Scan(&sessionID)
+		RETURNING id::text, last_ack_server_sequence`, worldID, instanceID, userID, in.ProtocolVersion, in.ClientBuild).Scan(&sessionID, &result.LastAckServerSequence)
 	if err != nil { return EnterWorldResult{}, fmt.Errorf("create world session: %w", err) }
 
 	expiresAt := time.Now().UTC().Add(30 * time.Second)
