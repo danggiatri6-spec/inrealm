@@ -46,6 +46,23 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	})
 	if err != nil { t.Fatalf("publish scene package: %v", err) }
 
+	restrictedPackage, err := store.PublishScenePackage(ctx, ownerID, w.ID, PublishScenePackageInput{
+		SceneID:"entitlement-test", Version:"1", Name:"Entitlement Test",
+		ManifestURL:"https://assets.example.test/entitlement/manifest.json",
+		ManifestSHA256:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		AccessPolicy:"entitlement",
+	})
+	if err != nil { t.Fatalf("publish entitlement-gated package: %v", err) }
+	if _, err := store.EnterWorld(ctx, visitorID, w.ID, EnterWorldInput{ScenePackageID:restrictedPackage.ID, RoomKey:"private", ProtocolVersion:runtimeProtocolVersion}); !errors.Is(err, ErrRuntimeAccess) {
+		t.Fatalf("visitor without scene entitlement must not enter: %v", err)
+	}
+	if _, err := store.GrantScenePackageAccess(ctx, ownerID, w.ID, restrictedPackage.ID, visitorID, nil); err != nil {
+		t.Fatalf("grant scene entitlement: %v", err)
+	}
+	if _, err := store.EnterWorld(ctx, visitorID, w.ID, EnterWorldInput{ScenePackageID:restrictedPackage.ID, RoomKey:"private", ProtocolVersion:runtimeProtocolVersion}); err != nil {
+		t.Fatalf("visitor with scene entitlement should enter: %v", err)
+	}
+
 	input := EnterWorldInput{ScenePackageID:pkg.ID, RoomKey:"main", ClientBuild:"integration-test", ProtocolVersion:runtimeProtocolVersion}
 	first, err := store.EnterWorld(ctx, ownerID, w.ID, input)
 	if err != nil { t.Fatalf("owner enter: %v", err) }
