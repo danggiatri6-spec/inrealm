@@ -108,6 +108,7 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 
 ## Documentation
 
+- [InRealm & UVW unified development technical constraints v1.0](docs/DEVELOPMENT_TECHNICAL_CONSTRAINTS_V1.md) — shared mandatory engineering baseline for both repositories.
 - [Architecture](docs/ARCHITECTURE.md)
 - [Product backend requirements (migrated from Viewer planning)](docs/PRODUCT_BACKEND_REQUIREMENTS.md)
 - [Development roadmap](docs/ROADMAP.md)
