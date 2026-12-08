@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/danggiatri6-spec/inrealm/internal/terrain"
 )
 
 // TerrainReplication persists a bounded chunk-invalidation event for every
@@ -127,15 +126,18 @@ func (r TerrainReplication) PublishTerrainChunkUpdated(
 func (r TerrainReplication) PersistTerrainChunkUpdated(
 	ctx context.Context,
 	tx *sql.Tx,
-	actorUserID string,
-	chunk terrain.Chunk,
+	actorUserID, worldID string,
+	chunkX, chunkY int32,
+	version uint64,
+	samplesPerSide uint32,
+	chunkWorldSize, sampleSpacing float64,
 ) (func(), error) {
 	if tx == nil {
 		return nil, fmt.Errorf("terrain event transaction is required")
 	}
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id::text FROM world_instances WHERE world_id = $1 AND status = 'running' ORDER BY id`,
-		chunk.WorldID,
+		worldID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list running world instances for terrain update: %w", err)
@@ -159,12 +161,12 @@ func (r TerrainReplication) PersistTerrainChunkUpdated(
 
 	payload, err := json.Marshal(terrainChunkUpdatedPayload{
 		WorldID: chunk.WorldID,
-		ChunkX: chunk.ChunkX,
-		ChunkY: chunk.ChunkY,
-		TerrainVersion: chunk.Version,
-		SamplesPerSide: chunk.SamplesPerSide,
-		ChunkWorldSize: chunk.ChunkWorldSize,
-		SampleSpacing: chunk.SampleSpacing,
+		ChunkX: chunkX,
+		ChunkY: chunkY,
+		TerrainVersion: version,
+		SamplesPerSide: samplesPerSide,
+		ChunkWorldSize: chunkWorldSize,
+		SampleSpacing: sampleSpacing,
 		FetchRequired: true,
 	})
 	if err != nil {
