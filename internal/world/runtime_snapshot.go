@@ -160,6 +160,7 @@ func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID 
 	checksum := hex.EncodeToString(sum[:])
 
 	var snapshot RuntimeSnapshot
+	var canonicalStoredPayload string
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO world_instance_snapshots
 			(instance_id,through_sequence,snapshot_format_version,snapshot_payload,payload_sha256)
@@ -171,14 +172,16 @@ func (s SQLStore) CreateRuntimeSnapshot(ctx context.Context, userID, instanceID 
 		          snapshot_payload::text,payload_sha256,created_at
 	`, instanceID, through, runtimeSnapshotFormatVersion, encoded, checksum).Scan(
 		&snapshot.ID, &snapshot.WorldInstanceID, &snapshot.ThroughSequence,
-		&snapshot.SnapshotFormatVersion, &snapshot.SnapshotPayload, &snapshot.PayloadSHA256, &snapshot.CreatedAt)
+		&snapshot.SnapshotFormatVersion, &canonicalStoredPayload, &snapshot.PayloadSHA256, &snapshot.CreatedAt)
 	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("persist runtime snapshot: %w", err) }
+	snapshot.SnapshotPayload = json.RawMessage(canonicalStoredPayload)
 	if err := tx.Commit(); err != nil { return RuntimeSnapshot{}, fmt.Errorf("commit runtime snapshot: %w", err) }
 	return snapshot, nil
 }
 
 func (s SQLStore) GetLatestRuntimeSnapshot(ctx context.Context, sessionID, userID string) (RuntimeSnapshot, error) {
 	var snapshot RuntimeSnapshot
+	var canonicalStoredPayload string
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT snap.id::text,snap.instance_id::text,snap.through_sequence,
 		       snap.snapshot_format_version,snap.snapshot_payload::text,snap.payload_sha256,snap.created_at
@@ -189,9 +192,10 @@ func (s SQLStore) GetLatestRuntimeSnapshot(ctx context.Context, sessionID, userI
 		  AND ws.lease_expires_at>now() AND i.status='running'
 		ORDER BY snap.through_sequence DESC LIMIT 1
 	`, sessionID, userID).Scan(&snapshot.ID, &snapshot.WorldInstanceID, &snapshot.ThroughSequence,
-		&snapshot.SnapshotFormatVersion, &snapshot.SnapshotPayload, &snapshot.PayloadSHA256, &snapshot.CreatedAt)
+		&snapshot.SnapshotFormatVersion, &canonicalStoredPayload, &snapshot.PayloadSHA256, &snapshot.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) { return RuntimeSnapshot{}, ErrRuntimeSnapshotNotFound }
 	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("read latest runtime snapshot: %w", err) }
+	snapshot.SnapshotPayload = json.RawMessage(canonicalStoredPayload)
 	sum := sha256.Sum256(snapshot.SnapshotPayload)
 	if hex.EncodeToString(sum[:]) != snapshot.PayloadSHA256 {
 		return RuntimeSnapshot{}, errors.New("runtime snapshot checksum mismatch")
