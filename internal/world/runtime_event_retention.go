@@ -2,7 +2,9 @@ package world
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 )
@@ -102,14 +104,40 @@ func (s SQLStore) PruneRuntimeEvents(ctx context.Context, instanceID string) (in
 	if errors.Is(err, sql.ErrNoRows) { return 0, 0, nil }
 	if err != nil { return 0, 0, fmt.Errorf("lock runtime instance for event retention: %w", err) }
 
-	var snapshotSequence, activeAck, dispatcherCursor int64
+	// Only a checksum-valid snapshot may authorize deletion. Try the newest
+	// retained checkpoints in order so one damaged latest snapshot does not
+	// invalidate an older intact recovery point.
+	var snapshotSequence int64
+	snapshotRows, err := tx.QueryContext(ctx, `
+		SELECT through_sequence, snapshot_payload::text, payload_sha256
+		FROM world_instance_snapshots
+		WHERE instance_id=$1
+		ORDER BY through_sequence DESC
+	`, instanceID)
+	if err != nil { return 0, 0, fmt.Errorf("read runtime snapshots for retention: %w", err) }
+	for snapshotRows.Next() {
+		var sequence int64
+		var payload, checksum string
+		if err := snapshotRows.Scan(&sequence, &payload, &checksum); err != nil {
+			_ = snapshotRows.Close()
+			return 0, 0, fmt.Errorf("scan runtime snapshot for retention: %w", err)
+		}
+		sum := sha256.Sum256([]byte(payload))
+		if hex.EncodeToString(sum[:]) == checksum {
+			snapshotSequence = sequence
+			break
+		}
+	}
+	if err := snapshotRows.Err(); err != nil { _ = snapshotRows.Close(); return 0, 0, fmt.Errorf("iterate runtime snapshots for retention: %w", err) }
+	if err := snapshotRows.Close(); err != nil { return 0, 0, fmt.Errorf("close runtime snapshots for retention: %w", err) }
+
+	var activeAck, dispatcherCursor int64
 	err = tx.QueryRowContext(ctx, `
 		SELECT
-			COALESCE((SELECT MAX(through_sequence) FROM world_instance_snapshots WHERE instance_id=$1),0),
 			COALESCE((SELECT MIN(last_ack_server_sequence) FROM world_sessions
 				WHERE instance_id=$1 AND status IN ('active','suspended') AND lease_expires_at>now()),$2),
 			COALESCE((SELECT MIN(last_sequence) FROM world_runtime_dispatch_cursors WHERE instance_id=$1),0)
-	`, instanceID, latest).Scan(&snapshotSequence, &activeAck, &dispatcherCursor)
+	`, instanceID, latest).Scan(&activeAck, &dispatcherCursor)
 	if err != nil { return 0, 0, fmt.Errorf("calculate locked runtime event retention barriers: %w", err) }
 
 	safeThrough := latest
