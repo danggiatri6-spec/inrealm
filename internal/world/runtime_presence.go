@@ -186,7 +186,7 @@ const (
 func validateAvatarState(in AvatarStateInput, principal PresencePrincipal, lastSequence uint64,
 	lastPosition [3]float64, hasLastPosition bool, lastAccepted time.Time, now time.Time) (PresenceEvent, bool) {
 	if in.ProtocolVersion != runtimeProtocolVersion || in.Type != "avatar.state" ||
-		in.Sequence == 0 || in.Sequence <= lastSequence || in.Sequence > math.MaxInt64 {
+		in.Sequence == 0 || in.Sequence <= lastSequence || in.Sequence > uint64(1<<63-1) {
 		return PresenceEvent{}, false
 	}
 	for _, value := range in.Position {
