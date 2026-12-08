@@ -1,0 +1,119 @@
+# Viewer Integration v1 — InRealm HTTP and WebSocket
+
+This is the client-facing protocol checklist. InRealm uses generic UUIDs, HTTPS URLs, JSON and WebSocket messages; it does not parse or store SL private inventory, object, terrain or avatar formats. SL-native identity, appearance, inventory, IM and voice remain in the SL Viewer boundary.
+
+## 1. Native Viewer sign-in (RFC 8628 device authorization)
+
+The Viewer is a public client and has no embedded client secret.
+
+1. Create a device grant with form-encoded POST /api/v1/auth/device/code, sending client_id.
+2. Display user_code and open verification_uri in the system browser.
+3. The user signs in through the configured OIDC provider and approves the device grant in the browser.
+4. Poll form-encoded POST /api/v1/auth/device/token with grant_type=urn:ietf:params:oauth:grant-type:device_code, device_code and client_id.
+5. Respect interval; on slow_down, increase the polling interval by five seconds. Stop at expires_in.
+6. Keep the short-lived access token in memory. Store the rotating refresh token in the operating system secure credential store. Serialize refresh requests; refresh-token reuse revokes its token family.
+
+The resulting InRealm access token is used only with InRealm APIs. It is not an SL session token and is never sent to the scene origin.
+
+## 2. Scene catalog and private download
+
+1. List packages with GET /api/v1/worlds/{worldID}/scenes.
+2. Request a short-lived package capability with POST /api/v1/worlds/{worldID}/scenes/{packageID}/download-grants and Authorization: Bearer <inrealm_access_token>.
+3. The response contains a signed grant, audience inrealm-scene-origin, scope scene-package:read, package version and Manifest SHA-256. It expires within five minutes (or earlier if the entitlement expires).
+4. Obtain the origin base URL from trusted Viewer/deployment configuration. Never derive it from publisher metadata or a grant response.
+5. Fetch:
+   - GET /v1/worlds/{worldID}/packages/{packageID}/{version}/manifest
+   - GET /v1/worlds/{worldID}/packages/{packageID}/{version}/assets/{relativePath}
+6. Send the signed scene grant as Authorization: Bearer <scene_grant> to the origin. Do not forward the InRealm access token. Verify the manifest and every asset SHA-256 before atomically promoting the local cache.
+
+## 3. Enter a shared room
+
+Request: POST /api/v1/worlds/{worldID}/enter with the InRealm access token and JSON body:
+
+~~~json
+{
+  "scene_package_id": "scene-package-uuid",
+  "room_key": "main",
+  "client_build": "viewer-build",
+  "protocol_version": 1
+}
+~~~
+
+The response includes world_instance_id, session_id, runtime_epoch, ws_ticket, ws_ticket_expires_at and realtime_path. Users entering the same world, scene package and room key resolve to the same instance.
+
+Connect to wss://<api-host><realtime_path> with Authorization: Bearer <ws_ticket>. The ticket is short-lived and single-use. It is not an SL credential. After connection, the server sends presence and current shared room-audio state.
+
+## 4. WebSocket v1 messages
+
+Client frames are JSON text. All frames include protocol_version: 1 and type. The server binds identity and instance from the consumed ticket; client-supplied user/session/instance IDs never override that binding.
+
+### Client → server
+
+Heartbeat:
+
+~~~json
+{"protocol_version":1,"type":"session.heartbeat"}
+~~~
+
+Avatar presentation state:
+
+~~~json
+{
+  "protocol_version": 1,
+  "type": "avatar.state",
+  "sequence": 42,
+  "position": [12.0, 4.0, 1.2],
+  "rotation": [0.0, 0.0, 0.0, 1.0],
+  "motion_state": "walk",
+  "grounded": true
+}
+~~~
+
+Room audio update (world owner/admin only):
+
+~~~json
+{
+  "protocol_version": 1,
+  "type": "room.audio.set",
+  "expected_revision": 3,
+  "audio_url": "https://media.example.com/room.mp3",
+  "playing": true,
+  "seek_ms": 125000,
+  "volume": 0.7
+}
+~~~
+
+The same audio state can be read with GET /api/v1/instances/{instanceID}/audio-state and replaced with PUT /api/v1/instances/{instanceID}/audio-state. Updates use optimistic expected_revision; stale writes are rejected with HTTP 409 or a command.rejected WebSocket event.
+
+### Server → client
+
+Each event has a common envelope:
+
+~~~json
+{
+  "protocol_version": 1,
+  "type": "room.audio.state",
+  "world_instance_id": "instance-uuid",
+  "session_id": "session-uuid",
+  "user_id": "user-uuid",
+  "sequence": 1251,
+  "revision": 4,
+  "at": "2026-12-08T03:00:00Z",
+  "payload": {
+    "audio_url": "https://media.example.com/room.mp3",
+    "playing": true,
+    "seek_ms": 125000,
+    "volume": 0.7,
+    "revision": 4,
+    "updated_at": "2026-12-08T03:00:00Z"
+  }
+}
+~~~
+
+Relevant event types: presence.joined, presence.left, avatar.state, room.audio.state, session.heartbeat.ack and command.rejected.
+
+For audio synchronization, seek_ms is the cursor at updated_at. When playing=true, clients advance the cursor using server time. Volume is normalized to 0.0–1.0. The Viewer fetches/plays the HTTPS media URL directly; InRealm does not fetch, proxy or transcode it.
+
+## 5. Current implementation boundary
+
+The two-client runtime currently provides shared instance entry, one-use ticket consumption, presence, entity persistence/broadcast and validated avatar presentation-state synchronization. The avatar-state endpoint validates sequence, coordinate/quaternion ranges and a bounded displacement envelope; it is not yet a collision-authoritative movement simulator. Server-side collision, jump/acceleration simulation, AOI and production reconnect/recovery remain separate acceptance gates. Do not treat the current state-sync message as proof that free-roam physics is complete.

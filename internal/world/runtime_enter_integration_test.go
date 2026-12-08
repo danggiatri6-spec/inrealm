@@ -71,6 +71,24 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	if first.WorldInstanceID != second.WorldInstanceID { t.Fatalf("users resolved to different instances: %s != %s", first.WorldInstanceID, second.WorldInstanceID) }
 	if first.SessionID == second.SessionID { t.Fatal("different users received the same session id") }
 
+	audioMutation, err := store.SetRoomAudioState(ctx, ownerID, first.WorldInstanceID, RoomAudioInput{
+		ExpectedRevision: 1, AudioURL: "https://media.example.test/room.mp3", Playing: true, SeekMS: 125000, Volume: 0.7,
+	})
+	if err != nil { t.Fatalf("owner updates shared room audio: %v", err) }
+	if audioMutation.State.Revision != 2 || audioMutation.Sequence < 1 { t.Fatalf("unexpected room audio revision/sequence: %+v", audioMutation) }
+	visitorAudio, err := store.GetRoomAudioState(ctx, visitorID, first.WorldInstanceID)
+	if err != nil { t.Fatalf("visitor reads shared room audio: %v", err) }
+	if visitorAudio.AudioURL != audioMutation.State.AudioURL || visitorAudio.SeekMS != 125000 || visitorAudio.Volume != 0.7 {
+		t.Fatalf("visitor did not read committed room audio state: %+v", visitorAudio)
+	}
+	if _, err := store.SetRoomAudioState(ctx, visitorID, first.WorldInstanceID, RoomAudioInput{
+		ExpectedRevision: 2, AudioURL: "https://media.example.test/other.mp3", Playing: true, Volume: 0.5,
+	}); !errors.Is(err, ErrRoomAudioForbidden) { t.Fatalf("non-owner cannot change room audio: %v", err) }
+	if _, err := store.SetRoomAudioState(ctx, ownerID, first.WorldInstanceID, RoomAudioInput{
+		ExpectedRevision: 1, AudioURL: "https://media.example.test/stale.mp3", Playing: true, Volume: 0.5,
+	}); !errors.Is(err, ErrRoomAudioRevision) { t.Fatalf("stale room audio revision must conflict: %v", err) }
+
+
 	one, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket, first.WorldInstanceID)
 	if err != nil { t.Fatalf("consume first websocket ticket: %v", err) }
 	two, err := store.ConsumeWorldSessionTicket(ctx, second.WSTicket, second.WorldInstanceID)

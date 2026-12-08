@@ -47,7 +47,6 @@ type RuntimeStore interface {
 	EnterWorld(context.Context, string, string, EnterWorldInput) (EnterWorldResult, error)
 	ConsumeWorldSessionTicket(context.Context, string, string) (PresencePrincipal, error)
 	RenewWorldSession(context.Context, PresencePrincipal) error
-	LeaveWorldSession(context.Context, string, string) error
 }
 
 var (
@@ -59,6 +58,8 @@ var (
 
 func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in EnterWorldInput) (EnterWorldResult, error) {
 	if _, err := s.Get(ctx, userID, worldID); err != nil { return EnterWorldResult{}, ErrRuntimeAccess }
+	access, err := s.GetScenePackageAccess(ctx, userID, worldID, in.ScenePackageID)
+	if err != nil || !access.Allowed { return EnterWorldResult{}, ErrRuntimeAccess }
 	access, err := s.GetScenePackageAccess(ctx, userID, worldID, in.ScenePackageID)
 	if err != nil || !access.Allowed { return EnterWorldResult{}, ErrRuntimeAccess }
 	in.RoomKey = strings.TrimSpace(in.RoomKey)
@@ -105,6 +106,7 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 			status = CASE WHEN world_instances.status = 'sleeping' THEN 'running' ELSE world_instances.status END
 		RETURNING id::text, runtime_epoch`, worldID, in.ScenePackageID, in.RoomKey).Scan(&instanceID, &epoch)
 	if err != nil { return EnterWorldResult{}, fmt.Errorf("resolve world instance: %w", err) }
+	if _, err := tx.ExecContext(ctx, `INSERT INTO world_instance_audio_state(instance_id) VALUES($1) ON CONFLICT (instance_id) DO NOTHING`, instanceID); err != nil { return EnterWorldResult{}, fmt.Errorf("initialize room audio state: %w", err) }
 
 	var sessionID string
 	err = tx.QueryRowContext(ctx, `
@@ -129,36 +131,6 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 		WSTicket: ticket, WSTicketExpiresAt: expiresAt,
 		RealtimePath: "/api/v1/instances/" + instanceID + "/realtime",
 	}, nil
-}
-
-func (s SQLStore) LeaveWorldSession(ctx context.Context, sessionID, userID string) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil { return fmt.Errorf("begin world session leave: %w", err) }
-	defer tx.Rollback()
-
-	result, err := tx.ExecContext(ctx, `
-		UPDATE world_sessions
-		SET status = 'left', last_seen_at = now()
-		WHERE id = $1 AND user_id = $2 AND status IN ('active', 'suspended')`,
-		sessionID, userID)
-	if err != nil { return fmt.Errorf("leave world session: %w", err) }
-	rows, err := result.RowsAffected()
-	if err != nil { return fmt.Errorf("check world session leave: %w", err) }
-	if rows == 0 {
-		var owned bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM world_sessions WHERE id = $1 AND user_id = $2)`, sessionID, userID).Scan(&owned); err != nil {
-			return fmt.Errorf("check world session ownership: %w", err)
-		}
-		if !owned { return ErrRuntimeAccess }
-		// Leaving an already closed session is idempotent.
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE world_session_tickets SET revoked_at = now()
-		WHERE session_id = $1 AND consumed_at IS NULL AND revoked_at IS NULL`, sessionID); err != nil {
-		return fmt.Errorf("revoke outstanding world tickets: %w", err)
-	}
-	if err := tx.Commit(); err != nil { return fmt.Errorf("commit world session leave: %w", err) }
-	return nil
 }
 
 func (s SQLStore) RenewWorldSession(ctx context.Context, principal PresencePrincipal) error {
@@ -192,20 +164,12 @@ func (s SQLStore) ConsumeWorldSessionTicket(ctx context.Context, token, expected
 		&p.WorldInstanceID, &p.SessionID, &p.UserID)
 	if errors.Is(err, sql.ErrNoRows) { return PresencePrincipal{}, ErrRuntimeTicket }
 	if err != nil { return PresencePrincipal{}, fmt.Errorf("consume websocket ticket: %w", err) }
-	renewed, err := tx.ExecContext(ctx, `UPDATE world_sessions SET last_seen_at = now(),
+	if _, err := tx.ExecContext(ctx, `UPDATE world_sessions SET last_seen_at = now(),
 		lease_expires_at = now() + interval '90 seconds'
 		WHERE id = $1 AND instance_id = $2 AND user_id = $3
 		  AND status = 'active' AND lease_expires_at > now()`,
-		p.SessionID, p.WorldInstanceID, p.UserID)
-	if err != nil {
+		p.SessionID, p.WorldInstanceID, p.UserID); err != nil {
 		return PresencePrincipal{}, fmt.Errorf("renew world session: %w", err)
-	}
-	rows, err := renewed.RowsAffected()
-	if err != nil {
-		return PresencePrincipal{}, fmt.Errorf("check world session renewal: %w", err)
-	}
-	if rows != 1 {
-		return PresencePrincipal{}, ErrRuntimeTicket
 	}
 	if err := tx.Commit(); err != nil { return PresencePrincipal{}, err }
 	return p, nil
@@ -281,6 +245,7 @@ func validateAvatarState(in AvatarStateInput, principal PresencePrincipal, lastS
 		dy := in.Position[1] - lastPosition[1]
 		dz := in.Position[2] - lastPosition[2]
 		distance := math.Sqrt(dx*dx + dy*dy + dz*dz)
+		if elapsed > 0.25 { elapsed = 0.25 }
 		if distance > maxAvatarSpeed*elapsed+avatarMoveAllowance {
 			return PresenceEvent{}, false
 		}
@@ -365,19 +330,6 @@ func (h *PresenceHub) leave(c *presenceClient) {
 	}
 }
 
-func (h *PresenceHub) disconnectSession(sessionID string) {
-	h.mu.Lock()
-	var client *presenceClient
-	for _, members := range h.instances {
-		if candidate := members[sessionID]; candidate != nil {
-			client = candidate
-			break
-		}
-	}
-	h.mu.Unlock()
-	if client != nil { _ = client.conn.Close() }
-}
-
 func (h *PresenceHub) publish(event PresenceEvent) { h.broadcast(event) }
 
 func (h *PresenceHub) publishAvatarState(event PresenceEvent) {
@@ -404,39 +356,12 @@ func (h *PresenceHub) broadcast(event PresenceEvent) {
 
 type RuntimeHandler struct {
 	Store RuntimeStore
+	Audio RoomAudioStore
 	Hub *PresenceHub
 	Upgrader websocket.Upgrader
 }
 
 func (h RuntimeHandler) Register(mux *http.ServeMux, auth identity.Authenticator) {
-	mux.Handle("POST /api/v1/worlds/{worldID}/enter", auth.Middleware(http.HandlerFunc(h.enter)))
-	mux.Handle("DELETE /api/v1/world-sessions/{sessionID}", auth.Middleware(http.HandlerFunc(h.leaveSession)))
-	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", h.realtime)
-}
-
-func (h RuntimeHandler) leaveSession(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.PathValue("sessionID")
-	if !uuidPattern.MatchString(sessionID) {
-		writeError(w, http.StatusBadRequest, "invalid_session_id", "sessionID must be a UUID")
-		return
-	}
-	principal, ok := identity.FromContext(r.Context())
-	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
-		return
-	}
-	if err := h.Store.LeaveWorldSession(r.Context(), sessionID, principal.UserID); err != nil {
-		if errors.Is(err, ErrRuntimeAccess) {
-			writeError(w, http.StatusNotFound, "session_not_found", "world session was not found")
-		} else {
-			writeError(w, http.StatusInternalServerError, "runtime_leave_failed", "could not leave world")
-		}
-		return
-	}
-	if h.Hub != nil { h.Hub.disconnectSession(sessionID) }
-	w.WriteHeader(http.StatusNoContent)
-}
-
 	mux.Handle("POST /api/v1/worlds/{worldID}/enter", auth.Middleware(http.HandlerFunc(h.enter)))
 	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", h.realtime)
 }
@@ -485,7 +410,13 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 	client := &presenceClient{principal:principal, conn:conn}
 	h.Hub.join(client)
 	defer func(){ h.Hub.leave(client); _ = conn.Close() }()
-	conn.SetReadLimit(1024)
+	if h.Audio != nil {
+		state, audioErr := h.Audio.GetRoomAudioState(r.Context(), principal.UserID, instanceID)
+		if audioErr != nil { _ = conn.Close(); return }
+		payload, _ := json.Marshal(state)
+		_ = client.send(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"room.audio.state", WorldInstanceID:instanceID, SessionID:principal.SessionID, UserID:principal.UserID, Revision:state.Revision, Payload:payload, At:state.UpdatedAt})
+	}
+	conn.SetReadLimit(4096)
 	_ = conn.SetReadDeadline(time.Now().Add(90*time.Second))
 	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(90*time.Second)) })
 	var lastSequence uint64
@@ -502,6 +433,16 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := json.Unmarshal(message, &envelope); err != nil { continue }
 		if envelope.ProtocolVersion != runtimeProtocolVersion { continue }
+		if envelope.Type == "room.audio.set" {
+			if h.Audio == nil { continue }
+			var input RoomAudioInput
+			if err := json.Unmarshal(message, &input); err != nil { continue }
+			mutation, setErr := h.Audio.SetRoomAudioState(r.Context(), principal.UserID, instanceID, input)
+			if setErr != nil { payload, _ := json.Marshal(map[string]string{"code":roomAudioErrorCode(setErr)}); _ = client.send(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"command.rejected", WorldInstanceID:instanceID, SessionID:principal.SessionID, UserID:principal.UserID, Payload:payload, At:time.Now().UTC()}); continue }
+			payload, _ := json.Marshal(mutation.State)
+			h.Hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"room.audio.state", WorldInstanceID:instanceID, SessionID:principal.SessionID, UserID:principal.UserID, Sequence:mutation.Sequence, Revision:mutation.State.Revision, Payload:payload, At:mutation.State.UpdatedAt})
+			continue
+		}
 		if envelope.Type == "session.heartbeat" {
 			if err := h.Store.RenewWorldSession(r.Context(), principal); err != nil { return }
 			_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))

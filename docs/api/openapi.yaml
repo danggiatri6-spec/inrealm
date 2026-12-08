@@ -896,6 +896,147 @@ paths:
           description: Caller is not the world owner
         "500":
           description: Mapping could not be persisted
+  /api/v1/worlds/{worldID}/enter:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Enter a world and resolve the shared room instance
+      description: Requires current world and scene-package access. Returns a single-use WebSocket ticket bound to the user, session, instance and protocol version.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scene_package_id, protocol_version]
+              properties:
+                scene_package_id:
+                  type: string
+                  format: uuid
+                room_key:
+                  type: string
+                  default: main
+                  pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
+                client_build:
+                  type: string
+                  maxLength: 100
+                protocol_version:
+                  type: integer
+                  const: 1
+      responses:
+        "201":
+          description: Shared room resolved and one-time realtime ticket issued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [world_instance_id, session_id, runtime_epoch, ws_ticket, ws_ticket_expires_at, realtime_path]
+                properties:
+                  world_instance_id:
+                    type: string
+                    format: uuid
+                  session_id:
+                    type: string
+                    format: uuid
+                  runtime_epoch:
+                    type: integer
+                    format: int64
+                  ws_ticket:
+                    type: string
+                  ws_ticket_expires_at:
+                    type: string
+                    format: date-time
+                  realtime_path:
+                    type: string
+        "400":
+          description: Invalid request or unsupported protocol
+        "403":
+          description: World or scene access denied
+  /api/v1/instances/{instanceID}/audio-state:
+    parameters:
+      - in: path
+        name: instanceID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Read shared room audio state
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Current room audio state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoomAudioState"
+        "403":
+          description: Active world session required
+    put:
+      summary: Replace shared room audio state (world owner or admin only)
+      description: Uses expected_revision optimistic concurrency. The state is committed before the room.audio.state WebSocket broadcast. InRealm never fetches or proxies audio_url.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision, audio_url, playing, seek_ms, volume]
+              properties:
+                expected_revision:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                audio_url:
+                  type: string
+                  maxLength: 2048
+                  description: Empty for silence, otherwise absolute HTTPS media URL without credentials or fragment.
+                playing:
+                  type: boolean
+                seek_ms:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  maximum: 604800000
+                volume:
+                  type: number
+                  minimum: 0
+                  maximum: 1
+      responses:
+        "200":
+          description: State committed and broadcast
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, sequence]
+                properties:
+                  state:
+                    $ref: "#/components/schemas/RoomAudioState"
+                  sequence:
+                    type: integer
+                    format: int64
+        "400":
+          description: Invalid room audio state
+        "403":
+          description: World owner or admin with active session required
+        "409":
+          description: expected_revision is stale
   /api/v1/worlds/{worldID}/members:
     parameters:
       - in: path
@@ -1058,6 +1199,33 @@ components:
         created_at:
           type: string
           format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    RoomAudioState:
+      type: object
+      required: [audio_url, playing, seek_ms, volume, revision, updated_at]
+      properties:
+        audio_url:
+          type: string
+          maxLength: 2048
+        playing:
+          type: boolean
+        seek_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        volume:
+          type: number
+          minimum: 0
+          maximum: 1
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        updated_by_user_id:
+          type: string
+          format: uuid
         updated_at:
           type: string
           format: date-time
