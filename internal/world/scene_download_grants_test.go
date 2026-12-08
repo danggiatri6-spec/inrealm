@@ -22,7 +22,7 @@ type grantTestStore struct {
 	accessErr error
 	info ScenePackageDownloadInfo
 	infoErr error
-	recorded []SceneDownloadGrantClaims
+	recorded *[]SceneDownloadGrantClaims
 	recordErr error
 	active bool
 	activeErr error
@@ -42,9 +42,9 @@ func (f grantTestStore) GetScenePackageDownloadInfo(context.Context, string, str
 	return f.info, f.infoErr
 }
 
-func (f *grantTestStore) RecordSceneDownloadGrant(_ context.Context, claims SceneDownloadGrantClaims) error {
+func (f grantTestStore) RecordSceneDownloadGrant(_ context.Context, claims SceneDownloadGrantClaims) error {
 	if f.recordErr != nil { return f.recordErr }
-	f.recorded = append(f.recorded, claims)
+	if f.recorded != nil { *f.recorded = append(*f.recorded, claims) }
 	return nil
 }
 
@@ -76,7 +76,9 @@ func TestSceneDownloadGrantIssuesPackageScopedShortLivedToken(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	signer, err := NewSceneGrantSigner(privateKey)
 	if err != nil { t.Fatal(err) }
+	var recorded []SceneDownloadGrantClaims
 	store := grantTestStore{
+		recorded:&recorded,
 		visible:true,
 		access:ScenePackageAccess{Allowed:true, Reason:"entitled"},
 		info:ScenePackageDownloadInfo{
@@ -84,7 +86,7 @@ func TestSceneDownloadGrantIssuesPackageScopedShortLivedToken(t *testing.T) {
 			Version:"1.2.0", ManifestSHA256:strings.Repeat("a", 64),
 		},
 	}
-	rec := grantTestRequest(grantTestHandler(store, &store, signer))
+	rec := grantTestRequest(grantTestHandler(store, store, signer))
 	if rec.Code != http.StatusCreated { t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String()) }
 	if rec.Header().Get("Cache-Control") != "no-store" { t.Fatalf("grant response must not be cached: %v", rec.Header()) }
 	if strings.Contains(rec.Body.String(), "manifest_url") || strings.Contains(rec.Body.String(), "origin.example") {
@@ -102,8 +104,8 @@ func TestSceneDownloadGrantIssuesPackageScopedShortLivedToken(t *testing.T) {
 	if claims.ExpiresAt-claims.IssuedAt != int64(sceneGrantTTL.Seconds()) {
 		t.Fatalf("grant TTL is not bounded to five minutes: %#v", claims)
 	}
-	if len(store.recorded) != 1 || store.recorded[0].TokenID != claims.TokenID {
-		t.Fatalf("issued token ID was not registered before response: %#v", store.recorded)
+	if len(recorded) != 1 || recorded[0].TokenID != claims.TokenID {
+		t.Fatalf("issued token ID was not registered before response: %#v", recorded)
 	}
 }
 
