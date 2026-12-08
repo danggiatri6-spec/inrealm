@@ -160,7 +160,7 @@ func (r TerrainReplication) PersistTerrainChunkUpdated(
 	}
 
 	payload, err := json.Marshal(terrainChunkUpdatedPayload{
-		WorldID: chunk.WorldID,
+		WorldID: worldID,
 		ChunkX: chunkX,
 		ChunkY: chunkY,
 		TerrainVersion: version,
@@ -204,7 +204,7 @@ func (r TerrainReplication) PersistTerrainChunkUpdated(
 				Type: "terrain.chunk.updated",
 				WorldInstanceID: event.instanceID,
 				Sequence: event.sequence,
-				Revision: int64(chunk.Version),
+				Revision: int64(version),
 				Payload: json.RawMessage(payload),
 				At: time.Now().UTC(),
 			})
