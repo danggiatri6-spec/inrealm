@@ -2,8 +2,10 @@ package world
 
 import (
 	"context"
-	"errors"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -95,6 +97,13 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 	if err != nil { t.Fatalf("read latest runtime snapshot: %v", err) }
 	if loadedSnapshot.ID != snapshot.ID || loadedSnapshot.PayloadSHA256 != snapshot.PayloadSHA256 {
 		t.Fatalf("loaded snapshot differs from created snapshot: %+v", loadedSnapshot)
+	}
+	wirePayload, err := json.Marshal(loadedSnapshot.SnapshotPayload)
+	if err != nil { t.Fatalf("marshal compact snapshot wire payload: %v", err) }
+	wireSum := sha256.Sum256(wirePayload)
+	if loadedSnapshot.PayloadSHA256Wire == "" ||
+		loadedSnapshot.PayloadSHA256Wire != hex.EncodeToString(wireSum[:]) {
+		t.Fatalf("wire checksum mismatch: got=%q want=%q", loadedSnapshot.PayloadSHA256Wire, hex.EncodeToString(wireSum[:]))
 	}
 
 	// The scheduled path only writes a checkpoint after the configured event
