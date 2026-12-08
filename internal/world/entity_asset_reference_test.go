@@ -44,6 +44,7 @@ func TestValidateEntityComponents(t *testing.T) {
 	}{
 		{name:"primitive defaults to box", entityType:"primitive", components:`{}`},
 		{name:"primitive supported shape", entityType:"primitive", components:`{"primitive_shape":"torus"}`},
+		{name:"legacy cube shape", entityType:"primitive", components:`{"shape":"cube"}`},
 		{name:"primitive unsupported shape", entityType:"primitive", components:`{"primitive_shape":"mesh"}`, wantErr:true},
 		{name:"gltf package asset", entityType:"gltf_instance", components:`{"asset_uri":"inrealm://worlds/11111111-1111-4111-8111-111111111111/packages/22222222-2222-4222-8222-222222222222/v1/assets/chair.glb"}`},
 		{name:"gltf missing asset", entityType:"gltf_instance", components:`{}`, wantErr:true},
