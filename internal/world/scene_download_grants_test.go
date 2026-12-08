@@ -1,0 +1,133 @@
+package world
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/danggiatri6-spec/inrealm/internal/identity"
+)
+
+const grantTestPackageID = "323e4567-e89b-42d3-a456-426614174000"
+
+type grantTestStore struct {
+	visible bool
+	access ScenePackageAccess
+	accessErr error
+	info ScenePackageDownloadInfo
+	infoErr error
+}
+
+func (f grantTestStore) Create(context.Context, string, CreateInput) (World, error) { return World{}, nil }
+func (f grantTestStore) Get(context.Context, string, string) (World, error) {
+	if !f.visible { return World{}, ErrNotFound }
+	return World{ID:sceneTestWorldID, State:StateActive}, nil
+}
+func (f grantTestStore) List(context.Context, string) ([]World, error) { return nil, nil }
+func (f grantTestStore) Update(context.Context, string, string, UpdateInput) (World, error) { return World{}, nil }
+func (f grantTestStore) GetScenePackageAccess(context.Context, string, string, string) (ScenePackageAccess, error) {
+	return f.access, f.accessErr
+}
+func (f grantTestStore) GetScenePackageDownloadInfo(context.Context, string, string) (ScenePackageDownloadInfo, error) {
+	return f.info, f.infoErr
+}
+
+func grantTestHandler(worlds Store, packages SceneDownloadPackageStore, signer *SceneGrantSigner) http.Handler {
+	mux := http.NewServeMux()
+	SceneDownloadGrantHandler{
+		Worlds:worlds, Packages:packages, Signer:signer,
+		Now:func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) },
+	}.Register(mux, identity.Authenticator{Resolver:identity.DevHeaderResolver{}})
+	return mux
+}
+
+func grantTestRequest(handler http.Handler) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost,
+		"/api/v1/worlds/"+sceneTestWorldID+"/scenes/"+grantTestPackageID+"/download-grants", nil)
+	req.Header.Set("X-InRealm-Dev-User-ID", sceneTestUserID)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestSceneDownloadGrantIssuesPackageScopedShortLivedToken(t *testing.T) {
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil { t.Fatal(err) }
+	signer, err := NewSceneGrantSigner(privateKey)
+	if err != nil { t.Fatal(err) }
+	store := grantTestStore{
+		visible:true,
+		access:ScenePackageAccess{Allowed:true, Reason:"entitled"},
+		info:ScenePackageDownloadInfo{
+			ID:grantTestPackageID, WorldID:sceneTestWorldID, SceneID:"starter_forest",
+			Version:"1.2.0", ManifestSHA256:strings.Repeat("a", 64),
+		},
+	}
+	rec := grantTestRequest(grantTestHandler(store, store, signer))
+	if rec.Code != http.StatusCreated { t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String()) }
+	if rec.Header().Get("Cache-Control") != "no-store" { t.Fatalf("grant response must not be cached: %v", rec.Header()) }
+	if strings.Contains(rec.Body.String(), "manifest_url") || strings.Contains(rec.Body.String(), "origin.example") {
+		t.Fatalf("grant response leaked an origin URL: %s", rec.Body.String())
+	}
+	var response sceneDownloadGrantResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil { t.Fatal(err) }
+	claims, err := VerifySceneDownloadGrant(response.Token, publicKey, time.Date(2026, 12, 8, 12, 1, 0, 0, time.UTC))
+	if err != nil { t.Fatalf("issued grant did not verify: %v", err) }
+	if claims.Subject != sceneTestUserID || claims.WorldID != sceneTestWorldID ||
+		claims.PackageID != grantTestPackageID || claims.SceneID != "starter_forest" ||
+		claims.Version != "1.2.0" || claims.ManifestSHA256 != strings.Repeat("a", 64) {
+		t.Fatalf("grant claims do not match requested package: %#v", claims)
+	}
+	if claims.ExpiresAt-claims.IssuedAt != int64(sceneGrantTTL.Seconds()) {
+		t.Fatalf("grant TTL is not bounded to five minutes: %#v", claims)
+	}
+}
+
+func TestSceneDownloadGrantRejectsUnauthorizedOrUnavailableRequests(t *testing.T) {
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil { t.Fatal(err) }
+	signer, err := NewSceneGrantSigner(privateKey)
+	if err != nil { t.Fatal(err) }
+	base := grantTestStore{visible:true, access:ScenePackageAccess{Allowed:true},
+		info:ScenePackageDownloadInfo{ID:grantTestPackageID, WorldID:sceneTestWorldID,
+			SceneID:"forest", Version:"1", ManifestSHA256:strings.Repeat("b", 64)}}
+	tests := []struct{name string; worlds Store; packages SceneDownloadPackageStore; signer *SceneGrantSigner; want int}{
+		{"world not visible", grantTestStore{visible:false}, base, signer, http.StatusNotFound},
+		{"entitlement required", base, grantTestStore{visible:true, access:ScenePackageAccess{Allowed:false}}, signer, http.StatusForbidden},
+		{"package unavailable", base, grantTestStore{visible:true, access:ScenePackageAccess{Allowed:true}, infoErr:ErrNotFound}, signer, http.StatusNotFound},
+		{"signing key absent", base, base, nil, http.StatusServiceUnavailable},
+	}
+	for _, tc := range tests { t.Run(tc.name, func(t *testing.T) {
+		rec := grantTestRequest(grantTestHandler(tc.worlds, tc.packages, tc.signer))
+		if rec.Code != tc.want { t.Fatalf("expected %d, got %d: %s", tc.want, rec.Code, rec.Body.String()) }
+	}) }
+	_ = publicKey
+}
+
+func TestVerifySceneDownloadGrantRejectsTamperingExpiryAndWrongAudience(t *testing.T) {
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil { t.Fatal(err) }
+	signer, err := NewSceneGrantSigner(privateKey)
+	if err != nil { t.Fatal(err) }
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	claims := SceneDownloadGrantClaims{
+		Issuer:sceneGrantIssuer, Audience:sceneGrantAudience, Subject:sceneTestUserID,
+		WorldID:sceneTestWorldID, PackageID:grantTestPackageID, SceneID:"forest",
+		Version:"1.0", ManifestSHA256:strings.Repeat("c", 64), Scope:sceneGrantScope,
+		TokenID:"random-token-id", IssuedAt:now.Unix(), ExpiresAt:now.Add(sceneGrantTTL).Unix(),
+	}
+	token, err := signer.Sign(claims)
+	if err != nil { t.Fatal(err) }
+	if _, err := VerifySceneDownloadGrant(token+"x", publicKey, now); err == nil { t.Fatal("tampered signature accepted") }
+	if _, err := VerifySceneDownloadGrant(token, publicKey, now.Add(sceneGrantTTL+time.Second)); err == nil { t.Fatal("expired grant accepted") }
+	claims.Audience = "other-origin"
+	wrongAudienceToken, err := signer.Sign(claims)
+	if err != nil { t.Fatal(err) }
+	if _, err := VerifySceneDownloadGrant(wrongAudienceToken, publicKey, now); err == nil { t.Fatal("wrong audience accepted") }
+}
