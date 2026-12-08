@@ -17,6 +17,8 @@ func (s *testTicketStore) EnterWorld(context.Context,string,string,EnterWorldInp
 func (s *testTicketStore) ConsumeWorldSessionTicket(_ context.Context, ticket string)(PresencePrincipal,error){
 	p,ok:=s.tickets[ticket]; if !ok { return PresencePrincipal{},ErrRuntimeTicket }; delete(s.tickets,ticket); return p,nil
 }
+func (s *testTicketStore) RenewWorldSession(context.Context, string) error { return nil }
+
 
 func readPresence(t *testing.T, conn *websocket.Conn) PresenceEvent {
 	t.Helper()
@@ -179,5 +181,34 @@ func TestAvatarStateBroadcastValidationAndJoinSnapshot(t *testing.T) {
 		if len(payload.Position) != 3 || payload.Position[0] != 0.5 || payload.MotionState != "walk" {
 			t.Fatalf("%s received unexpected movement payload: %+v", name, payload)
 		}
+	}
+}
+
+
+func TestRealtimeHeartbeatRenewsSessionLease(t *testing.T) {
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	store := &testTicketStore{tickets: map[string]PresencePrincipal{
+		"ticket-a": {WorldInstanceID: instanceID, SessionID: "session-a", UserID: "user-a"},
+	}}
+	handler := RuntimeHandler{Store: store, Hub: NewPresenceHub()}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", handler.realtime)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/v1/instances/" + instanceID + "/realtime"
+	header := http.Header{"Authorization": []string{"Bearer ticket-a"}}
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, header)
+	if err != nil {
+		if resp != nil { t.Fatalf("dial websocket: %v (HTTP %d)", err, resp.StatusCode) }
+		t.Fatalf("dial websocket: %v", err)
+	}
+	defer conn.Close()
+	_ = readPresence(t, conn)
+	if err := conn.WriteJSON(map[string]any{"protocol_version": runtimeProtocolVersion, "type": "session.heartbeat"}); err != nil {
+		t.Fatalf("send session heartbeat: %v", err)
+	}
+	ack := readPresence(t, conn)
+	if ack.Type != "session.heartbeat.ack" || ack.SessionID != "session-a" || ack.UserID != "user-a" {
+		t.Fatalf("unexpected session heartbeat acknowledgement: %+v", ack)
 	}
 }
