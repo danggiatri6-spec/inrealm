@@ -93,7 +93,12 @@ func (f *PostgresRuntimeTransientFanout) Run(ctx context.Context) error {
 }
 
 func (f *PostgresRuntimeTransientFanout) listen(ctx context.Context, onReady func()) error {
-	conn, err := pgx.Connect(ctx, f.DSN)
+	config, err := pgx.ParseConfig(f.DSN)
+	if err != nil {
+		return fmt.Errorf("parse runtime transient listener config: %w", err)
+	}
+	config.RuntimeParams["application_name"] = "inrealm-transient-" + f.NodeID
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return fmt.Errorf("connect runtime transient listener: %w", err)
 	}
