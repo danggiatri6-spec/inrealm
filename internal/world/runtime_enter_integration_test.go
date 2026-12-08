@@ -61,7 +61,7 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	if one.WorldInstanceID != two.WorldInstanceID || one.UserID != ownerID || two.UserID != visitorID {
 		t.Fatalf("ticket identities do not match shared instance: first=%+v second=%+v", one, two)
 	}
-	if _, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket); err == nil {
+	if _, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket, first.WorldInstanceID); err == nil {
 		t.Fatal("websocket ticket must be single-use")
 	}
 
