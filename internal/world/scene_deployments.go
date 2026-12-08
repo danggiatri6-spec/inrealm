@@ -82,6 +82,7 @@ type SceneDeploymentStore interface {
 type SQLSceneDeploymentStore struct { DB *sql.DB }
 
 const sceneDeploymentColumns = "id::text, owner_user_id::text, target_world_id::text, source_world_id::text, source_package_id::text, name, skybox_id::text, room_key, grid_id, region_id::text, region_handle, min_x, min_y, min_z, max_x, max_y, max_z, status, revision, created_at, updated_at"
+const sceneDeploymentColumnsD = "d.id::text, d.owner_user_id::text, d.target_world_id::text, d.source_world_id::text, d.source_package_id::text, d.name, d.skybox_id::text, d.room_key, d.grid_id, d.region_id::text, d.region_handle, d.min_x, d.min_y, d.min_z, d.max_x, d.max_y, d.max_z, d.status, d.revision, d.created_at, d.updated_at"
 
 func scanSceneDeployment(row interface{ Scan(...any) error }) (SceneDeployment, error) {
 	var item SceneDeployment
@@ -187,7 +188,7 @@ func (s SQLSceneDeploymentStore) ResolveSceneDeployment(ctx context.Context, use
 		math.IsNaN(position.Y) || math.IsInf(position.Y,0) || math.IsNaN(position.Z) || math.IsInf(position.Z,0) {
 		return SceneDeployment{}, ErrInvalidSceneDeployment
 	}
-	query := "SELECT " + sceneDeploymentColumns + " FROM scene_deployments d " +
+	query := "SELECT " + sceneDeploymentColumnsD + " FROM scene_deployments d " +
 		"JOIN worlds target ON target.id=d.target_world_id AND target.lifecycle_state='active' " +
 		"JOIN world_scene_packages p ON p.id=d.source_package_id AND p.world_id=d.source_world_id AND p.status='published' " +
 		"JOIN worlds source ON source.id=d.source_world_id AND source.lifecycle_state='active' " +
