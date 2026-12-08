@@ -2,7 +2,6 @@ package world
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 )
 
@@ -81,8 +80,3 @@ func (s SQLStore) RuntimeEventRetentionWatermarks(ctx context.Context) ([]Runtim
 	}
 	return result, nil
 }
-
-// Compile-time assertion keeps the diagnostic tied to the production SQL store.
-var _ interface {
-	RuntimeEventRetentionWatermarks(context.Context) ([]RuntimeEventRetentionWatermark, error)
-} = SQLStore{DB: (*sql.DB)(nil)}
