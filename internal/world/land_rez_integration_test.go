@@ -52,6 +52,7 @@ func TestSQLLandStoreRezEnforcesParcelOwnerAndRegionBudgets(t *testing.T) {
 	input:=RezLandLinksetInput{RegionX:0,RegionY:0,CellX:1,CellY:1,PrimCount:2}
 	result,err:=landStore.RezLandLinkset(ctx,ownerID,entry.WorldInstanceID,input)
 	if err!=nil { t.Fatalf("rez within capacity: %v",err) }
+	if result.EntityID=="" { t.Fatal("rez must create a Viewer-visible runtime entity") }
 	if result.LandImpact!=2 || result.ParcelUsedLandImpact!=2 || result.RegionUsedLandImpact!=2 || result.ParcelCapacity!=2 {
 		t.Fatalf("unexpected quota result: %+v",result)
 	}
@@ -83,6 +84,11 @@ func TestSQLLandStoreRezEnforcesParcelOwnerAndRegionBudgets(t *testing.T) {
 	deleted,err:=landStore.DeleteLandLinkset(ctx,ownerID,entry.WorldInstanceID,linksetID,DeleteLandLinksetInput{BaseRevision:linksetRevision})
 	if err!=nil { t.Fatalf("delete linkset: %v",err) }
 	if deleted.ReleasedLandImpact!=2 || deleted.ParcelUsedLandImpact!=0 { t.Fatalf("unexpected LI release: %+v",deleted) }
+	var entityDeleted bool
+	if err:=db.QueryRowContext(ctx,"SELECT deleted_at IS NOT NULL FROM world_entities WHERE id=$1",result.EntityID).Scan(&entityDeleted);err!=nil {
+		t.Fatalf("read linked entity deletion: %v",err)
+	}
+	if !entityDeleted { t.Fatal("deleting a linkset must soft-delete its linked runtime entity") }
 	var cached int64
 	if err:=db.QueryRowContext(ctx,"SELECT used_land_impact FROM world_land_parcels WHERE id=$1",region.Parcels[0].ID).Scan(&cached);err!=nil {
 		t.Fatalf("read parcel cache: %v",err)
