@@ -774,8 +774,12 @@ components:
     PublishScenePackage:
       type: object
       additionalProperties: false
-      required: [scene_id, version, name, manifest_url, manifest_sha256]
+      required: [scene_id, version, name, manifest_sha256]
       properties:
+        package_id:
+          type: string
+          format: uuid
+          description: Optional caller-generated UUID. Supply this when staging package bytes first so the storage path and catalog record share the same immutable package ID.
         scene_id:
           type: string
           pattern: "^[a-z0-9][a-z0-9_-]{0,95}$"
