@@ -81,6 +81,17 @@ func TestSQLRuntimeLeaseAcquireRenewTakeoverAndFence(t *testing.T) {
 		t.Fatalf("renewal must retain epoch and extend expiry: first=%+v renewed=%+v", first, renewed)
 	}
 
+	guardTx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin active lease guard transaction: %v", err)
+	}
+	if err := checkRuntimeLease(ctx, guardTx, renewed); err != nil {
+		t.Fatalf("current owner lease guard should pass: %v", err)
+	}
+	if err := guardTx.Rollback(); err != nil {
+		t.Fatalf("rollback active lease guard transaction: %v", err)
+	}
+
 	if _, err := db.ExecContext(ctx, `
 		UPDATE world_instances SET runtime_lease_expires_at=now()-interval '1 second'
 		WHERE id=$1 AND runtime_owner_id=$2 AND runtime_epoch=$3
@@ -96,6 +107,29 @@ func TestSQLRuntimeLeaseAcquireRenewTakeoverAndFence(t *testing.T) {
 	}
 	if _, err := store.RenewRuntimeLease(ctx, first, ttl); !errors.Is(err, ErrRuntimeLeaseLost) {
 		t.Fatalf("stale owner must not renew after takeover: %v", err)
+	}
+
+	staleTx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin stale lease guard transaction: %v", err)
+	}
+	if err := checkRuntimeLease(ctx, staleTx, first); !errors.Is(err, ErrRuntimeLeaseLost) {
+		_ = staleTx.Rollback()
+		t.Fatalf("stale owner must be fenced from authoritative writes: %v", err)
+	}
+	if err := staleTx.Rollback(); err != nil {
+		t.Fatalf("rollback stale lease guard transaction: %v", err)
+	}
+	currentTx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin successor lease guard transaction: %v", err)
+	}
+	if err := checkRuntimeLease(ctx, currentTx, second); err != nil {
+		_ = currentTx.Rollback()
+		t.Fatalf("successor owner lease guard should pass: %v", err)
+	}
+	if err := currentTx.Rollback(); err != nil {
+		t.Fatalf("rollback successor lease guard transaction: %v", err)
 	}
 	if err := store.ReleaseRuntimeLease(ctx, first); !errors.Is(err, ErrRuntimeLeaseLost) {
 		t.Fatalf("stale owner must not release new owner's lease: %v", err)
