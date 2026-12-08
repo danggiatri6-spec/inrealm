@@ -154,6 +154,29 @@ func (f *PostgresRuntimeTransientFanout) handleNotification(ctx context.Context,
 	return nil
 }
 
+// NotificationQueueUsage reports PostgreSQL's shared NOTIFY queue usage as
+// a fraction in [0, 1]. It is an instantaneous database-wide gauge, not a
+// per-node counter. Metrics adapters can sample it periodically and alert on
+// sustained growth; the method intentionally does not add a polling goroutine.
+func (f *PostgresRuntimeTransientFanout) NotificationQueueUsage(ctx context.Context) (float64, error) {
+	if f == nil {
+		return 0, errors.New("runtime transient fanout is not configured")
+	}
+	f.poolMu.RLock()
+	defer f.poolMu.RUnlock()
+	if f.pool == nil {
+		return 0, errors.New("runtime transient publisher is not ready")
+	}
+	var usage float64
+	if err := f.pool.QueryRow(ctx, "SELECT pg_notification_queue_usage()").Scan(&usage); err != nil {
+		return 0, fmt.Errorf("read PostgreSQL notification queue usage: %w", err)
+	}
+	if usage < 0 || usage > 1 {
+		return 0, fmt.Errorf("PostgreSQL notification queue usage out of range: %f", usage)
+	}
+	return usage, nil
+}
+
 func (f *PostgresRuntimeTransientFanout) Publish(ctx context.Context, event PresenceEvent) error {
 	return f.publishNotification(ctx, event, true)
 }
