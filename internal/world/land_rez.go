@@ -87,6 +87,18 @@ func (s SQLLandStore) RezLandLinkset(ctx context.Context, userID, instanceID str
 	})
 	if err != nil { return RezLandLinksetResult{}, err }
 
+	// Initialize a missing region through the same transactional bootstrap path
+	// used by the region snapshot API, then re-authorize against the live session
+	// inside the mutation transaction below.
+	var preflightWorldID string
+	if err := s.DB.QueryRowContext(ctx, "SELECT world_id::text FROM world_instances WHERE id=$1", instanceID).Scan(&preflightWorldID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) { return RezLandLinksetResult{}, ErrNotFound }
+		return RezLandLinksetResult{}, fmt.Errorf("resolve rez world: %w", err)
+	}
+	if _, err := s.GetLandRegion(ctx,userID,preflightWorldID,in.RegionX,in.RegionY); err != nil {
+		return RezLandLinksetResult{}, err
+	}
+
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil { return RezLandLinksetResult{}, fmt.Errorf("begin linkset rez: %w", err) }
 	defer tx.Rollback()
