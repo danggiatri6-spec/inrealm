@@ -29,6 +29,7 @@ type SkyboxBinding struct {
 	ID             string    `json:"id"`
 	SkyboxID       string    `json:"skybox_id"`
 	WorldID        string    `json:"world_id"`
+	CreatedByUserID string   `json:"created_by_user_id"`
 	ScenePackageID string    `json:"scene_package_id"`
 	RoomKey        string    `json:"room_key"`
 	GridID         string    `json:"grid_id"`
@@ -73,18 +74,19 @@ type SkyboxPosition struct {
 type SkyboxStore interface {
 	PutSkyboxBinding(ctx context.Context, actorID, worldID string, in PutSkyboxBindingInput) (SkyboxBinding, error)
 	DeleteSkyboxBinding(ctx context.Context, actorID, worldID, skyboxID string) error
+	ListMySkyboxBindings(ctx context.Context, userID string) ([]SkyboxBinding, error)
 	ResolveSkyboxBinding(ctx context.Context, userID string, position SkyboxPosition) (SkyboxBinding, error)
 }
 
 type SQLSkyboxStore struct { DB *sql.DB }
 
-const skyboxColumns = `id::text, skybox_id::text, world_id::text, scene_package_id::text,
+const skyboxColumns = `id::text, skybox_id::text, world_id::text, created_by_user_id::text, scene_package_id::text,
 	room_key, grid_id, region_id::text, region_handle, min_x, min_y, min_z,
 	max_x, max_y, max_z, revision, active, created_at, updated_at`
 
 func scanSkybox(row interface{ Scan(...any) error }) (SkyboxBinding, error) {
 	var item SkyboxBinding
-	err := row.Scan(&item.ID, &item.SkyboxID, &item.WorldID, &item.ScenePackageID,
+	err := row.Scan(&item.ID, &item.SkyboxID, &item.WorldID, &item.CreatedByUserID, &item.ScenePackageID,
 		&item.RoomKey, &item.GridID, &item.RegionID, &item.RegionHandle,
 		&item.MinX, &item.MinY, &item.MinZ, &item.MaxX, &item.MaxY, &item.MaxZ,
 		&item.Revision, &item.Active, &item.CreatedAt, &item.UpdatedAt)
@@ -117,8 +119,8 @@ func (s SQLSkyboxStore) PutSkyboxBinding(ctx context.Context, actorID, worldID s
 	item, err := scanSkybox(s.DB.QueryRowContext(ctx, `
 		INSERT INTO world_skybox_bindings
 			(skybox_id, world_id, scene_package_id, room_key, grid_id, region_id, region_handle,
-			 min_x, min_y, min_z, max_x, max_y, max_z)
-		SELECT $1, w.id, p.id, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+			 min_x, min_y, min_z, max_x, max_y, max_z, created_by_user_id)
+		SELECT $1, w.id, p.id, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
 		FROM worlds w
 		JOIN world_scene_packages p ON p.id = $3 AND p.world_id = w.id AND p.status = 'published'
 		WHERE w.id = $2 AND w.lifecycle_state = 'active'
@@ -126,6 +128,22 @@ func (s SQLSkyboxStore) PutSkyboxBinding(ctx context.Context, actorID, worldID s
 			SELECT 1 FROM world_memberships m
 			WHERE m.world_id = w.id AND m.user_id = $14
 			  AND m.membership_role IN ('owner', 'admin')
+		  ) OR EXISTS (
+			SELECT 1
+			FROM world_scene_entitlements e
+			LEFT JOIN world_subscriptions sub ON sub.id = e.subscription_id
+			WHERE e.user_id = $14 AND e.scene_package_id = p.id
+			  AND e.revoked_at IS NULL AND e.starts_at <= now()
+			  AND (e.expires_at IS NULL OR e.expires_at > now())
+			  AND (e.source_type <> 'subscription' OR (
+				sub.id IS NOT NULL AND sub.status IN ('active', 'trialing')
+				AND sub.current_period_start <= now() AND sub.current_period_end > now()
+				AND EXISTS (
+					SELECT 1 FROM world_plan_scene_packages mapping
+					WHERE mapping.world_id = sub.world_id AND mapping.plan_code = sub.plan_code
+					  AND mapping.scene_package_id = p.id
+				)
+			  ))
 		  ))
 		RETURNING `+skyboxColumns,
 		in.SkyboxID, worldID, in.ScenePackageID, in.RoomKey, in.GridID, in.RegionID,
@@ -164,7 +182,7 @@ func (s SQLSkyboxStore) DeleteSkyboxBinding(ctx context.Context, actorID, worldI
 		DELETE FROM world_skybox_bindings b
 		USING worlds w
 		WHERE b.world_id=w.id AND b.world_id=$1 AND b.skybox_id=$2
-		  AND (w.owner_user_id=$3 OR EXISTS (
+		  AND (b.created_by_user_id=$3 OR w.owner_user_id=$3 OR EXISTS (
 			SELECT 1 FROM world_memberships m WHERE m.world_id=w.id AND m.user_id=$3
 			  AND m.membership_role IN ('owner','admin')
 		  ))
@@ -185,6 +203,20 @@ func (s SQLSkyboxStore) DeleteSkyboxBinding(ctx context.Context, actorID, worldI
 	return ErrSkyboxNotFound
 }
 
+func (s SQLSkyboxStore) ListMySkyboxBindings(ctx context.Context, userID string) ([]SkyboxBinding, error) {
+	if s.DB == nil { return nil, errors.New("skybox database is not configured") }
+	rows, err := s.DB.QueryContext(ctx, "SELECT "+skyboxColumns+" FROM world_skybox_bindings WHERE created_by_user_id = $1 ORDER BY created_at DESC, id", userID)
+	if err != nil { return nil, fmt.Errorf("list user scene deployments: %w", err) }
+	defer rows.Close()
+	items := make([]SkyboxBinding, 0)
+	for rows.Next() {
+		item, scanErr := scanSkybox(rows)
+		if scanErr != nil { return nil, fmt.Errorf("scan user scene deployment: %w", scanErr) }
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil { return nil, fmt.Errorf("iterate user scene deployments: %w", err) }
+	return items, nil
+}
 func (s SQLSkyboxStore) ResolveSkyboxBinding(ctx context.Context, userID string, position SkyboxPosition) (SkyboxBinding, error) {
 	if s.DB == nil { return SkyboxBinding{}, errors.New("skybox database is not configured") }
 	rows, err := s.DB.QueryContext(ctx, `
@@ -229,6 +261,7 @@ func (h SkyboxHandler) Register(mux *http.ServeMux, auth identity.Authenticator)
 	mux.Handle("POST /api/v1/worlds/{worldID}/skyboxes", auth.Middleware(http.HandlerFunc(h.put)))
 	mux.Handle("DELETE /api/v1/worlds/{worldID}/skyboxes/{skyboxID}", auth.Middleware(http.HandlerFunc(h.remove)))
 	mux.Handle("GET /api/v1/skyboxes/resolve", auth.Middleware(http.HandlerFunc(h.resolve)))
+	mux.Handle("GET /api/v1/me/scene-deployments", auth.Middleware(http.HandlerFunc(h.listMine)))
 }
 
 func (h SkyboxHandler) put(w http.ResponseWriter, r *http.Request) {
@@ -266,6 +299,15 @@ func (h SkyboxHandler) remove(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (h SkyboxHandler) listMine(w http.ResponseWriter, r *http.Request) {
+	principal, _ := identity.FromContext(r.Context())
+	items, err := h.Store.ListMySkyboxBindings(r.Context(), principal.UserID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not list scene deployments")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
 func (h SkyboxHandler) resolve(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	gridID, regionID := strings.TrimSpace(q.Get("grid_id")), strings.TrimSpace(q.Get("region_id"))
