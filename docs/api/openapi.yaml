@@ -20,6 +20,67 @@ paths:
           description: PostgreSQL is ready
         "503":
           description: PostgreSQL is unavailable or not configured
+  /api/v1/auth/register:
+    post:
+      summary: Create an InRealm account with a username and password
+      description: Usernames are 3-32 ASCII letters, digits or underscores and are case-insensitive. Passwords must be 10-72 bytes. Passwords are stored as bcrypt hashes. The response is no-store and returns an opaque access/refresh token pair.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                  minLength: 3
+                  maxLength: 32
+                  pattern: "^[A-Za-z0-9_]+$"
+                password:
+                  type: string
+                  minLength: 10
+                  maxLength: 72
+      responses:
+        "200":
+          description: Account created and signed in
+        "400":
+          description: Invalid username or password format
+        "409":
+          description: Username is already in use
+        "503":
+          description: Password authentication is unavailable
+  /api/v1/auth/login:
+    post:
+      summary: Sign in with an InRealm username and password
+      description: Username matching is case-insensitive. The response is no-store and returns opaque access/refresh tokens. Use the refresh endpoint to rotate the refresh token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                  minLength: 3
+                  maxLength: 32
+                password:
+                  type: string
+                  minLength: 1
+                  maxLength: 72
+      responses:
+        "200":
+          description: Signed in
+        "400":
+          description: Invalid request
+        "401":
+          description: Username or password is incorrect
+        "503":
+          description: Password authentication is unavailable
   /api/v1/auth/oidc/{provider}/start:
     get:
       summary: Start OIDC authorization-code login using state, nonce and PKCE
