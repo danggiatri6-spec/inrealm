@@ -88,6 +88,47 @@ paths:
         name: deploymentID
         required: true
         schema: { type: string, format: uuid }
+    patch:
+      summary: Update the authenticated user's own Scene deployment location
+      description: Uses expected_revision optimistic concurrency. Coordinates, Grid/Region, Skybox identity, display name and active/suspended status can be changed; target World and source Package remain immutable.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision]
+              properties:
+                expected_revision: { type: integer, format: int64, minimum: 1 }
+                name: { type: string, minLength: 1, maxLength: 120 }
+                skybox_id: { type: string, format: uuid }
+                grid_id: { type: string, pattern: "^[a-z0-9][a-z0-9._-]{0,31}$" }
+                region_id: { type: string, format: uuid }
+                region_handle: { type: integer, format: int64, minimum: 0 }
+                min_x: { type: number, minimum: 0, maximum: 256 }
+                min_y: { type: number, minimum: 0, maximum: 256 }
+                min_z: { type: number }
+                max_x: { type: number, minimum: 0, maximum: 256 }
+                max_y: { type: number, minimum: 0, maximum: 256 }
+                max_z: { type: number }
+                status: { type: string, enum: [active, suspended] }
+      responses:
+        "200":
+          description: Updated deployment and incremented revision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SceneDeployment"
+        "400":
+          description: Invalid deployment update
+        "404":
+          description: Deployment not found or not owned by caller
+        "409":
+          description: Stale revision or SL Skybox conflict
     delete:
       summary: Delete the authenticated user's own Scene deployment
       security:
