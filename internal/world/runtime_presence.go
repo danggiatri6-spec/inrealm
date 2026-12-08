@@ -526,6 +526,21 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 			h.Hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"room.audio.state", WorldInstanceID:instanceID, SessionID:principal.SessionID, UserID:principal.UserID, Sequence:mutation.Sequence, Revision:mutation.State.Revision, Payload:payload, At:mutation.State.UpdatedAt})
 			continue
 		}
+		if envelope.Type == "session.ack" {
+			var input struct { Sequence int64 `json:"sequence"` }
+			if err := json.Unmarshal(message, &input); err != nil { continue }
+			store, ok := h.Store.(RuntimeEventRecoveryStore)
+			if !ok { continue }
+			acknowledged, ackErr := store.AcknowledgeRuntimeEvents(r.Context(), principal.SessionID, principal.UserID, input.Sequence)
+			if ackErr != nil {
+				payload, _ := json.Marshal(map[string]string{"code":"ack_rejected"})
+				_ = client.send(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"command.rejected", WorldInstanceID:instanceID, SessionID:principal.SessionID, UserID:principal.UserID, Payload:payload, At:time.Now().UTC()})
+				continue
+			}
+			payload, _ := json.Marshal(map[string]int64{"last_ack_server_sequence":acknowledged})
+			_ = client.send(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"session.ack.ack", WorldInstanceID:instanceID, SessionID:principal.SessionID, UserID:principal.UserID, Sequence:acknowledged, Payload:payload, At:time.Now().UTC()})
+			continue
+		}
 		if envelope.Type == "session.heartbeat" {
 			if err := h.Store.RenewWorldSession(r.Context(), principal); err != nil { return }
 			_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
