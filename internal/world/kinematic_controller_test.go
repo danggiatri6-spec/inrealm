@@ -37,7 +37,7 @@ func TestKinematicControllerStopsAtWall(t *testing.T) {
 func TestKinematicControllerJumpAndLand(t *testing.T) {
 	c := newTestController(t)
 	c.Step(MovementIntent{JumpPressed:true})
-	if c.State().Grounded || c.State().Velocity.Z<=0 { t.Fatalf("jump did not launch: %+v",c.State()) }
+	if c.State().Grounded || c.State().Velocity.Z<=0 || c.State().MotionState!="jump" { t.Fatalf("jump did not launch: %+v",c.State()) }
 	for i:=0;i<100;i++ { c.Step(MovementIntent{}) }
 	s:=c.State()
 	if !s.Grounded || math.Abs(s.Position.Z)>1e-9 || s.Velocity.Z!=0 { t.Fatalf("avatar did not land: %+v",s) }
@@ -45,7 +45,7 @@ func TestKinematicControllerJumpAndLand(t *testing.T) {
 
 func TestKinematicControllerHeightFieldSupport(t *testing.T) {
 	c := newTestController(t)
-	c.SetHeightField(RuntimeHeightField{Width:2,Height:2,CellSize:1,Samples:[]float64{1,1,1,1}})
+	c.SetHeightField(RuntimeHeightField{Width:2,Height:2,CellSize:1,Samples:[]float64{0.2,0.2,0.2,0.2}})
 	c.Step(MovementIntent{MoveY:1})
 	if math.Abs(c.State().Position.Z-1)>1e-9 { t.Fatalf("did not follow heightfield: %+v",c.State()) }
 }
