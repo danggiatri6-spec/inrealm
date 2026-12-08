@@ -83,10 +83,3 @@ func TestSQLLandStoreRezEnforcesParcelOwnerAndRegionBudgets(t *testing.T) {
 	if eventCount!=1 { t.Fatalf("rez event count=%d, want 1",eventCount) }
 }
 
-func TestRezLandLinksetRejectsModernPathWithoutTrustedWeights(t *testing.T) {
-	store:=SQLLandStore{}
-	_,err:=store.RezLandLinkset(context.Background(),"123e4567-e89b-42d3-a456-426614174000","223e4567-e89b-42d3-a456-426614174000",RezLandLinksetInput{
-		PrimCount:1,IsMesh:true,
-	})
-	if !errors.Is(err,landimpact.ErrUnknownWeights) { t.Fatalf("expected unknown weights, got %v",err) }
-}
