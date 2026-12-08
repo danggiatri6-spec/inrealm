@@ -27,6 +27,8 @@ CREATE TABLE world_instances (
         UNIQUE (world_id, scene_package_id, room_key),
     CONSTRAINT world_instances_id_scene_unique
         UNIQUE (id, scene_package_id),
+    CONSTRAINT world_instances_id_world_unique
+        UNIQUE (id, world_id),
     CONSTRAINT world_instances_lease_pair
         CHECK ((runtime_owner_id IS NULL) = (runtime_lease_expires_at IS NULL))
 );
