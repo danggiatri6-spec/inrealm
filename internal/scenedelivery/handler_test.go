@@ -85,10 +85,12 @@ func TestOriginServesManifestAndDeclaredAsset(t *testing.T) {
 	handler, token, version, _ := setupOrigin(t)
 	manifest := request(t, handler, token, "/v1/worlds/"+testWorldID+"/packages/"+testPackageID+"/"+version+"/manifest")
 	if manifest.Code != http.StatusOK { t.Fatalf("manifest status = %d, body=%s", manifest.Code, manifest.Body.String()) }
+	if manifest.Header().Get("X-Content-Type-Options") != "nosniff" { t.Fatal("manifest response must disable MIME sniffing") }
 	asset := request(t, handler, token, "/v1/worlds/"+testWorldID+"/packages/"+testPackageID+"/"+version+"/assets/scene/main.glb")
 	if asset.Code != http.StatusOK || asset.Body.String() != "verified-glb-bytes" {
 		t.Fatalf("asset response = %d %q", asset.Code, asset.Body.String())
 	}
+	if asset.Header().Get("X-Content-Type-Options") != "nosniff" { t.Fatal("asset response must disable MIME sniffing") }
 }
 
 func TestOriginRejectsMissingOrMismatchedGrant(t *testing.T) {
