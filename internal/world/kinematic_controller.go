@@ -259,6 +259,15 @@ func (c *KinematicController) blocksHorizontal(from, to RuntimeVector3, height f
 	for _, b := range c.colliders {
 		overlap := c.overlapXY(to,b)
 		if !overlap { continue }
+		// If a restored/spawned avatar already overlaps a solid collider, do not
+		// allow movement that increases penetration. Movement that reduces
+		// penetration remains possible so the avatar can escape the collider.
+		if c.overlapXY(from,b) && !b.IsRamp {
+			fromDepth := c.overlapDepthXY(from,b)
+			toDepth := c.overlapDepthXY(to,b)
+			if toDepth >= fromDepth-1e-9 { return true }
+			continue
+		}
 		if b.IsRamp {
 			run,rise := b.Max.X-b.Min.X,b.Max.Z-b.Min.Z
 			if math.Abs(rise/run) > math.Tan(c.config.MaxSlopeDegrees*math.Pi/180) { return true }
@@ -292,6 +301,12 @@ func (c *KinematicController) canOccupyHeight(p RuntimeVector3, height float64) 
 func (c *KinematicController) overlapXY(p RuntimeVector3, b RuntimeAABB) bool {
 	return p.X+c.config.Radius>b.Min.X && p.X-c.config.Radius<b.Max.X &&
 		p.Y+c.config.Radius>b.Min.Y && p.Y-c.config.Radius<b.Max.Y
+}
+
+func (c *KinematicController) overlapDepthXY(p RuntimeVector3, b RuntimeAABB) float64 {
+	x := math.Min(p.X+c.config.Radius-b.Min.X, b.Max.X-(p.X-c.config.Radius))
+	y := math.Min(p.Y+c.config.Radius-b.Min.Y, b.Max.Y-(p.Y-c.config.Radius))
+	return math.Min(x, y)
 }
 
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v,0) }
