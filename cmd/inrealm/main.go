@@ -16,6 +16,7 @@ import (
 	"github.com/danggiatri6-spec/inrealm/internal/health"
 	"github.com/danggiatri6-spec/inrealm/internal/identity"
 	"github.com/danggiatri6-spec/inrealm/internal/platform"
+	"github.com/danggiatri6-spec/inrealm/internal/scenedelivery"
 	"github.com/danggiatri6-spec/inrealm/internal/world"
 )
 
@@ -150,6 +151,12 @@ func main() {
 			log.Printf("short-lived scene download grants enabled; publish the derived Ed25519 public key to the private delivery origin")
 		}
 		world.SceneDownloadGrantHandler{Worlds: store, Packages: store, Signer: sceneGrantSigner}.Register(mux, auth)
+		if quarantineRoot := strings.TrimSpace(os.Getenv("INREALM_SCENE_QUARANTINE_ROOT")); quarantineRoot != "" {
+			uploadHandler, uploadErr := scenedelivery.NewUploadHandler(quarantineRoot, scenedelivery.SQLUploadStore{DB: db})
+			if uploadErr != nil { log.Fatalf("scene upload quarantine configuration failed: %v", uploadErr) }
+			uploadHandler.Register(mux, auth)
+			log.Printf("owner-authenticated scene upload quarantine intake enabled")
+		}
 	}
 	server := &http.Server{
 		Addr: addr, Handler: mux,

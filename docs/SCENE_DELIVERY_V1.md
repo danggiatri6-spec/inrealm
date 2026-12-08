@@ -1,6 +1,6 @@
 # Private Scene Delivery v1 — Contract and Security Boundary
 
-Status: design contract for the next implementation slice. This document does not claim that a private origin, object storage adapter, or byte-serving endpoint exists.
+Status: the first local-filesystem origin and trusted local ingestion CLI are implemented in Draft PR #13. Production object storage and multi-tenant upload/publishing remain future work.
 
 ## Current implemented boundary
 
@@ -28,7 +28,7 @@ The Viewer must not use the publisher-supplied origin URL directly. The current 
 
 The delivery origin base URL must be configured by the deployment and returned through an explicit, documented API field or a trusted Viewer deployment setting. It must not be inferred from the publisher's `manifest_url`, DNS, redirects, or untrusted manifest contents.
 
-The current grant response intentionally does not return a delivery URL. Before wiring Viewer HTTP downloads, the next backend change must settle the deployment configuration and expose a stable route contract. A typical route shape is:
+The current grant response intentionally does not return a delivery URL. The local origin now exposes the following stable route contract; Viewer must obtain the origin base URL from trusted deployment configuration:
 
 ```text
 GET /v1/worlds/{worldID}/packages/{packageID}/{version}/manifest
@@ -36,7 +36,7 @@ GET /v1/worlds/{worldID}/packages/{packageID}/{version}/assets/{relativePath}
 Authorization: Bearer <short-lived scene grant>
 ```
 
-The route shape is illustrative until implemented. The origin must bind each request path to the signed claims and its own immutable package index.
+The route shape is implemented by the local filesystem adapter. The origin binds each request path to the signed claims and its immutable package directory.
 
 ## Origin security requirements
 
@@ -52,14 +52,14 @@ The route shape is illustrative until implemented. The origin must bind each req
 
 ## Package ingestion requirements
 
-A future publish/ingest workflow must:
-- accept uploads into quarantine or a controlled staging bucket;
+A production upload/import workflow must:
+- accept uploads into quarantine or a controlled staging bucket; the current CLI only stages trusted local directories and is not a public upload endpoint;
 - enforce HTTPS only for any explicitly supported import operation, with DNS/IP checks, redirect revalidation, byte limits and strict content-type handling;
 - avoid server-side request forgery, private-network access and DNS rebinding;
 - validate the manifest schema and all relative paths;
 - verify each declared asset SHA-256 and compute the manifest SHA-256 from exact bytes;
 - promote immutable objects atomically only after all checks pass;
-- persist server-generated object keys and content digests, not a publisher-controlled URL as the delivery authority.
+- persist server-generated object keys and content digests, not a publisher-controlled URL as the delivery authority. The current local adapter uses the signed world/package/version tuple as its deterministic directory key.
 
 ## Revocation and caching
 
