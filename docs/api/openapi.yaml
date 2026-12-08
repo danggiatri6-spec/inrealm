@@ -896,6 +896,20 @@ paths:
           description: Caller is not the world owner
         "500":
           description: Mapping could not be persisted
+  /api/v1/sessions/{sessionID}/leave:
+    post:
+      summary: Leave the caller's own world session and revoke its unused WebSocket ticket
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      parameters:
+        - in: path
+          name: sessionID
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: Session marked left; repeated leave is idempotent }
+        "403": { description: Session does not belong to caller }
   /api/v1/worlds/{worldID}/enter:
     parameters:
       - in: path
