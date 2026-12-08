@@ -20,6 +20,114 @@ paths:
           description: PostgreSQL is ready
         "503":
           description: PostgreSQL is unavailable or not configured
+  /api/v1/creator/scenes:
+    get:
+      summary: List the authenticated Creator's editable scene projects
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Creator scene projects owned by the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/CreatorSceneProject" }
+    post:
+      summary: Create an editable Creator scene source project
+      description: Stores a versioned source document, not a published Runtime Scene Package. The document is an object with a required schema_version and is limited to 1 MiB.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateCreatorSceneProject" }
+      responses:
+        "201":
+          description: Project created with initial revision 1
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreatorSceneProjectDetail" }
+        "400":
+          description: Invalid project metadata or source document
+  /api/v1/creator/scenes/{projectID}:
+    parameters:
+      - in: path
+        name: projectID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      summary: Read an owned Creator scene project and its current source revision
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Project metadata and current editable source document
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreatorSceneProjectDetail" }
+        "404":
+          description: Project not found or not owned by caller
+    put:
+      summary: Save a new immutable revision of an editable Creator scene
+      description: expected_revision provides optimistic concurrency. A stale save is rejected with 409 and never overwrites another revision.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SaveCreatorSceneProject" }
+      responses:
+        "200":
+          description: New source revision committed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreatorSceneProjectDetail" }
+        "400":
+          description: Invalid source document or expected revision
+        "404":
+          description: Project not found or not owned by caller
+        "409":
+          description: Stale expected revision
+  /api/v1/creator/scenes/{projectID}/save-as:
+    parameters:
+      - in: path
+        name: projectID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      summary: Create an independent Creator scene project from a selected source revision
+      description: Copies the selected immutable source snapshot into a new project with revision 1. Asset references inside the source document are reused; binary assets are not duplicated by this operation. The source project is unchanged.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SaveAsCreatorSceneProject" }
+      responses:
+        "201":
+          description: Independent project created from the selected source revision
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreatorSceneProjectDetail" }
+        "400":
+          description: Invalid project name or source revision
+        "404":
+          description: Source project not found or not owned by caller
+        "409":
+          description: Requested source revision is unavailable
   /api/v1/auth/oidc/{provider}/start:
     get:
       summary: Start OIDC authorization-code login using state, nonce and PKCE
@@ -1315,6 +1423,73 @@ components:
       name: X-InRealm-Dev-User-ID
       description: Local development only. Never enable on a public or shared network.
   schemas:
+    CreatorSceneDocument:
+      type: object
+      additionalProperties: true
+      required: [schema_version]
+      maxProperties: 10000
+      properties:
+        schema_version:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: Creator source-document schema version; this is distinct from Runtime Scene Package versions.
+    CreateCreatorSceneProject:
+      type: object
+      additionalProperties: false
+      required: [name, document]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: string, maxLength: 1000 }
+        document:
+          allOf:
+            - { $ref: "#/components/schemas/CreatorSceneDocument" }
+          description: Editable scene source snapshot; maximum serialized size is 1 MiB.
+    SaveCreatorSceneProject:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, document]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 1 }
+        document: { $ref: "#/components/schemas/CreatorSceneDocument" }
+    SaveAsCreatorSceneProject:
+      type: object
+      additionalProperties: false
+      required: [name, source_revision]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: string, maxLength: 1000 }
+        source_revision: { type: integer, format: int64, minimum: 1 }
+    CreatorSceneProject:
+      type: object
+      required: [id, owner_user_id, name, description, current_revision, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        owner_user_id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string }
+        current_revision: { type: integer, format: int64 }
+        source_project_id: { type: string, format: uuid }
+        source_revision: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    CreatorSceneRevision:
+      type: object
+      required: [project_id, revision, schema_version, document, document_sha256, created_by, created_at]
+      properties:
+        project_id: { type: string, format: uuid }
+        revision: { type: integer, format: int64 }
+        schema_version: { type: string }
+        document: { $ref: "#/components/schemas/CreatorSceneDocument" }
+        document_sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+        created_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+    CreatorSceneProjectDetail:
+      type: object
+      required: [project, revision]
+      properties:
+        project: { $ref: "#/components/schemas/CreatorSceneProject" }
+        revision: { $ref: "#/components/schemas/CreatorSceneRevision" }
     PublishScenePackage:
       type: object
       additionalProperties: false
