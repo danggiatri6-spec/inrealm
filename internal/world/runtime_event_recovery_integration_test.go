@@ -196,4 +196,21 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 	if _, err := store.ReplayRuntimeEvents(ctx, entry.SessionID, userID, snapshot.ThroughSequence+1, 10); !errors.Is(err, ErrRuntimeAckAhead) {
 		t.Fatalf("replay beyond high-water mark must be rejected, got %v", err)
 	}
+
+	// The destructive path rechecks the same barriers under the instance lock.
+	deleted, safeThrough, err := store.PruneRuntimeEvents(ctx, entry.WorldInstanceID)
+	if err != nil { t.Fatalf("prune safely acknowledged event prefix: %v", err) }
+	if deleted == 0 || safeThrough != scheduledSequence {
+		t.Fatalf("unexpected safe prune result: deleted=%d safe_through=%d want=%d", deleted, safeThrough, scheduledSequence)
+	}
+	var remaining int64
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM world_instance_events WHERE instance_id=$1 AND sequence<=$2`,
+		entry.WorldInstanceID, safeThrough).Scan(&remaining); err != nil {
+		t.Fatalf("count events after safe prune: %v", err)
+	}
+	if remaining != 0 { t.Fatalf("safe event prefix still contains %d rows", remaining) }
+	postPruneReplay, err := store.ReplayRuntimeEvents(ctx, entry.SessionID, userID, safeThrough, 10)
+	if err != nil || postPruneReplay.SnapshotRequired || len(postPruneReplay.Events) != 0 {
+		t.Fatalf("replay after acknowledged/pruned prefix should remain valid: result=%+v err=%v", postPruneReplay, err)
+	}
 }
