@@ -322,6 +322,7 @@ func (s SQLStore) RevokeScenePackageAccess(ctx context.Context, ownerID, worldID
 		return fmt.Errorf("read scene entitlement revoke result: %w", err)
 	}
 	if affected == 0 {
+		_ = tx.Rollback()
 		return s.classifySceneEntitlementTarget(ctx, ownerID, worldID, packageID, userID)
 	}
 	// Revoke every outstanding token for this package/user. If another access
