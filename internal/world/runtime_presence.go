@@ -398,6 +398,7 @@ type RuntimeHandler struct {
 func (h RuntimeHandler) Register(mux *http.ServeMux, auth identity.Authenticator) {
 	mux.Handle("POST /api/v1/worlds/{worldID}/enter", auth.Middleware(http.HandlerFunc(h.enter)))
 	mux.Handle("POST /api/v1/sessions/{sessionID}/leave", auth.Middleware(http.HandlerFunc(h.leave)))
+	h.registerRecovery(mux, auth)
 	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", h.realtime)
 }
 

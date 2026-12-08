@@ -41,7 +41,7 @@ Request: POST /api/v1/worlds/{worldID}/enter with the InRealm access token and J
 
 The response includes world_instance_id, session_id, runtime_epoch, ws_ticket, ws_ticket_expires_at and realtime_path. Users entering the same world, scene package and room key resolve to the same instance.
 
-Connect to wss://<api-host><realtime_path> with Authorization: Bearer <ws_ticket>. The ticket is short-lived and single-use. It is not an SL credential. After connection, the server sends presence and current shared room-audio state. When leaving, call DELETE /api/v1/world-sessions/{sessionID} with the InRealm access token; the server marks the lease left, revokes unused tickets and closes the active WebSocket.
+Connect to wss://<api-host><realtime_path> with Authorization: Bearer <ws_ticket>. The ticket is short-lived and single-use. It is not an SL credential. After connection, the server sends presence and current shared room-audio state. When leaving, call POST /api/v1/sessions/{sessionID}/leave with the InRealm access token; the server marks the session left, revokes unused tickets and closes the active WebSocket.
 
 ## 4. WebSocket v1 messages
 
@@ -117,3 +117,18 @@ For audio synchronization, seek_ms is the cursor at updated_at. When playing=tru
 ## 5. Current implementation boundary
 
 The two-client runtime currently provides shared instance entry, one-use ticket consumption, presence, entity persistence/broadcast and validated avatar presentation-state synchronization. The avatar-state endpoint validates sequence, coordinate/quaternion ranges and a bounded displacement envelope; it is not yet a collision-authoritative movement simulator. Server-side collision, jump/acceleration simulation, AOI and production reconnect/recovery remain separate acceptance gates. Do not treat the current state-sync message as proof that free-roam physics is complete.
+
+## 6. Session checkpoint and reconnect
+
+Before an orderly disconnect (and periodically while active), save the current movement state with:
+
+`POST /api/v1/world-sessions/{sessionID}/checkpoint`
+
+The authenticated session owner submits `position` (3 numbers), `rotation` (x/y/z/w quaternion), `velocity` (3 numbers) and `grounded`. The server bounds all values, normalizes the quaternion and persists the checkpoint only while the session lease is active and the instance is running. The response is `204 No Content`.
+
+To reconnect after a transport interruption, call:
+
+`POST /api/v1/world-sessions/{sessionID}/resume`
+
+Resume retains the original session and instance, requires the same authenticated user and a still-valid lease, revokes any older unused WebSocket tickets, and returns a fresh single-use ticket plus the latest checkpoint (if one exists). Connect to the returned `realtime_path` using the new ticket. A session whose lease has expired, or one that has been left/revoked, cannot be revived; the Viewer must perform a new World Enter flow instead. Resume does not create a new session.
+

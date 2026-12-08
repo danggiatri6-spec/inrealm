@@ -192,4 +192,49 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 		t.Fatalf("read left session status: %v", err)
 	}
 	if leftStatus != "left" { t.Fatalf("expected left session status, got %q", leftStatus) }
+
+	// Checkpoint persistence and authenticated resume issue a fresh one-use ticket.
+	recoveryEntry, err := store.EnterWorld(ctx, ownerID, w.ID, input)
+	if err != nil { t.Fatalf("enter before checkpoint/resume: %v", err) }
+	checkpoint := WorldSessionCheckpointInput{
+		Position: [3]float64{12.5, 4.25, 1.75},
+		Rotation: [4]float64{0, 0, 0, 0.8},
+		Velocity: [3]float64{1.5, -0.5, 0},
+		Grounded: true,
+	}
+	if err := store.SaveWorldSessionCheckpoint(ctx, recoveryEntry.SessionID, visitorID, checkpoint); !errors.Is(err, ErrRuntimeAccess) {
+		t.Fatalf("another user must not save a checkpoint: %v", err)
+	}
+	if err := store.SaveWorldSessionCheckpoint(ctx, recoveryEntry.SessionID, ownerID, checkpoint); err != nil {
+		t.Fatalf("save session checkpoint: %v", err)
+	}
+	resumed, err := store.ResumeWorldSession(ctx, recoveryEntry.SessionID, visitorID)
+	if !errors.Is(err, ErrRuntimeAccess) { t.Fatalf("another user must not resume session: %v", err) }
+	resumed, err = store.ResumeWorldSession(ctx, recoveryEntry.SessionID, ownerID)
+	if err != nil { t.Fatalf("resume active session: %v", err) }
+	if resumed.SessionID != recoveryEntry.SessionID || resumed.WorldInstanceID != recoveryEntry.WorldInstanceID {
+		t.Fatalf("resume must retain original session and instance: %+v", resumed)
+	}
+	if resumed.Checkpoint == nil || resumed.Checkpoint.Position != checkpoint.Position ||
+		resumed.Checkpoint.Velocity != checkpoint.Velocity || !resumed.Checkpoint.Grounded {
+		t.Fatalf("resume did not restore checkpoint: %+v", resumed.Checkpoint)
+	}
+	if resumed.Checkpoint.Rotation != [4]float64{0, 0, 0, 1} {
+		t.Fatalf("checkpoint quaternion was not normalized: %+v", resumed.Checkpoint.Rotation)
+	}
+	if _, err := store.ConsumeWorldSessionTicket(ctx, recoveryEntry.WSTicket, recoveryEntry.WorldInstanceID); !errors.Is(err, ErrRuntimeTicket) {
+		t.Fatalf("resume must revoke the previous unconsumed ticket: %v", err)
+	}
+	if _, err := store.ConsumeWorldSessionTicket(ctx, resumed.WSTicket, resumed.WorldInstanceID); err != nil {
+		t.Fatalf("consume newly issued resume ticket: %v", err)
+	}
+	if _, err := store.ResumeWorldSession(ctx, leaveEntry.SessionID, visitorID); !errors.Is(err, ErrRuntimeAccess) {
+		t.Fatalf("left session must not be resumable: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE world_sessions SET joined_at=now()-interval '2 minutes', lease_expires_at=now()-interval '1 second' WHERE id=$1`, recoveryEntry.SessionID); err != nil {
+		t.Fatalf("expire recovery session: %v", err)
+	}
+	if _, err := store.ResumeWorldSession(ctx, recoveryEntry.SessionID, ownerID); !errors.Is(err, ErrRuntimeSessionExpired) {
+		t.Fatalf("expired session must not be revived by resume: %v", err)
+	}
 }
