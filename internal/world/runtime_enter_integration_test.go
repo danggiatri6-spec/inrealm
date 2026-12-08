@@ -54,9 +54,9 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	if first.WorldInstanceID != second.WorldInstanceID { t.Fatalf("users resolved to different instances: %s != %s", first.WorldInstanceID, second.WorldInstanceID) }
 	if first.SessionID == second.SessionID { t.Fatal("different users received the same session id") }
 
-	one, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket)
+	one, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket, first.WorldInstanceID)
 	if err != nil { t.Fatalf("consume first websocket ticket: %v", err) }
-	two, err := store.ConsumeWorldSessionTicket(ctx, second.WSTicket)
+	two, err := store.ConsumeWorldSessionTicket(ctx, second.WSTicket, second.WorldInstanceID)
 	if err != nil { t.Fatalf("consume second websocket ticket: %v", err) }
 	if one.WorldInstanceID != two.WorldInstanceID || one.UserID != ownerID || two.UserID != visitorID {
 		t.Fatalf("ticket identities do not match shared instance: first=%+v second=%+v", one, two)
