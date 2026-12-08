@@ -183,8 +183,10 @@ func (h *PresenceHub) join(c *presenceClient) {
 	if members == nil { members = make(map[string]*presenceClient); h.instances[c.principal.WorldInstanceID] = members }
 	existing := make([]PresencePrincipal, 0, len(members))
 	for _, member := range members { existing = append(existing, member.principal) }
+	previous := members[c.principal.SessionID]
 	members[c.principal.SessionID] = c
 	h.mu.Unlock()
+	if previous != nil && previous != c { _ = previous.conn.Close() }
 	for _, member := range existing {
 		_ = c.send(PresenceEvent{ProtocolVersion: runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:c.principal.WorldInstanceID, SessionID:member.SessionID, UserID:member.UserID, At:time.Now().UTC()})
 	}
@@ -194,12 +196,16 @@ func (h *PresenceHub) join(c *presenceClient) {
 func (h *PresenceHub) leave(c *presenceClient) {
 	h.mu.Lock()
 	members := h.instances[c.principal.WorldInstanceID]
-	if members != nil {
+	removed := false
+	if members != nil && members[c.principal.SessionID] == c {
 		delete(members, c.principal.SessionID)
+		removed = true
 		if len(members) == 0 { delete(h.instances, c.principal.WorldInstanceID) }
 	}
 	h.mu.Unlock()
-	h.broadcast(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.left", WorldInstanceID:c.principal.WorldInstanceID, SessionID:c.principal.SessionID, UserID:c.principal.UserID, At:time.Now().UTC()})
+	if removed {
+		h.broadcast(PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.left", WorldInstanceID:c.principal.WorldInstanceID, SessionID:c.principal.SessionID, UserID:c.principal.UserID, At:time.Now().UTC()})
+	}
 }
 
 func (h *PresenceHub) broadcast(event PresenceEvent) {
