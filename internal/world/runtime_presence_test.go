@@ -186,6 +186,30 @@ func TestAvatarStateBroadcastValidationAndJoinSnapshot(t *testing.T) {
 			t.Fatalf("%s received unexpected movement payload: %+v", name, payload)
 		}
 	}
+ 
+	// Flight is a supported Viewer locomotion state and must be replicated too.
+	time.Sleep(25 * time.Millisecond)
+	flight := map[string]any{
+		"protocol_version": runtimeProtocolVersion, "type": "avatar.state", "sequence": 3,
+		"position": []float64{0.7, 0, 0.2}, "rotation": []float64{0, 0, 0, 1},
+		"motion_state": "fly", "grounded": false,
+	}
+	if err := a.WriteJSON(flight); err != nil { t.Fatalf("send flight state: %v", err) }
+	for name, conn := range map[string]*websocket.Conn{"client-a": a, "client-b": b} {
+		event := readPresence(t, conn)
+		if event.Type != "avatar.state" || event.SessionID != "session-a" || event.Sequence != 3 {
+			t.Fatalf("%s did not receive flight state: %+v", name, event)
+		}
+		var payload struct {
+			MotionState string `json:"motion_state"`
+			Grounded bool `json:"grounded"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil { t.Fatalf("%s received invalid flight payload: %v", name, err) }
+		if payload.MotionState != "fly" || payload.Grounded {
+			t.Fatalf("%s received incorrect flight state: %+v", name, payload)
+		}
+	}
+
 }
 
 
@@ -517,28 +541,4 @@ func TestAvatarStateRateLimitCapsAcceptedFramesAtTwentyHertz(t *testing.T) {
 	if _, ok := validateAvatarState(input, principal, 1, [3]float64{}, true, base, base.Add(minAvatarStateInterval)); !ok {
 		t.Fatal("avatar frame at the 50ms interval should be accepted")
 	}
- 
-	// Flight is a supported Viewer locomotion state and must be replicated too.
-	time.Sleep(25 * time.Millisecond)
-	flight := map[string]any{
-		"protocol_version": runtimeProtocolVersion, "type": "avatar.state", "sequence": 3,
-		"position": []float64{0.7, 0, 0.2}, "rotation": []float64{0, 0, 0, 1},
-		"motion_state": "fly", "grounded": false,
-	}
-	if err := a.WriteJSON(flight); err != nil { t.Fatalf("send flight state: %v", err) }
-	for name, conn := range map[string]*websocket.Conn{"client-a": a, "client-b": b} {
-		event := readPresence(t, conn)
-		if event.Type != "avatar.state" || event.SessionID != "session-a" || event.Sequence != 3 {
-			t.Fatalf("%s did not receive flight state: %+v", name, event)
-		}
-		var payload struct {
-			MotionState string `json:"motion_state"`
-			Grounded bool `json:"grounded"`
-		}
-		if err := json.Unmarshal(event.Payload, &payload); err != nil { t.Fatalf("%s received invalid flight payload: %v", name, err) }
-		if payload.MotionState != "fly" || payload.Grounded {
-			t.Fatalf("%s received incorrect flight state: %+v", name, payload)
-		}
-	}
-
 }
