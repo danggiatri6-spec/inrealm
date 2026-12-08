@@ -62,7 +62,7 @@ func TestSQLStoreWorldMemberManagement(t *testing.T) {
 		t.Fatalf("admin must not remove owner, got %v", err)
 	}
 	if err := store.RemoveMember(ctx, adminID, w.ID, editorID); err != nil { t.Fatalf("admin remove editor: %v", err) }
-	if err := store.AddMember(ctx, ownerID, w.ID, editorID, "admin"); err != nil { t.Fatalf("owner promote editor to admin: %v", err) }
+	if _, err := store.AddMember(ctx, ownerID, w.ID, editorID, "admin"); err != nil { t.Fatalf("owner promote editor to admin: %v", err) }
 	if err := store.RemoveMember(ctx, adminID, w.ID, editorID); err != ErrMemberForbidden {
 		t.Fatalf("admin must not remove another admin, got %v", err)
 	}
