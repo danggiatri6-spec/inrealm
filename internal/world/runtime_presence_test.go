@@ -14,10 +14,10 @@ import (
 
 type testTicketStore struct { tickets map[string]PresencePrincipal }
 func (s *testTicketStore) EnterWorld(context.Context,string,string,EnterWorldInput)(EnterWorldResult,error){ return EnterWorldResult{},nil }
-func (s *testTicketStore) ConsumeWorldSessionTicket(_ context.Context, ticket string)(PresencePrincipal,error){
-	p,ok:=s.tickets[ticket]; if !ok { return PresencePrincipal{},ErrRuntimeTicket }; delete(s.tickets,ticket); return p,nil
+func (s *testTicketStore) ConsumeWorldSessionTicket(_ context.Context, ticket, expectedInstanceID string)(PresencePrincipal,error){
+	p,ok:=s.tickets[ticket]; if !ok || p.WorldInstanceID != expectedInstanceID { return PresencePrincipal{},ErrRuntimeTicket }; delete(s.tickets,ticket); return p,nil
 }
-func (s *testTicketStore) RenewWorldSession(context.Context, string) error { return nil }
+func (s *testTicketStore) RenewWorldSession(context.Context, PresencePrincipal) error { return nil }
 
 
 func readPresence(t *testing.T, conn *websocket.Conn) PresenceEvent {
@@ -55,8 +55,8 @@ func TestTwoClientsShareWorldPresence(t *testing.T) {
 
 func TestWebSocketTicketIsSingleUse(t *testing.T) {
 	store:=&testTicketStore{tickets:map[string]PresencePrincipal{"one-time":{WorldInstanceID:"11111111-1111-4111-8111-111111111111",SessionID:"s",UserID:"u"}}}
-	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time");err!=nil{t.Fatal(err)}
-	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time");err==nil{t.Fatal("expected consumed ticket to be rejected")}
+	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time","11111111-1111-4111-8111-111111111111");err!=nil{t.Fatal(err)}
+	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time","11111111-1111-4111-8111-111111111111");err==nil{t.Fatal("expected consumed ticket to be rejected")}
 }
 
 func TestTwoClientsReceiveEntityEditBroadcast(t *testing.T) {
