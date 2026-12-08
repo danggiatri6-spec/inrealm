@@ -140,47 +140,14 @@ func (r TerrainReplication) PersistTerrainChunkUpdated(
 	if err != nil {
 		return nil, fmt.Errorf("list running world instances for terrain update: %w", err)
 	}
-	type pendingEvent struct {
-		instanceID string
-		sequence int64
-	}
-	pending := make([]pendingEvent, 0)
+	instanceIDs := make([]string, 0)
 	for rows.Next() {
 		var instanceID string
 		if err := rows.Scan(&instanceID); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("scan running world instance: %w", err)
 		}
-		sequence, err := nextEntitySequence(ctx, tx, instanceID)
-		if err != nil {
-			_ = rows.Close()
-			if err == ErrRuntimeAccess {
-				continue
-			}
-			return nil, fmt.Errorf("allocate terrain event sequence for instance %s: %w", instanceID, err)
-		}
-		payload, err := json.Marshal(terrainChunkUpdatedPayload{
-			WorldID: chunk.WorldID,
-			ChunkX: chunk.ChunkX,
-			ChunkY: chunk.ChunkY,
-			TerrainVersion: chunk.Version,
-			SamplesPerSide: chunk.SamplesPerSide,
-			ChunkWorldSize: chunk.ChunkWorldSize,
-			SampleSpacing: chunk.SampleSpacing,
-			FetchRequired: true,
-		})
-		if err != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("encode terrain update event: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO world_instance_events
-			(instance_id, sequence, event_type, actor_user_id, payload)
-			VALUES($1, $2, 'terrain.chunk.updated', $3, $4::jsonb)`,
-			instanceID, sequence, actorUserID, string(payload)); err != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("persist terrain event for instance %s: %w", instanceID, err)
-		}
-		pending = append(pending, pendingEvent{instanceID: instanceID, sequence: sequence})
+		instanceIDs = append(instanceIDs, instanceID)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -202,6 +169,28 @@ func (r TerrainReplication) PersistTerrainChunkUpdated(
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode terrain update event: %w", err)
+	}
+
+	type pendingEvent struct {
+		instanceID string
+		sequence int64
+	}
+	pending := make([]pendingEvent, 0, len(instanceIDs))
+	for _, instanceID := range instanceIDs {
+		sequence, err := nextEntitySequence(ctx, tx, instanceID)
+		if err != nil {
+			if err == ErrRuntimeAccess {
+				continue
+			}
+			return nil, fmt.Errorf("allocate terrain event sequence for instance %s: %w", instanceID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO world_instance_events
+			(instance_id, sequence, event_type, actor_user_id, payload)
+			VALUES($1, $2, 'terrain.chunk.updated', $3, $4::jsonb)`,
+			instanceID, sequence, actorUserID, string(payload)); err != nil {
+			return nil, fmt.Errorf("persist terrain event for instance %s: %w", instanceID, err)
+		}
+		pending = append(pending, pendingEvent{instanceID: instanceID, sequence: sequence})
 	}
 	return func() {
 		if r.Hub == nil {
