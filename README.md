@@ -124,6 +124,6 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 - Optional SL-side purchase/entitlement verification adapter, only if a supported and verifiable SL-side transaction signal becomes available; no external payment processor is planned for the initial product
 - Quarantine validation worker, archive traversal/bomb defenses, malware/content scanning, expired-file cleanup and explicit creator publishing UI
 - Production object-storage/CDN deployment and hardened filesystem operations
-- World runtime, simulation and realtime replication
+- Full world simulation and AOI-scale realtime replication; the current runtime foundation includes shared instances, durable entity/audio/terrain events, per-process WebSocket dispatch, ACK/replay and bounded on-demand/automatic recovery snapshots
 - Assets, economy and marketplace (payments remain in Second Life for the initial product)
 - Production deployment and multi-region operations
