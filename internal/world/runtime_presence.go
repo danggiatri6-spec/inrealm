@@ -619,6 +619,7 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil { return }
 	client := &presenceClient{principal:principal, conn:conn, joinedAt:time.Now().UTC()}
+	h.Hub.expireRemotePresence(client.joinedAt)
 	h.Hub.join(client)
 	joined := PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:principal.WorldInstanceID, SessionID:principal.SessionID, UserID:principal.UserID, At:client.joinedAt}
 	if h.Fanout != nil {
