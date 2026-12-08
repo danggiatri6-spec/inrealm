@@ -304,6 +304,8 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(1024)
 	_ = conn.SetReadDeadline(time.Now().Add(runtimePongWait))
 	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(runtimePongWait)) })
+	keepAliveCtx, stopKeepAlive := context.WithCancel(r.Context())
+	defer stopKeepAlive()
 	keepAliveDone := make(chan struct{})
 	go func() {
 		defer close(keepAliveDone)
@@ -311,9 +313,9 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 		defer ticker.Stop()
 		for {
 			select {
-			case <-r.Context().Done(): return
+			case <-keepAliveCtx.Done(): return
 			case <-ticker.C:
-				renewCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+				renewCtx, cancel := context.WithTimeout(keepAliveCtx, 5*time.Second)
 				err := h.Store.RenewWorldSession(renewCtx, principal)
 				cancel()
 				if err != nil { _ = conn.Close(); return }
@@ -324,6 +326,7 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 	for {
 		if _, _, err := conn.ReadMessage(); err != nil { break }
 	}
+	stopKeepAlive()
 	_ = conn.Close()
 	<-keepAliveDone
 }
