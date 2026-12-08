@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"github.com/jackc/pgx/v5"
 	"sync"
 	"testing"
 	"time"
@@ -323,7 +324,7 @@ func TestPostgresTransientFanoutConcurrentMultiInstanceIsolation(t *testing.T) {
 }
 
 
-func TestPostgresTransientFanoutSnapshotPublicationRestoresPeerState(t *testing.T) {
+func TestPostgresTransientFanoutListenerReconnectRestoresPeerState(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" { t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test") }
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -366,8 +367,24 @@ func TestPostgresTransientFanoutSnapshotPublicationRestoresPeerState(t *testing.
 	delete(hubB.avatarStates, instanceID)
 	hubB.mu.Unlock()
 
-	if err := fanoutA.publishLocalSnapshot(ctx); err != nil { t.Fatalf("publish reconnect snapshot: %v", err) }
-	deadline := time.NewTimer(3 * time.Second)
+	// Terminate node A's actual LISTEN backend. Its Run loop must reconnect,
+	// execute LISTEN again, and automatically publish the local snapshot.
+	adminConn, err := pgx.Connect(ctx, dsn)
+	if err != nil { t.Fatalf("connect to PostgreSQL to terminate listener: %v", err) }
+	defer adminConn.Close(context.Background())
+	var listenerPID int
+	if err := adminConn.QueryRow(ctx,
+		"SELECT pid FROM pg_stat_activity WHERE application_name = $1 AND state = 'idle' LIMIT 1",
+		"inrealm-transient-reconnect-node-a").Scan(&listenerPID); err != nil {
+		t.Fatalf("find node A LISTEN backend: %v", err)
+	}
+	var terminated bool
+	if err := adminConn.QueryRow(ctx, "SELECT pg_terminate_backend($1)", listenerPID).Scan(&terminated); err != nil {
+		t.Fatalf("terminate node A LISTEN backend: %v", err)
+	}
+	if !terminated { t.Fatal("PostgreSQL did not terminate node A LISTEN backend") }
+
+	deadline := time.NewTimer(8 * time.Second)
 	defer deadline.Stop()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
@@ -386,7 +403,7 @@ func TestPostgresTransientFanoutSnapshotPublicationRestoresPeerState(t *testing.
 		case <-ticker.C:
 		case err := <-errA: t.Fatalf("node A listener stopped: %v", err)
 		case err := <-errB: t.Fatalf("node B listener stopped: %v", err)
-		case <-deadline.C: t.Fatal("peer did not rehydrate presence and avatar after reconnect snapshot")
+		case <-deadline.C: t.Fatal("peer did not rehydrate presence and avatar after the LISTEN connection was terminated and reconnected")
 		case <-ctx.Done(): t.Fatalf("context ended before rehydration: %v", ctx.Err())
 		}
 	}
