@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -29,6 +30,7 @@ type PostgresRuntimeTransientFanout struct {
 	Hub *PresenceHub
 	NodeID string
 	Ready chan<- struct{}
+	pool *pgxpool.Pool
 }
 
 func (f *PostgresRuntimeTransientFanout) Run(ctx context.Context) error {
@@ -38,6 +40,12 @@ func (f *PostgresRuntimeTransientFanout) Run(ctx context.Context) error {
 	if f.NodeID == "" {
 		f.NodeID = fmt.Sprintf("runtime-%d", time.Now().UnixNano())
 	}
+	pool, err := pgxpool.New(ctx, f.DSN)
+	if err != nil {
+		return fmt.Errorf("create runtime transient publisher pool: %w", err)
+	}
+	f.pool = pool
+	defer func() { pool.Close(); f.pool = nil }()
 	conn, err := pgx.Connect(ctx, f.DSN)
 	if err != nil {
 		return fmt.Errorf("connect runtime transient listener: %w", err)
@@ -88,13 +96,10 @@ func (f *PostgresRuntimeTransientFanout) Publish(ctx context.Context, event Pres
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	conn, err := pgx.Connect(ctx, f.DSN)
-	if err != nil {
-		f.Hub.publishRemoteTransient(event)
-		return fmt.Errorf("connect runtime transient publisher: %w", err)
+	if f.pool == nil {
+		return errors.New("runtime transient publisher is not ready")
 	}
-	defer conn.Close(context.Background())
-	if _, err := conn.Exec(ctx, "SELECT pg_notify($1, $2)", runtimeTransientChannel, string(payload)); err != nil {
+	if _, err := f.pool.Exec(ctx, "SELECT pg_notify($1, $2)", runtimeTransientChannel, string(payload)); err != nil {
 		f.Hub.publishRemoteTransient(event)
 		return fmt.Errorf("publish runtime transient event: %w", err)
 	}
