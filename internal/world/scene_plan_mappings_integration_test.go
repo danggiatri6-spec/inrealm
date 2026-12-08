@@ -71,9 +71,15 @@ func TestSQLStorePlanMappingGrantsAndRevokesSubscriptionPackages(t *testing.T) {
 	if err := store.SetWorldPlanScenePackages(ctx, ownerID, w.ID, "resident_plus", nil); err != nil {
 		t.Fatalf("remove plan mapping: %v", err)
 	}
+
+	// Simulate a stale grant left behind by an interleaving subscription/mapping
+	// transaction. The current mapping remains authoritative for access.
+	if _, err := db.ExecContext(ctx, "UPDATE world_scene_entitlements SET revoked_at = NULL WHERE subscription_id = $1 AND scene_package_id = $2", sub.ID, pkg.ID); err != nil {
+		t.Fatalf("simulate stale subscription grant: %v", err)
+	}
 	access, err = store.GetScenePackageAccess(ctx, userID, w.ID, pkg.ID)
-	if err != nil || access.Allowed {
-		t.Fatalf("removed mapping must revoke existing subscription grant: %#v, %v", access, err)
+	if err != nil || access.Allowed || access.Reason != "entitlement_required" {
+		t.Fatalf("stale grant outside current plan mapping must not allow access: %#v, %v", access, err)
 	}
 }
 
