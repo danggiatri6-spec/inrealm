@@ -146,8 +146,8 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 	if laggingWatermark.SafeThroughSequence != scheduledSequence-1 {
 		t.Fatalf("lagging dispatcher must constrain retention watermark: %+v", laggingWatermark)
 	}
-	if _, err := db.ExecContext(ctx, `UPDATE world_runtime_dispatch_cursors SET last_sequence=$3,updated_at=now()
-		WHERE node_id='retention-node-b' AND instance_id=$1`, entry.WorldInstanceID, scheduledSequence-1, scheduledSequence); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE world_runtime_dispatch_cursors SET last_sequence=$2,updated_at=now()
+		WHERE node_id='retention-node-b' AND instance_id=$1`, entry.WorldInstanceID, scheduledSequence); err != nil {
 		t.Fatalf("advance lagging retention dispatcher cursor: %v", err)
 	}
 	watermarks, err = store.RuntimeEventRetentionWatermarks(ctx)
