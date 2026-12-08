@@ -103,3 +103,8 @@ M2, M3 and M4 are one required first-release vertical slice. Do not defer one of
 ## Delivery rule
 
 Do not mark interfaces as completed features. Each feature needs a working vertical slice, tests, operational behavior and updated documentation. Prefer one complete end-to-end flow over disconnected service stubs.
+
+
+## Terrain and water contract
+
+The proposed cross-repository contract is documented in [Terrain and Water Runtime Contract](runtime/TERRAIN_WATER_RUNTIME_CONTRACT.md). It defines one shared terrain elevation authority and derives water depth from surface elevation minus terrain elevation. It is a design baseline only; terrain chunk persistence, water rendering, swimming and multiplayer terrain replication remain unimplemented until their code and multi-client tests land.
