@@ -164,3 +164,14 @@ InRealm runs a background snapshot scheduler on a single elected process. A Post
 The backend can calculate a conservative per-instance candidate sequence for future event retention. The candidate is the minimum of: the latest persisted snapshot sequence, the lowest ACK among all unexpired active or suspended Viewer sessions, and the lowest cursor among every registered InRealm process dispatcher. The result is also capped at the instance high-water mark. Missing snapshots or dispatcher cursors produce a zero watermark. Expired sessions no longer block retention because they must recover from a stored snapshot or authoritative-state hydration when they enter again. Stale dispatcher cursor rows remain part of the minimum until startup cleanup verifies that their process advisory lock is no longer held; this can delay cleanup but cannot make deletion unsafe.
 
 A retention worker is implemented but is disabled by default. Enable it only after the Viewer has shipped contiguous event application and ACK behavior. When enabled, one PostgreSQL advisory-lock leader scans every ten minutes in batches of 25. It first discovers instances with a non-empty safe prefix, then revalidates all barriers under the instance row lock before deleting events through the safe sequence. Snapshot creation and durable state mutations also lock the instance row, so the pruning decision is serialized with both. The worker never deletes snapshots, sessions or dispatcher cursors. It preserves the snapshot at the deleted prefix boundary; events after that sequence remain available for replay. Configure INREALM_RUNTIME_EVENT_RETENTION_ENABLED=true to opt in. The default is off.
+
+
+### Snapshot fan-out benchmark
+
+The unit benchmark `BenchmarkPresenceHubLocalSnapshotEventsAllBatched` measures in-memory snapshot event construction at 1,000 and 10,000 sessions, with allocation reporting and the production batch size of 128. Run it with:
+
+```sh
+go test ./internal/world -run '^$' -bench '^BenchmarkPresenceHubLocalSnapshotEventsAllBatched$' -benchmem
+```
+
+This isolates PresenceHub enumeration and event-copy costs. It does not measure PostgreSQL NOTIFY throughput, multi-node recovery latency, network contention or end-to-end memory under concurrent reconnects. Those require a separate controlled PostgreSQL load test; no capacity or recovery-time SLO is claimed from this microbenchmark.
