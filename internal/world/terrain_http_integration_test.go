@@ -257,7 +257,7 @@ func TestTerrainHTTPRejectsCrossTenantPrivateWorldAccess(t *testing.T) {
 
 	worldStore := SQLStore{DB: db}
 	privateWorld, err := worldStore.Create(ctx, ownerID, CreateInput{
-		Slug: "private-terrain-" + suffix,
+		Slug: "private-terrain-" + strings.ReplaceAll(suffix, ".", "-"),
 		Name: "Private Tenant Terrain",
 		Type: TypeResident,
 		Visibility: VisibilityPrivate,
