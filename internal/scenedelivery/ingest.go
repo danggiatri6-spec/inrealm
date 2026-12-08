@@ -147,10 +147,15 @@ func copyVerifiedFile(source, destination string, max int64, expected string) er
 	if err != nil { return err }
 	hash := sha256.New()
 	written, copyErr := io.Copy(io.MultiWriter(out, hash), io.LimitReader(in, max+1))
-	closeErr := out.Close()
-	if copyErr != nil { return copyErr }
-	if syncErr := out.Sync(); syncErr != nil { return syncErr }
-	if closeErr != nil { return closeErr }
+	if copyErr != nil {
+		_ = out.Close()
+		return copyErr
+	}
+	if syncErr := out.Sync(); syncErr != nil {
+		_ = out.Close()
+		return syncErr
+	}
+	if closeErr := out.Close(); closeErr != nil { return closeErr }
 	if written != info.Size() || written > max { return errors.New("file size changed during staging or exceeded its limit") }
 	if hex.EncodeToString(hash.Sum(nil)) != expected { return errors.New("SHA-256 digest mismatch") }
 	return nil
