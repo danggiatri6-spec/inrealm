@@ -197,7 +197,7 @@ func (c *KinematicController) Step(in MovementIntent) KinematicState {
 	probe := c.state.Position
 	probe.Z = previousZ
 	support := c.groundAt(probe, previousZ)
-	if support.hit && previousZ >= support.z && c.state.Position.Z <= support.z {
+	if support.hit && support.walkable && previousZ >= support.z && c.state.Position.Z <= support.z {
 		c.state.Position.Z, c.state.Velocity.Z, c.state.Grounded = support.z, 0, true
 	} else {
 		c.state.Grounded = false
