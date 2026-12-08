@@ -1,0 +1,232 @@
+package world
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/danggiatri6-spec/inrealm/internal/landimpact"
+)
+
+type RezLandLinksetInput struct {
+	RegionX int32 `json:"region_x"`
+	RegionY int32 `json:"region_y"`
+	CellX int16 `json:"cell_x"`
+	CellY int16 `json:"cell_y"`
+	PrimCount uint32 `json:"prim_count"`
+	IsMesh bool `json:"is_mesh"`
+	PhysicsShape landimpact.PhysicsShape `json:"physics_shape"`
+	RootPhysicsShape landimpact.PhysicsShape `json:"root_physics_shape"`
+	UsesNormalOrSpecularMap bool `json:"uses_normal_or_specular_map"`
+	ObjectPayload json.RawMessage `json:"object_payload,omitempty"`
+	Transform json.RawMessage `json:"transform,omitempty"`
+}
+
+type RezLandLinksetResult struct {
+	ID string `json:"id"`
+	WorldID string `json:"world_id"`
+	RegionX int32 `json:"region_x"`
+	RegionY int32 `json:"region_y"`
+	ParcelID string `json:"parcel_id"`
+	PrimCount uint32 `json:"prim_count"`
+	LandImpact uint64 `json:"land_impact"`
+	ParcelUsedLandImpact int64 `json:"parcel_used_land_impact"`
+	ParcelCapacity int64 `json:"parcel_capacity"`
+	OwnerPoolUsedLandImpact int64 `json:"owner_pool_used_land_impact"`
+	OwnerPoolCapacity int64 `json:"owner_pool_capacity"`
+	RegionUsedLandImpact int64 `json:"region_used_land_impact"`
+	RegionCapacity int64 `json:"region_capacity"`
+}
+
+var (
+	ErrLandBuildForbidden = errors.New("parcel build permission denied")
+	ErrLandQuotaExceeded = errors.New("land impact quota exceeded")
+	ErrLandAccountingUnknown = errors.New("existing land impact accounting is unknown")
+)
+
+func normalizeLandJSON(raw json.RawMessage) ([]byte, error) {
+	if len(raw) == 0 { return []byte("{}"), nil }
+	if len(raw) > 64*1024 { return nil, fmt.Errorf("%w: JSON metadata exceeds 64 KiB", ErrInvalidLandMutation) }
+	var value map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+		return nil, fmt.Errorf("%w: metadata must be a JSON object", ErrInvalidLandMutation)
+	}
+	return json.Marshal(value)
+}
+
+// RezLandLinkset performs the first authoritative, quota-consuming rez path.
+// This initial profile intentionally accepts only legacy prim-only linksets;
+// modern mesh/physics/material weights require a trusted import pipeline and
+// cannot be supplied as creator-controlled numbers.
+func (s SQLLandStore) RezLandLinkset(ctx context.Context, userID, instanceID string, in RezLandLinksetInput) (RezLandLinksetResult, error) {
+	if s.DB == nil { return RezLandLinksetResult{}, errors.New("land database is not configured") }
+	if !uuidPattern.MatchString(userID) || !uuidPattern.MatchString(instanceID) {
+		return RezLandLinksetResult{}, fmt.Errorf("%w: invalid identity", ErrInvalidLandMutation)
+	}
+	if in.CellX < 0 || in.CellX > 63 || in.CellY < 0 || in.CellY > 63 || in.PrimCount == 0 || in.PrimCount > 100000 {
+		return RezLandLinksetResult{}, fmt.Errorf("%w: invalid cell or prim count", ErrInvalidLandMutation)
+	}
+	if in.IsMesh || in.PhysicsShape != "" && in.PhysicsShape != landimpact.PhysicsShapePrim ||
+		in.RootPhysicsShape != "" && in.RootPhysicsShape != landimpact.PhysicsShapePrim ||
+		in.UsesNormalOrSpecularMap {
+		return RezLandLinksetResult{}, landimpact.ErrUnknownWeights
+	}
+	payload, err := normalizeLandJSON(in.ObjectPayload)
+	if err != nil { return RezLandLinksetResult{}, err }
+	transform, err := normalizeLandJSON(in.Transform)
+	if err != nil { return RezLandLinksetResult{}, err }
+	li, err := landimpact.Calculate(landimpact.Input{
+		Profile: landimpact.Profile{ID:landimpact.ProfileSL,Version:landimpact.ProfileVersion2024},
+		PrimCount:in.PrimCount, PhysicsShape:landimpact.PhysicsShapePrim,
+		RootPhysicsShape:landimpact.PhysicsShapePrim,
+	})
+	if err != nil { return RezLandLinksetResult{}, err }
+
+	// Initialize a missing region through the same transactional bootstrap path
+	// used by the region snapshot API, then re-authorize against the live session
+	// inside the mutation transaction below.
+	var preflightWorldID string
+	if err := s.DB.QueryRowContext(ctx, "SELECT world_id::text FROM world_instances WHERE id=$1", instanceID).Scan(&preflightWorldID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) { return RezLandLinksetResult{}, ErrNotFound }
+		return RezLandLinksetResult{}, fmt.Errorf("resolve rez world: %w", err)
+	}
+	if _, err := s.GetLandRegion(ctx,userID,preflightWorldID,in.RegionX,in.RegionY); err != nil {
+		return RezLandLinksetResult{}, err
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil { return RezLandLinksetResult{}, fmt.Errorf("begin linkset rez: %w", err) }
+	defer tx.Rollback()
+
+	// Require a current editor session and serialize against instance mutations.
+	var worldID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT i.world_id::text
+		FROM world_instances i
+		JOIN world_memberships m ON m.world_id=i.world_id AND m.user_id=$2
+		JOIN world_sessions ws ON ws.instance_id=i.id AND ws.user_id=$2
+		WHERE i.id=$1 AND i.status='running'
+		  AND m.membership_role IN ('owner','admin','editor')
+		  AND ws.status='active' AND ws.lease_expires_at>now()
+		FOR UPDATE OF i
+	`, instanceID, userID).Scan(&worldID)
+	if errors.Is(err, sql.ErrNoRows) { return RezLandLinksetResult{}, ErrEntityForbidden }
+	if err != nil { return RezLandLinksetResult{}, fmt.Errorf("authorize linkset rez: %w", err) }
+
+	var regionCapacity int64
+	var objectBonus float64
+	err = tx.QueryRowContext(ctx, `
+		SELECT land_impact_capacity, object_bonus::float8
+		FROM world_land_regions WHERE world_id=$1 AND region_x=$2 AND region_y=$3
+		FOR UPDATE
+	`, worldID, in.RegionX, in.RegionY).Scan(&regionCapacity, &objectBonus)
+	if errors.Is(err, sql.ErrNoRows) { return RezLandLinksetResult{}, ErrNotFound }
+	if err != nil { return RezLandLinksetResult{}, fmt.Errorf("lock land region for rez: %w", err) }
+
+	var parcelID string
+	var allowBuild bool
+	var parcelOwner sql.NullString
+	var parcelGroup sql.NullString
+	err = tx.QueryRowContext(ctx, `
+		SELECT p.id::text, p.allow_build, p.owner_user_id::text, p.owner_group_id::text
+		FROM world_land_cells c
+		JOIN world_land_parcels p ON p.id=c.parcel_id
+		WHERE c.world_id=$1 AND c.region_x=$2 AND c.region_y=$3
+		  AND c.cell_x=$4 AND c.cell_y=$5 AND p.archived_at IS NULL
+		FOR UPDATE OF p
+	`, worldID, in.RegionX, in.RegionY, in.CellX, in.CellY).Scan(&parcelID,&allowBuild,&parcelOwner,&parcelGroup)
+	if errors.Is(err, sql.ErrNoRows) { return RezLandLinksetResult{}, ErrLandRegionIntegrity }
+	if err != nil { return RezLandLinksetResult{}, fmt.Errorf("resolve rez parcel: %w", err) }
+	if !allowBuild { return RezLandLinksetResult{}, ErrLandBuildForbidden }
+	if parcelGroup.Valid {
+		return RezLandLinksetResult{}, fmt.Errorf("%w: group-deeded parcel rez is not enabled until group authorization is implemented", ErrLandBuildForbidden)
+	}
+	_ = parcelOwner // allow_build is the current parcel policy gate; ownership does not bypass it.
+
+	var parcelArea int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT count(*) FROM world_land_cells WHERE parcel_id=$1
+	`, parcelID).Scan(&parcelArea); err != nil { return RezLandLinksetResult{}, fmt.Errorf("count parcel area: %w", err) }
+	parcelCapacity, err := landimpact.CalculateParcelCapacity(landimpact.CapacityInput{
+		RegionCapacity:uint64(regionCapacity), AreaSquareMeters:uint64(parcelArea*16), ObjectBonus:objectBonus,
+	})
+	if err != nil { return RezLandLinksetResult{}, err }
+
+	var ownerArea int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT count(*)
+		FROM world_land_cells c JOIN world_land_parcels p ON p.id=c.parcel_id
+		WHERE c.world_id=$1 AND c.region_x=$2 AND c.region_y=$3
+		  AND p.owner_user_id=$4 AND p.archived_at IS NULL
+	`, worldID, in.RegionX, in.RegionY, userID).Scan(&ownerArea); err != nil {
+		return RezLandLinksetResult{}, fmt.Errorf("count owner land pool: %w", err)
+	}
+	if ownerArea == 0 { return RezLandLinksetResult{}, ErrLandBuildForbidden }
+	ownerCapacity, err := landimpact.CalculateOwnerPoolCapacity(landimpact.CapacityInput{
+		RegionCapacity:uint64(regionCapacity), AreaSquareMeters:uint64(ownerArea*16), ObjectBonus:objectBonus,
+	})
+	if err != nil { return RezLandLinksetResult{}, err }
+
+	var parcelUsed, ownerUsed, regionUsed int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT count(*) FROM world_land_linksets
+		WHERE world_id=$1 AND region_x=$2 AND region_y=$3
+		  AND state='active' AND deleted_at IS NULL AND land_impact_known=FALSE
+	`, worldID,in.RegionX,in.RegionY).Scan(&parcelUsed); err != nil { return RezLandLinksetResult{}, err }
+	if parcelUsed > 0 { return RezLandLinksetResult{}, ErrLandAccountingUnknown }
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(sum(land_impact),0) FROM world_land_linksets
+		WHERE parcel_id=$1 AND state='active' AND deleted_at IS NULL AND land_impact_known=TRUE
+	`, parcelID).Scan(&parcelUsed); err != nil { return RezLandLinksetResult{}, err }
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(sum(l.land_impact),0)
+		FROM world_land_linksets l
+		JOIN world_land_parcels p ON p.id=l.parcel_id
+		WHERE l.world_id=$1 AND l.region_x=$2 AND l.region_y=$3
+		  AND l.owner_user_id=$4 AND l.state='active' AND l.deleted_at IS NULL
+		  AND l.land_impact_known=TRUE AND p.archived_at IS NULL
+	`, worldID,in.RegionX,in.RegionY,userID).Scan(&ownerUsed); err != nil { return RezLandLinksetResult{}, err }
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(sum(land_impact),0) FROM world_land_linksets
+		WHERE world_id=$1 AND region_x=$2 AND region_y=$3
+		  AND state='active' AND deleted_at IS NULL AND land_impact_known=TRUE
+	`, worldID,in.RegionX,in.RegionY).Scan(&regionUsed); err != nil { return RezLandLinksetResult{}, err }
+
+	add := int64(li.LandImpact)
+	if parcelUsed+add > int64(parcelCapacity) || ownerUsed+add > int64(ownerCapacity) || regionUsed+add > regionCapacity {
+		return RezLandLinksetResult{}, ErrLandQuotaExceeded
+	}
+	var linksetID string
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO world_land_linksets(
+			world_id,region_x,region_y,parcel_id,owner_user_id,prim_count,
+			is_mesh,physics_shape,root_physics_shape,uses_normal_or_specular_map,
+			land_impact_profile,land_impact_profile_version,land_impact_known,land_impact,
+			weight_source,object_payload,transform
+		) VALUES($1,$2,$3,$4,$5,$6,FALSE,'prim','prim',FALSE,$7,$8,TRUE,$9,'legacy-prim-count',$10::jsonb,$11::jsonb)
+		RETURNING id::text
+	`,worldID,in.RegionX,in.RegionY,parcelID,userID,in.PrimCount,li.ProfileID,li.ProfileVersion,li.LandImpact,string(payload),string(transform)).Scan(&linksetID)
+	if err != nil { return RezLandLinksetResult{}, fmt.Errorf("insert authoritative linkset: %w", err) }
+	newParcelUsed:=parcelUsed+add
+	if _,err:=tx.ExecContext(ctx,`UPDATE world_land_parcels SET used_land_impact=$2,updated_at=now() WHERE id=$1`,parcelID,newParcelUsed);err!=nil {
+		return RezLandLinksetResult{},fmt.Errorf("update parcel LI cache: %w",err)
+	}
+	sequence,err:=nextEntitySequence(ctx,tx,instanceID)
+	if err!=nil{return RezLandLinksetResult{},err}
+	eventPayload,_:=json.Marshal(map[string]any{"id":linksetID,"parcel_id":parcelID,"region_x":in.RegionX,"region_y":in.RegionY,"cell_x":in.CellX,"cell_y":in.CellY,"prim_count":in.PrimCount,"land_impact":li.LandImpact})
+	if err:=insertEntityEvent(ctx,tx,instanceID,userID,linksetID,"land.linkset.rezzed",sequence,eventPayload);err!=nil{return RezLandLinksetResult{},err}
+	if err:=tx.Commit();err!=nil{return RezLandLinksetResult{},fmt.Errorf("commit linkset rez: %w",err)}
+	if s.Hub!=nil {
+		s.Hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion,Type:"land.linkset.rezzed",WorldInstanceID:instanceID,UserID:userID,Sequence:sequence,Payload:eventPayload,At:time.Now().UTC()})
+	}
+	return RezLandLinksetResult{
+		ID:linksetID,WorldID:worldID,RegionX:in.RegionX,RegionY:in.RegionY,ParcelID:parcelID,
+		PrimCount:in.PrimCount,LandImpact:li.LandImpact,ParcelUsedLandImpact:newParcelUsed,
+		ParcelCapacity:int64(parcelCapacity),OwnerPoolUsedLandImpact:ownerUsed+add,
+		OwnerPoolCapacity:int64(ownerCapacity),RegionUsedLandImpact:regionUsed+add,RegionCapacity:regionCapacity,
+	},nil
+}
+
