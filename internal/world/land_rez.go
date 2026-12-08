@@ -244,7 +244,7 @@ func (s SQLLandStore) RezLandLinkset(ctx context.Context, userID, instanceID str
 	landSequence,err:=nextEntitySequence(ctx,tx,instanceID)
 	if err!=nil{return RezLandLinksetResult{},err}
 	landEventPayload,_:=json.Marshal(map[string]any{"id":linksetID,"entity_id":entity.ID,"parcel_id":parcelID,"region_x":in.RegionX,"region_y":in.RegionY,"cell_x":in.CellX,"cell_y":in.CellY,"prim_count":in.PrimCount,"land_impact":li.LandImpact})
-	if err:=insertEntityEvent(ctx,tx,instanceID,userID,linksetID,"land.linkset.rezzed",landSequence,landEventPayload);err!=nil{return RezLandLinksetResult{},err}
+	if err:=insertEntityEvent(ctx,tx,instanceID,userID,entity.ID,"land.linkset.rezzed",landSequence,landEventPayload);err!=nil{return RezLandLinksetResult{},err}
 	if err:=tx.Commit();err!=nil{return RezLandLinksetResult{},fmt.Errorf("commit linkset rez: %w",err)}
 	if s.Hub!=nil {
 		s.Hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion,Type:"entity.created",WorldInstanceID:instanceID,UserID:userID,Sequence:entitySequence,Payload:entityEventPayload,At:time.Now().UTC()})
@@ -375,7 +375,12 @@ func (s SQLLandStore) DeleteLandLinkset(ctx context.Context,userID,instanceID,li
 	sequence,err:=nextEntitySequence(ctx,tx,instanceID)
 	if err!=nil{return DeleteLandLinksetResult{},err}
 	payload,_:=json.Marshal(map[string]any{"id":linksetID,"entity_id":entityID.String,"parcel_id":parcelID,"revision":revision,"released_land_impact":released})
-	if err:=insertEntityEvent(ctx,tx,instanceID,userID,linksetID,"land.linkset.deleted",sequence,payload);err!=nil{return DeleteLandLinksetResult{},err}
+	var eventEntityID any
+	if entityID.Valid { eventEntityID=entityID.String }
+	if _,err:=tx.ExecContext(ctx,`
+		INSERT INTO world_instance_events(instance_id,sequence,event_type,actor_user_id,entity_id,payload)
+		VALUES($1,$2,'land.linkset.deleted',$3,$4,$5::jsonb)
+	`,instanceID,sequence,userID,eventEntityID,string(payload));err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("append land linkset delete event: %w",err)}
 	if err:=tx.Commit();err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("commit linkset delete: %w",err)}
 	if s.Hub!=nil{
 		if entityID.Valid{s.Hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion,Type:"entity.deleted",WorldInstanceID:instanceID,UserID:userID,Sequence:entitySequence,Payload:entityPayload,At:time.Now().UTC()})}
