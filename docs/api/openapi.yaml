@@ -345,6 +345,98 @@ paths:
           description: Caller is not the owner
         "404":
           description: World not found
+  /api/v1/worlds/{worldID}/scene-upload-sessions:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Create a short-lived owner-only scene upload session
+      description: Creates a one-use upload slot for an opaque package archive. Maximum three active sessions per world, 600 MiB per upload, one-hour expiry. The archive is stored only in quarantine and is not served by scene-origin or published to the catalog.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "201":
+          description: Upload session created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, world_id, status, max_bytes, expires_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  world_id:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    const: created
+                  max_bytes:
+                    type: integer
+                    format: int64
+                  expires_at:
+                    type: string
+                    format: date-time
+        "403":
+          description: Caller is not the world owner
+        "429":
+          description: Active upload-session limit reached
+  /api/v1/scene-upload-sessions/{sessionID}/content:
+    parameters:
+      - in: path
+        name: sessionID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      summary: Stream one opaque package archive into quarantine
+      description: Raw request body only; no caller filename or storage path is accepted. The server streams at most 600 MiB to a temporary file, syncs it, atomically creates the opaque quarantine object and records its SHA-256. A session can be uploaded only once. This endpoint does not extract, validate, scan or publish the archive.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "201":
+          description: Bytes stored in quarantine; validation is not yet complete
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [session_id, status, content_bytes, content_sha256]
+                properties:
+                  session_id:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    const: uploaded
+                  content_bytes:
+                    type: integer
+                    format: int64
+                  content_sha256:
+                    type: string
+                    pattern: "^[0-9a-f]{64}$"
+        "400":
+          description: Empty or incomplete upload
+        "401":
+          description: Authentication required
+        "409":
+          description: Session expired, already used or unavailable
+        "413":
+          description: Upload exceeds the session or service size limit
   /api/v1/worlds/{worldID}/scenes:
     parameters:
       - in: path
