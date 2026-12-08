@@ -169,9 +169,10 @@ func main() {
 		}
 		store := world.SQLStore{DB: db}
 		world.Handler{Store: store}.Register(mux, auth)
-		world.LandHandler{Store: world.SQLLandStore{DB: db}}.Register(mux, auth)
+		
 		runtimeHub = world.NewPresenceHub()
 		runtimeHub.EnableDurableEventDispatch()
+		world.LandHandler{Store: world.SQLLandStore{DB: db, Hub: runtimeHub}}.Register(mux, auth)
 		fanoutReady = make(chan struct{})
 		runtimeFanout = &world.PostgresRuntimeTransientFanout{DSN: dsn, Hub: runtimeHub, Ready: fanoutReady}
 		terrain.Handler{Store: terrain.SQLStore{DB: db}, Replicator: world.TerrainReplication{DB: db, Hub: runtimeHub}}.Register(mux, auth)
