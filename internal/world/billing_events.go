@@ -61,8 +61,7 @@ func (s SQLStore) ApplyVerifiedSubscriptionEvent(ctx context.Context, in Verifie
         len(sub.ProviderSubscriptionID) > 200 ||
         !sceneIDPattern.MatchString(sub.PlanCode) || len(sub.PlanCode) > 64 ||
         !validBillingSubscriptionStatus(sub.Status) ||
-        !sub.CurrentPeriodEnd.After(sub.CurrentPeriodStart) ||
-        sub.CurrentPeriodEnd.After(in.EventCreatedAt.AddDate(5, 0, 0)) {
+        !sub.CurrentPeriodEnd.After(sub.CurrentPeriodStart) {
         return BillingEventResult{}, fmt.Errorf("%w: invalid subscription identity, plan, status or billing period", ErrBillingEventInvalid)
     }
 
@@ -118,9 +117,13 @@ func (s SQLStore) ApplyVerifiedSubscriptionEvent(ctx context.Context, in Verifie
         var existingUser, existingWorld string
         var lastEvent sql.NullTime
         readErr := tx.QueryRowContext(ctx, `
-            SELECT id::text, user_id::text, world_id::text, last_provider_event_at
+            SELECT id::text, user_id::text, world_id::text, last_provider_event_at,
+                   plan_code, status, current_period_start, current_period_end,
+                   cancel_at_period_end
             FROM world_subscriptions WHERE provider=$1 AND provider_subscription_id=$2
-        `, in.Provider, sub.ProviderSubscriptionID).Scan(&item.ID, &existingUser, &existingWorld, &lastEvent)
+        `, in.Provider, sub.ProviderSubscriptionID).Scan(
+            &item.ID, &existingUser, &existingWorld, &lastEvent, &item.PlanCode,
+            &item.Status, &item.CurrentPeriodStart, &item.CurrentPeriodEnd, &item.CancelAtPeriodEnd)
         if errors.Is(readErr, sql.ErrNoRows) {
             return BillingEventResult{}, fmt.Errorf("%w: subscription upsert returned no row", ErrSubscriptionIdentityConflict)
         }
@@ -130,7 +133,9 @@ func (s SQLStore) ApplyVerifiedSubscriptionEvent(ctx context.Context, in Verifie
         }
         if lastEvent.Valid && lastEvent.Time.After(in.EventCreatedAt) {
             if err := tx.Commit(); err != nil { return BillingEventResult{}, fmt.Errorf("commit stale billing event: %w", err) }
-            return BillingEventResult{Subscription:WorldSubscription{ID:item.ID}, Stale:true}, nil
+            item.UserID, item.WorldID, item.Provider = existingUser, existingWorld, in.Provider
+            item.ProviderSubscriptionID = sub.ProviderSubscriptionID
+            return BillingEventResult{Subscription:item, Stale:true}, nil
         }
         return BillingEventResult{}, fmt.Errorf("subscription update returned no row without a newer event")
     }
