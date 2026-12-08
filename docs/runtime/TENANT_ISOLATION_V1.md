@@ -13,8 +13,8 @@ InRealm private-world content is governed only by InRealm authorization. Seeing 
 
 ## 2. Security boundaries
 
-- **Tenant boundary:** one independently rented InRealm world (\`world_id\`) and its owner-controlled membership/grants.
-- **Runtime boundary:** one running room/session instance (\`world_instance_id\`) within a tenant world. Realtime presence, avatar state, room audio and scene events are scoped to this ID.
+- **Tenant boundary:** one independently rented InRealm world (`world_id`) and its owner-controlled membership/grants.
+- **Runtime boundary:** one running room/session instance (`world_instance_id`) within a tenant world. Realtime presence, avatar state, room audio and scene events are scoped to this ID.
 - **SL anchor:** a shared entry reference only. It is not an authorization principal, tenant ID, world ID, or permission grant.
 - **Account identity:** the authenticated InRealm user linked to an SL identity. Client-supplied owner IDs, tenant IDs, roles or membership claims are never authoritative.
 
@@ -22,7 +22,7 @@ A tenant may run more than one room/instance inside its own world. Those instanc
 
 ## 3. Default-deny policy
 
-1. New tenant worlds default to \`private\`.
+1. New tenant worlds default to `private`.
 2. Only the owner and explicitly authorized members/visitors may discover or enter a private world.
 3. Cross-tenant invitations are explicit, scoped to one target world, revocable, and optionally time-limited. They do not grant access to the inviter's other worlds.
 4. No cross-tenant visibility or data access is implied by shared SL parcel, region, coordinates, distance, account linkage, or common backend process.
@@ -38,7 +38,7 @@ Every operation that accepts a world, instance, session, entity, chunk, package,
 - Terrain: verify both world ownership and the requested chunk's world binding.
 - Room audio: verify the active session and exact instance.
 - WebSocket ticket: single-use, short-lived, and bound to user + session + world + exact instance.
-- WebSocket frames and cross-node fan-out: route only by authenticated \`world_instance_id\`; ignore client-supplied identity fields.
+- WebSocket frames and cross-node fan-out: route only by authenticated `world_instance_id`; ignore client-supplied identity fields.
 - Scene packages and assets: do not expose private origin URLs in catalog responses. Use short-lived, scoped delivery grants before private bytes can be fetched.
 - Cache keys: include tenant/world identity and, for runtime state, instance identity. Never key private data by SL parcel or spatial coordinates alone.
 - Logs, metrics and admin tools: do not expose private content or presence to other tenants; privileged access must be separately authorized and audited.
@@ -70,6 +70,6 @@ At minimum, automated tests must prove:
 
 ## 7. Current implementation status
 
-The Runtime WebSocket ticket and fan-out paths are scoped to exact \`world_instance_id\`. Regression coverage verifies wrong-instance ticket rejection, no cross-instance scene-event delivery, private-world discovery/entry denial, and access denial after a scene entitlement is revoked for entity-list reads, room-audio reads and checkpoint writes. Session heartbeat renewal and resume already reject revoked package access.
+The Runtime WebSocket ticket and fan-out paths are scoped to exact `world_instance_id`. Regression coverage verifies wrong-instance ticket rejection, no cross-instance scene-event delivery, private-world discovery/entry denial, and access denial after a scene entitlement is revoked for entity-list reads, room-audio reads and checkpoint writes. Session heartbeat renewal and resume already reject revoked package access.
 
 This is an initial isolation slice, not a completed tenant-security certification. Terrain read policy, every HTTP resource handler, private asset delivery, cache boundaries, administrative access, invitation lifecycle, and cross-tenant data queries still require systematic audit and targeted integration tests. Keep the implementation Draft until those gates pass.
