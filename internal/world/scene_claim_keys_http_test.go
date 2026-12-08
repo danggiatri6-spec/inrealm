@@ -32,7 +32,7 @@ func TestSceneClaimRedeemUsesAuthenticatedPrincipal(t *testing.T) {
 	mux := http.NewServeMux()
 	auth := identity.Authenticator{Resolver: identity.DevHeaderResolver{}}
 	SceneClaimsHandler{Store: store}.Register(mux, auth)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/scene-claims/redeem", strings.NewReader(`{"key":"IRSC-ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVWXYZ2345"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/scene-claims/redeem", strings.NewReader(`{"key":"IRSC-ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRST"}`))
 	req.Header.Set("X-Dev-User-ID", "authenticated-user")
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, req)
