@@ -78,3 +78,21 @@ Movement, object placement, object entry, scripts and terraform commands must ca
 - No land sale settlement or payment processing; initial purchases remain within SL as previously decided.
 - No claim that access lists, bans, group roles, object return, terraform enforcement or realtime Viewer overlays are implemented by the schema alone.
 - No independent water depth, terrain ownership or terrain-chunk parcel binding.
+
+
+## 9. Land Impact capacity semantics (SL-compatible)
+
+Land Impact is budgeted at both parcel and region/owner-pool levels; it is not a fixed number per parcel.
+
+- Each region stores its configured total `land_impact_capacity`. The schema default of 15,000 is a compatibility starting point, not a universal SL region type; operators must configure the correct capacity for the region profile (for example, different Mainland/private-region tiers).
+- Each region stores an `object_bonus` multiplier in the SL-supported range 1.000–10.000. It changes parcel-local capacity but never increases the region's total capacity.
+- Parcel area is the count of its assigned 4m × 4m cells multiplied by 16 m².
+- Base parcel capacity is proportional to area: region LI capacity × parcel area / 65,536 m². Apply the configured object bonus, then cap the parcel-local result at the region's total capacity. Use deterministic integer rounding compatible with SL-observed fixtures.
+- Parcels belonging to the same owner in the same region share their regional owner pool. Group-deeded parcels share a group pool. Capacity cannot be shared across regions. The backend must calculate both the parcel-local allowance and the owner/group regional pool before accepting a rez.
+- Region-wide used LI must never exceed region capacity, even if object bonus makes an individual parcel's displayed capacity larger than its proportional base.
+- `used_land_impact` on a parcel is a transactional cache, not the source of truth. It must be reconciled against active linkset records. The future linkset accounting table is the authoritative per-object source.
+- The object budget policy for selected/sat-upon objects must be modeled explicitly if exact SL vehicle/selection behavior is required; do not silently exempt them from region capacity.
+
+The official SL guidance confirms proportional parcel capacity, same-owner/group sharing within a region, and that object bonus redistributes parcel allowance without increasing the region-wide cap. See https://lindenlab.freshdesk.com/support/solutions/articles/31000171180-managing-parcel-objects and https://community.secondlife.com/knowledgebase/english/managing-your-parcel-r49/.
+
+This section defines the contract; it does not implement rez enforcement.
