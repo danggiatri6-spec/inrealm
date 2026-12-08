@@ -44,7 +44,7 @@ type PresencePrincipal struct {
 
 type RuntimeStore interface {
 	EnterWorld(context.Context, string, string, EnterWorldInput) (EnterWorldResult, error)
-	ConsumeWorldSessionTicket(context.Context, string) (PresencePrincipal, error)
+	ConsumeWorldSessionTicket(context.Context, string, string) (PresencePrincipal, error)
 }
 
 var (
@@ -121,7 +121,7 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 	}, nil
 }
 
-func (s SQLStore) ConsumeWorldSessionTicket(ctx context.Context, token string) (PresencePrincipal, error) {
+func (s SQLStore) ConsumeWorldSessionTicket(ctx context.Context, token, expectedInstanceID string) (PresencePrincipal, error) {
 	if token == "" || len(token) > 128 { return PresencePrincipal{}, ErrRuntimeTicket }
 	hash := sha256.Sum256([]byte(token))
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -132,10 +132,10 @@ func (s SQLStore) ConsumeWorldSessionTicket(ctx context.Context, token string) (
 		UPDATE world_session_tickets t
 		SET consumed_at = now()
 		FROM world_sessions s
-		WHERE t.token_hash = $1 AND t.consumed_at IS NULL AND t.revoked_at IS NULL
+		WHERE t.token_hash = $1 AND t.instance_id = $2 AND t.consumed_at IS NULL AND t.revoked_at IS NULL
 		  AND t.expires_at > now() AND s.id = t.session_id AND s.status = 'active'
 		  AND s.lease_expires_at > now()
-		RETURNING t.instance_id::text, t.session_id::text, t.user_id::text`, hash[:]).Scan(
+		RETURNING t.instance_id::text, t.session_id::text, t.user_id::text`, hash[:], expectedInstanceID).Scan(
 		&p.WorldInstanceID, &p.SessionID, &p.UserID)
 	if errors.Is(err, sql.ErrNoRows) { return PresencePrincipal{}, ErrRuntimeTicket }
 	if err != nil { return PresencePrincipal{}, fmt.Errorf("consume websocket ticket: %w", err) }
@@ -264,7 +264,7 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 	token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
 	if token == authHeader || token == "" { http.Error(w, "missing bearer ticket", http.StatusUnauthorized); return }
-	principal, err := h.Store.ConsumeWorldSessionTicket(r.Context(), token)
+	principal, err := h.Store.ConsumeWorldSessionTicket(r.Context(), token, instanceID)
 	if err != nil || principal.WorldInstanceID != instanceID { http.Error(w, "invalid or expired ticket", http.StatusUnauthorized); return }
 	upgrader := h.Upgrader
 	if upgrader.ReadBufferSize == 0 { upgrader.ReadBufferSize = 1024 }
