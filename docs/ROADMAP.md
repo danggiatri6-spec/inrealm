@@ -99,7 +99,7 @@ M2, M3 and M4 are one required first-release vertical slice. Do not defer one of
 - [ ] Friends, groups and invitations.
 - [ ] Product catalog, creator offers, order lifecycle and commerce domain.
 - [ ] Payment-provider checkout/webhook integration and verified purchase fulfillment that issues Scene claim keys.
-- [ ] Customer deployment editing with optimistic revision control, Hybrid Viewer automatic activation, deployment-specific asset download grants and SL Rezzer/pod ownership proof.
+- [ ] Hybrid Viewer automatic activation, deployment-specific asset download grants and SL Rezzer/pod ownership proof.
 - [ ] Deployment subscriptions, authoritative InRealm Prim metering, invoices and usage snapshots.
 - [ ] Ledger-based transactions and audit trail.
 - [ ] External payment integration after legal and operational review.
