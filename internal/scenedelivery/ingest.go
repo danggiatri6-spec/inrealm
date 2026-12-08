@@ -105,6 +105,14 @@ func IngestPackage(sourceDir, storageRoot, worldID, packageID, version string) (
 	if err := ensureRealDirectoryTree(rootResolved, parent); err != nil {
 		return "", fmt.Errorf("prepare package parent: %w", err)
 	}
+	lockPath := filepath.Join(parent, "."+version+".ingest.lock")
+	lock, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if os.IsExist(err) { return "", errors.New("another ingestion is publishing this package version") }
+		return "", fmt.Errorf("acquire package publish lock: %w", err)
+	}
+	_ = lock.Close()
+	defer os.Remove(lockPath)
 	if _, err := os.Lstat(finalDir); err == nil {
 		return "", errors.New("package version already exists; published versions are immutable")
 	} else if !os.IsNotExist(err) {
@@ -141,6 +149,7 @@ func copyVerifiedFile(source, destination string, max int64, expected string) er
 	written, copyErr := io.Copy(io.MultiWriter(out, hash), io.LimitReader(in, max+1))
 	closeErr := out.Close()
 	if copyErr != nil { return copyErr }
+	if syncErr := out.Sync(); syncErr != nil { return syncErr }
 	if closeErr != nil { return closeErr }
 	if written != info.Size() || written > max { return errors.New("file size changed during staging or exceeded its limit") }
 	if hex.EncodeToString(hash.Sum(nil)) != expected { return errors.New("SHA-256 digest mismatch") }
