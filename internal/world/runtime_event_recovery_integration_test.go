@@ -116,6 +116,50 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 	}
 	snapshot = scheduledSnapshot
 
+	// Retention must wait for all three independent safety conditions:
+	// a usable snapshot, every live Viewer ACK, and every node dispatcher cursor.
+	watermarks, err := store.RuntimeEventRetentionWatermarks(ctx)
+	if err != nil { t.Fatalf("read initial retention watermark: %v", err) }
+	findWatermark := func(items []RuntimeEventRetentionWatermark) RuntimeEventRetentionWatermark {
+		for _, item := range items { if item.WorldInstanceID == entry.WorldInstanceID { return item } }
+		t.Fatalf("retention watermark missing instance %s", entry.WorldInstanceID)
+		return RuntimeEventRetentionWatermark{}
+	}
+	initialWatermark := findWatermark(watermarks)
+	if initialWatermark.SafeThroughSequence != 0 || initialWatermark.ActiveSessionAck != 0 {
+		t.Fatalf("unacknowledged active session must block retention: %+v", initialWatermark)
+	}
+	if _, err := store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, scheduledSequence); err != nil {
+		t.Fatalf("acknowledge runtime events for retention test: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO world_runtime_dispatch_cursors(node_id,instance_id,last_sequence)
+		VALUES('retention-node-a',$1,$2)`, entry.WorldInstanceID, scheduledSequence); err != nil {
+		t.Fatalf("insert first retention dispatcher cursor: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO world_runtime_dispatch_cursors(node_id,instance_id,last_sequence)
+		VALUES('retention-node-b',$1,$2)`, entry.WorldInstanceID, scheduledSequence-1); err != nil {
+		t.Fatalf("insert lagging retention dispatcher cursor: %v", err)
+	}
+	watermarks, err = store.RuntimeEventRetentionWatermarks(ctx)
+	if err != nil { t.Fatalf("read lagging-node retention watermark: %v", err) }
+	laggingWatermark := findWatermark(watermarks)
+	if laggingWatermark.SafeThroughSequence != scheduledSequence-1 {
+		t.Fatalf("lagging dispatcher must constrain retention watermark: %+v", laggingWatermark)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE world_runtime_dispatch_cursors SET last_sequence=$3,updated_at=now()
+		WHERE node_id='retention-node-b' AND instance_id=$1`, entry.WorldInstanceID, scheduledSequence-1, scheduledSequence); err != nil {
+		t.Fatalf("advance lagging retention dispatcher cursor: %v", err)
+	}
+	watermarks, err = store.RuntimeEventRetentionWatermarks(ctx)
+	if err != nil { t.Fatalf("read fully acknowledged retention watermark: %v", err) }
+	readyWatermark := findWatermark(watermarks)
+	if readyWatermark.SafeThroughSequence != scheduledSequence ||
+		readyWatermark.LatestSnapshotSequence != scheduledSequence ||
+		readyWatermark.ActiveSessionAck != scheduledSequence ||
+		readyWatermark.DispatcherCursor != scheduledSequence {
+		t.Fatalf("expected retention watermark to advance only after all barriers: %+v", readyWatermark)
+	}
+
 	// A retention gap must stop replay rather than silently returning a partial
 	// stream that could leave the Viewer with an inconsistent state.
 	if _, err := db.ExecContext(ctx, `DELETE FROM world_instance_events WHERE instance_id=$1 AND sequence=1`, entry.WorldInstanceID); err != nil {
