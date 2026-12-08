@@ -107,7 +107,7 @@ func (s SQLStore) SaveWorldSessionCheckpoint(ctx context.Context, sessionID, use
 			rotation_z = EXCLUDED.rotation_z, rotation_w = EXCLUDED.rotation_w,
 			velocity_x = EXCLUDED.velocity_x, velocity_y = EXCLUDED.velocity_y, velocity_z = EXCLUDED.velocity_z,
 			grounded = EXCLUDED.grounded, checkpointed_at = now()
-		RETURNING checkpointed_at`,
+		`,
 		sessionID, userID,
 		in.Position[0], in.Position[1], in.Position[2],
 		in.Rotation[0], in.Rotation[1], in.Rotation[2], in.Rotation[3],
@@ -154,12 +154,18 @@ func (s SQLStore) ResumeWorldSession(ctx context.Context, sessionID, userID stri
 	hash := sha256.Sum256([]byte(result.WSTicket))
 	result.WSTicketExpiresAt = time.Now().UTC().Add(30 * time.Second)
 
-	if _, err := tx.ExecContext(ctx, `
+	updated, err := tx.ExecContext(ctx, `
 		UPDATE world_sessions SET status='active', last_seen_at=now(),
 			lease_expires_at=now() + interval '90 seconds'
 		WHERE id=$1 AND user_id=$2 AND status IN ('active','suspended')
-			AND lease_expires_at > now()`, sessionID, userID); err != nil {
+			AND lease_expires_at > now()`, sessionID, userID)
+	if err != nil {
 		return ResumeWorldSessionResult{}, fmt.Errorf("renew resumed world session: %w", err)
+	}
+	if count, err := updated.RowsAffected(); err != nil {
+		return ResumeWorldSessionResult{}, fmt.Errorf("check resumed session renewal: %w", err)
+	} else if count != 1 {
+		return ResumeWorldSessionResult{}, ErrRuntimeSessionExpired
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE world_session_tickets SET revoked_at=now()
