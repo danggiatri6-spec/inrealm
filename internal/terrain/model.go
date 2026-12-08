@@ -32,7 +32,7 @@ type Store interface {
 }
 
 type ChunkEventWriter interface {
-	PersistTerrainChunkUpdated(ctx context.Context, tx *sql.Tx, actorUserID string, chunk Chunk) (func(), error)
+	PersistTerrainChunkUpdated(ctx context.Context, tx *sql.Tx, actorUserID, worldID string, chunkX, chunkY int32, version uint64, samplesPerSide uint32, chunkWorldSize, sampleSpacing float64) (func(), error)
 }
 
 type AtomicChunkStore interface {
