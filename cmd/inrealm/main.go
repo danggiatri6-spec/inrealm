@@ -151,6 +151,9 @@ func main() {
 			log.Printf("short-lived scene download grants enabled; publish the derived Ed25519 public key to the private delivery origin")
 		}
 		world.SceneDownloadGrantHandler{Worlds: store, Packages: store, Signer: sceneGrantSigner}.Register(mux, auth)
+		runtimeHub := world.NewPresenceHub()
+		world.RuntimeHandler{Store: store, Hub: runtimeHub}.Register(mux, auth)
+		world.EntityHandler{Store: store, Hub: runtimeHub}.Register(mux, auth)
 		if quarantineRoot := strings.TrimSpace(os.Getenv("INREALM_SCENE_QUARANTINE_ROOT")); quarantineRoot != "" {
 			uploadHandler, uploadErr := scenedelivery.NewUploadHandler(quarantineRoot, scenedelivery.SQLUploadStore{DB: db})
 			if uploadErr != nil { log.Fatalf("scene upload quarantine configuration failed: %v", uploadErr) }

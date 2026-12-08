@@ -1,0 +1,141 @@
+package world
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/danggiatri6-spec/inrealm/internal/platform"
+)
+
+func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" { t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test") }
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := platform.OpenDatabase(ctx, dsn)
+	if err != nil { t.Fatalf("open database: %v", err) }
+	defer db.Close()
+	if err := platform.Migrate(ctx, db); err != nil { t.Fatalf("migrate: %v", err) }
+
+	suffix := time.Now().UTC().Format("20060102150405.000000000")
+	createUser := func(label string) string {
+		t.Helper()
+		var id string
+		if err := db.QueryRowContext(ctx, "INSERT INTO users(email, display_name) VALUES($1,$2) RETURNING id::text",
+			fmt.Sprintf("%s-%s@example.test", label, suffix), label).Scan(&id); err != nil { t.Fatalf("create user: %v", err) }
+		return id
+	}
+	ownerID, visitorID := createUser("runtime-owner"), createUser("runtime-visitor")
+	store := SQLStore{DB:db}
+	w, err := store.Create(ctx, ownerID, CreateInput{
+		Slug:"runtime-"+time.Now().UTC().Format("20060102150405"),
+		Name:"Runtime Verification", Type:TypeResident, Visibility:VisibilityPublic,
+	})
+	if err != nil { t.Fatalf("create world: %v", err) }
+	active := StateActive
+	if _, err := store.Update(ctx, ownerID, w.ID, UpdateInput{State:&active}); err != nil { t.Fatalf("activate world: %v", err) }
+	pkg, err := store.PublishScenePackage(ctx, ownerID, w.ID, PublishScenePackageInput{
+		SceneID:"presence-test", Version:"1", Name:"Presence Test",
+		ManifestURL:"https://assets.example.test/presence/manifest.json",
+		ManifestSHA256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	})
+	if err != nil { t.Fatalf("publish scene package: %v", err) }
+
+	restrictedPackage, err := store.PublishScenePackage(ctx, ownerID, w.ID, PublishScenePackageInput{
+		SceneID:"entitlement-test", Version:"1", Name:"Entitlement Test",
+		ManifestURL:"https://assets.example.test/entitlement/manifest.json",
+		ManifestSHA256:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		AccessPolicy:"entitlement",
+	})
+	if err != nil { t.Fatalf("publish entitlement-gated package: %v", err) }
+	if _, err := store.EnterWorld(ctx, visitorID, w.ID, EnterWorldInput{ScenePackageID:restrictedPackage.ID, RoomKey:"private", ProtocolVersion:runtimeProtocolVersion}); !errors.Is(err, ErrRuntimeAccess) {
+		t.Fatalf("visitor without scene entitlement must not enter: %v", err)
+	}
+	if _, err := store.GrantScenePackageAccess(ctx, ownerID, w.ID, restrictedPackage.ID, visitorID, nil); err != nil {
+		t.Fatalf("grant scene entitlement: %v", err)
+	}
+	if _, err := store.EnterWorld(ctx, visitorID, w.ID, EnterWorldInput{ScenePackageID:restrictedPackage.ID, RoomKey:"private", ProtocolVersion:runtimeProtocolVersion}); err != nil {
+		t.Fatalf("visitor with scene entitlement should enter: %v", err)
+	}
+
+	input := EnterWorldInput{ScenePackageID:pkg.ID, RoomKey:"main", ClientBuild:"integration-test", ProtocolVersion:runtimeProtocolVersion}
+	first, err := store.EnterWorld(ctx, ownerID, w.ID, input)
+	if err != nil { t.Fatalf("owner enter: %v", err) }
+	second, err := store.EnterWorld(ctx, visitorID, w.ID, input)
+	if err != nil { t.Fatalf("visitor enter: %v", err) }
+	if first.WorldInstanceID != second.WorldInstanceID { t.Fatalf("users resolved to different instances: %s != %s", first.WorldInstanceID, second.WorldInstanceID) }
+	if first.SessionID == second.SessionID { t.Fatal("different users received the same session id") }
+
+	one, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket, first.WorldInstanceID)
+	if err != nil { t.Fatalf("consume first websocket ticket: %v", err) }
+	two, err := store.ConsumeWorldSessionTicket(ctx, second.WSTicket, second.WorldInstanceID)
+	if err != nil { t.Fatalf("consume second websocket ticket: %v", err) }
+	if one.WorldInstanceID != two.WorldInstanceID || one.UserID != ownerID || two.UserID != visitorID {
+		t.Fatalf("ticket identities do not match shared instance: first=%+v second=%+v", one, two)
+	}
+	if err := store.RenewWorldSession(ctx, one); err != nil {
+		t.Fatalf("renew active owner session: %v", err)
+	}
+	var leaseHasFreshWindow bool
+	if err := db.QueryRowContext(ctx, `SELECT lease_expires_at > now() + interval '80 seconds' FROM world_sessions WHERE id = $1`, one.SessionID).Scan(&leaseHasFreshWindow); err != nil {
+		t.Fatalf("read renewed session lease: %v", err)
+	}
+	if !leaseHasFreshWindow { t.Fatal("session renewal did not extend the lease by approximately 90 seconds") }
+	if _, err := store.ConsumeWorldSessionTicket(ctx, first.WSTicket, first.WorldInstanceID); err == nil {
+		t.Fatal("websocket ticket must be single-use")
+	}
+
+	if _, err := store.AddMember(ctx, ownerID, w.ID, visitorID, "editor"); err != nil {
+		t.Fatalf("grant editor role: %v", err)
+	}
+	created, err := store.CreateEntity(ctx, ownerID, first.WorldInstanceID, CreateEntityInput{
+		EntityType:"primitive",
+		Transform:EntityTransform{Position:[3]float64{1,2,3},Rotation:[4]float64{0,0,0,1},Scale:[3]float64{1,1,1}},
+		Components:[]byte(`{"shape":"cube"}`),
+	})
+	if err != nil { t.Fatalf("create persistent entity: %v",err) }
+	moved := EntityTransform{Position:[3]float64{4,5,6},Rotation:[4]float64{0,0,0,1},Scale:[3]float64{2,2,2}}
+	updated, err := store.UpdateEntity(ctx,visitorID,first.WorldInstanceID,created.Entity.ID,UpdateEntityInput{BaseRevision:1,Transform:&moved})
+	if err != nil { t.Fatalf("update entity as editor: %v",err) }
+	if updated.Entity.Revision != 2 || updated.Sequence != created.Sequence+1 {
+		t.Fatalf("unexpected entity revision/sequence: %+v",updated)
+	}
+	if _, err := store.UpdateEntity(ctx,ownerID,first.WorldInstanceID,created.Entity.ID,UpdateEntityInput{BaseRevision:1,Transform:&moved}); !errors.Is(err,ErrEntityRevision) {
+		t.Fatalf("stale edit should conflict, got %v",err)
+	}
+	deleted, err := store.DeleteEntity(ctx,ownerID,first.WorldInstanceID,created.Entity.ID,2)
+	if err != nil { t.Fatalf("delete entity: %v",err) }
+	if deleted.Entity.Revision != 3 { t.Fatalf("delete should advance revision to 3, got %d",deleted.Entity.Revision) }
+
+	// A fresh database connection must observe the committed entity and event log.
+	reopened, err := platform.OpenDatabase(ctx,dsn)
+	if err != nil { t.Fatalf("open fresh database connection: %v",err) }
+	defer reopened.Close()
+	var persistedRevision int64
+	var persistedTransform []byte
+	if err := reopened.QueryRowContext(ctx,`SELECT revision, transform FROM world_entities WHERE id=$1`,created.Entity.ID).Scan(&persistedRevision,&persistedTransform); err != nil {
+		t.Fatalf("read persisted entity from fresh connection: %v",err)
+	}
+	var decodedTransform EntityTransform
+	if err := json.Unmarshal(persistedTransform,&decodedTransform); err != nil { t.Fatalf("decode persisted transform: %v",err) }
+	if persistedRevision != 3 || decodedTransform.Position[0] != 4 {
+		t.Fatalf("unexpected persisted entity state: revision=%d transform=%s",persistedRevision,persistedTransform)
+	}
+	var eventCount int
+	if err := reopened.QueryRowContext(ctx,`SELECT count(*) FROM world_instance_events WHERE instance_id=$1 AND entity_id=$2`,first.WorldInstanceID,created.Entity.ID).Scan(&eventCount); err != nil {
+		t.Fatalf("read persisted entity event log: %v",err)
+	}
+	if eventCount != 3 { t.Fatalf("expected create/update/delete event log, got %d",eventCount) }
+	if _, err := db.ExecContext(ctx, `UPDATE world_sessions SET joined_at = now() - interval '2 minutes', lease_expires_at = now() - interval '1 second' WHERE id = $1`, one.SessionID); err != nil {
+		t.Fatalf("expire owner session for renewal guard test: %v", err)
+	}
+	if err := store.RenewWorldSession(ctx, one); !errors.Is(err, ErrRuntimeSessionExpired) {
+		t.Fatalf("expired session must not be renewed, got %v", err)
+	}
+
+}
