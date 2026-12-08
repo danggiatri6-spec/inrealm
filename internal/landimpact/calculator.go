@@ -31,16 +31,18 @@ func Calculate(input Input) (Result, error) {
 	if input.PhysicsShape == "" {
 		input.PhysicsShape = PhysicsShapePrim
 	}
+	if input.RootPhysicsShape == "" {
+		input.RootPhysicsShape = PhysicsShapePrim
+	}
+	if input.RootPhysicsShape != PhysicsShapePrim && input.RootPhysicsShape != PhysicsShapeConvexHull {
+		return Result{}, fmt.Errorf("%w: root prim must use Prim or Convex Hull physics", ErrInvalidInput)
+	}
 	if input.PhysicsShape != PhysicsShapePrim && input.PhysicsShape != PhysicsShapeConvexHull && input.PhysicsShape != PhysicsShapeNone {
 		return Result{}, fmt.Errorf("%w: unknown physics shape %q", ErrInvalidInput, input.PhysicsShape)
 	}
-	if input.PhysicsShape == PhysicsShapeNone && input.PrimCount == 1 {
-		// SL does not permit the root prim to use Physics Shape Type None.
-		return Result{}, fmt.Errorf("%w: root prim cannot use physics shape none", ErrInvalidInput)
-	}
-
 	modern := input.HasMesh ||
 		input.PhysicsShape != PhysicsShapePrim ||
+		input.RootPhysicsShape != PhysicsShapePrim ||
 		input.UsesNormalOrSpecularMap
 
 	if !modern {
@@ -80,9 +82,17 @@ func Calculate(input Input) (Result, error) {
 		DownloadWeight: input.DownloadWeight,
 		PhysicsWeight: input.PhysicsWeight,
 		ServerWeight: input.ServerWeight,
-		LandImpact: uint64(math.Round(maxWeight)),
+		LandImpact: maxUint64(1, uint64(math.Round(maxWeight))),
 		ProfileID: input.Profile.ID,
 		ProfileVersion: input.Profile.Version,
 		WeightSource: input.WeightSource,
 	}, nil
+}
+
+
+func maxUint64(a, b uint64) uint64 {
+	if a > b {
+		return a
+	}
+	return b
 }
