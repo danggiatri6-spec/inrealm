@@ -61,7 +61,8 @@ For local API requests, provide a pre-existing users.id value in the X-InRealm-D
 - GET /api/v1/worlds/{worldID}/scenes/{packageID}/access — evaluate whether the authenticated user may access a published package.
 - POST /api/v1/worlds/{worldID}/scenes/{packageID}/download-grants — issue a five-minute package-scoped signed download capability after rechecking access; does not serve asset bytes.
 - POST /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements — world owner grants or renews an administrative user entitlement.
-- DELETE /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements/{userID} — revoke a world-owner-issued entitlement.\n- PUT /api/v1/worlds/{worldID}/plans/{planCode}/scene-packages — world owner replaces a subscription plan's scene-package allowlist; active subscriptions are reconciled transactionally.
+- DELETE /api/v1/worlds/{worldID}/scenes/{packageID}/entitlements/{userID} — revoke a world-owner-issued entitlement.
+- PUT /api/v1/worlds/{worldID}/plans/{planCode}/scene-packages — world owner replaces a subscription plan's scene-package allowlist; active subscriptions are reconciled transactionally.
 
 Example create request:
 
@@ -90,6 +91,7 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 - [Architecture](docs/ARCHITECTURE.md)
 - [Product backend requirements (migrated from Viewer planning)](docs/PRODUCT_BACKEND_REQUIREMENTS.md)
 - [Development roadmap](docs/ROADMAP.md)
+- [Private scene delivery v1 security contract](docs/SCENE_DELIVERY_V1.md)
 - [ADR 0001: Modular monolith](docs/decisions/0001-modular-monolith.md)
 - [ADR 0002: PostgreSQL system of record](docs/decisions/0002-postgresql-system-of-record.md)
 
