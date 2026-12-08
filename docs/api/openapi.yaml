@@ -41,7 +41,7 @@ paths:
                       $ref: "#/components/schemas/SceneDeployment"
     post:
       summary: Deploy a licensed creator Scene Package into the customer's own World and SL location
-      description: The target World must be owned/administered by the caller. The source package must be published and licensed to the caller, or explicitly world_access in a source World visible to the caller. The server generates a unique room key for this deployment.
+      description: The target World must be owned/administered by the caller. The source package must be published and owned by the caller, licensed to the caller, or explicitly world_access in a source World visible to the caller. The server generates a unique room key for this deployment.
       security:
         - bearerAuth: []
         - developmentUserHeader: []
