@@ -128,21 +128,20 @@ func (d RuntimeEventDispatcher) dispatchBatch(ctx context.Context, conn *sql.Con
 	// per-instance cap also prevents a continuously busy world from starving
 	// other worlds when its UUID sorts first.
 	rows, err := conn.QueryContext(ctx, `
-		WITH candidates AS (
-			SELECT e.instance_id::text AS instance_id, e.sequence, e.event_type,
-				COALESCE(e.actor_user_id::text, '') AS actor_id,
-				COALESCE(e.entity_id::text, '') AS entity_id,
-				e.payload, e.created_at, c.updated_at AS cursor_updated_at,
-				ROW_NUMBER() OVER (PARTITION BY e.instance_id ORDER BY e.sequence) AS instance_rank
-			FROM world_instance_events e
-			JOIN world_runtime_dispatch_cursors c
-				ON c.instance_id = e.instance_id AND c.node_id = $1
-			WHERE e.sequence > c.last_sequence
-		)
-		SELECT instance_id, sequence, event_type, actor_id, entity_id, payload, created_at
-		FROM candidates
-		WHERE instance_rank <= LEAST(16, $2)
-		ORDER BY cursor_updated_at, instance_id, sequence
+		SELECT c.instance_id::text, e.sequence, e.event_type,
+			COALESCE(e.actor_user_id::text, ''), COALESCE(e.entity_id::text, ''),
+			e.payload, e.created_at
+		FROM world_runtime_dispatch_cursors c
+		JOIN LATERAL (
+			SELECT event.sequence, event.event_type, event.actor_user_id,
+				event.entity_id, event.payload, event.created_at
+			FROM world_instance_events event
+			WHERE event.instance_id = c.instance_id AND event.sequence > c.last_sequence
+			ORDER BY event.sequence
+			LIMIT LEAST(16, $2)
+		) e ON TRUE
+		WHERE c.node_id = $1
+		ORDER BY c.updated_at, c.instance_id, e.sequence
 		LIMIT $2
 	`, d.NodeID, d.BatchSize)
 	if err != nil {
