@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"net"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -15,31 +15,12 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9_]{3,32}package identity
+var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9_]{3,32}$`)
 
-import (
-	"database/sql"
-	"encoding/json"
-	"errors"
-	"io"
-	"net/http"
-	"net"
-	"regexp"
-	"strings"
-	"time"
-
-	"github.com/jackc/pgx/v5/pgconn"
-	"golang.org/x/crypto/bcrypt"
-)
-
-)
-
-// Fixed cost-10 bcrypt hash used to equalize the expensive path for unknown
-// and inactive accounts. It is intentionally constant and contains no user data.
+// Fixed cost-10 bcrypt hash used for unknown/inactive accounts. It is constant
+// and contains no user-specific data.
 const passwordDummyHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
 
-// PasswordAuthHandler provides first-party username/password registration and
-// login. Passwords are bcrypt-hashed; only opaque session tokens leave the API.
 type PasswordAuthHandler struct {
 	DB *sql.DB
 	Sessions RefreshSessionStore
@@ -69,6 +50,15 @@ func (h PasswordAuthHandler) register(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.DB == nil || h.Sessions == nil {
 		writeIdentityError(w, http.StatusServiceUnavailable, "password_auth_unavailable")
+		return
+	}
+	allowed, err := h.allowPasswordAttempt(r, "register", strings.ToLower(username))
+	if err != nil {
+		writeIdentityError(w, http.StatusServiceUnavailable, "password_auth_unavailable")
+		return
+	}
+	if !allowed {
+		writeIdentityError(w, http.StatusTooManyRequests, "too_many_attempts")
 		return
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
@@ -114,17 +104,24 @@ func (h PasswordAuthHandler) login(w http.ResponseWriter, r *http.Request) {
 		writeIdentityError(w, http.StatusServiceUnavailable, "password_auth_unavailable")
 		return
 	}
+	allowed, err := h.allowPasswordAttempt(r, "login", strings.ToLower(username))
+	if err != nil {
+		writeIdentityError(w, http.StatusServiceUnavailable, "password_auth_unavailable")
+		return
+	}
+	if !allowed {
+		writeIdentityError(w, http.StatusTooManyRequests, "too_many_attempts")
+		return
+	}
 	var userID, status string
 	var passwordHash []byte
-	err := h.DB.QueryRowContext(r.Context(), `
+	err = h.DB.QueryRowContext(r.Context(), `
 		SELECT u.id::text, u.status, pc.password_hash
 		FROM password_credentials pc
 		JOIN users u ON u.id = pc.user_id
 		WHERE pc.username_key = $1
 	`, strings.ToLower(username)).Scan(&userID, &status, &passwordHash)
 	if err != nil || status != "active" {
-		// Do the same bcrypt work for unknown/inactive users to reduce username
-		// and account-state timing leakage. Never trust client-supplied proxy IPs.
 		_ = bcrypt.CompareHashAndPassword([]byte(passwordDummyHash), []byte(input.Password))
 		writeIdentityError(w, http.StatusUnauthorized, "invalid_credentials")
 		return
@@ -134,6 +131,19 @@ func (h PasswordAuthHandler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.issueSession(w, r, userID)
+}
+
+func (h PasswordAuthHandler) allowPasswordAttempt(r *http.Request, action, usernameKey string) (bool, error) {
+	peer := strings.TrimSpace(r.RemoteAddr)
+	if host, _, err := net.SplitHostPort(peer); err == nil { peer = host }
+	if peer == "" { peer = "unknown" }
+	limiter := SQLDeviceAuthorizationStore{DB: h.DB}
+	now := time.Now()
+	ipOK, err := limiter.AllowVerificationAttempt(r.Context(), "password:"+action+":ip:"+peer, now)
+	if err != nil { return false, err }
+	userOK, err := limiter.AllowVerificationAttempt(r.Context(), "password:"+action+":username:"+usernameKey, now)
+	if err != nil { return false, err }
+	return ipOK && userOK, nil
 }
 
 func (h PasswordAuthHandler) issueSession(w http.ResponseWriter, r *http.Request, userID string) {
@@ -180,20 +190,4 @@ func writePasswordStoreError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeIdentityError(w, http.StatusInternalServerError, "account_creation_failed")
-}
-
-// allowPasswordAttempt applies independent database-backed 15-minute limits
-// for the direct peer address and normalized username. RemoteAddr is used
-// deliberately; X-Forwarded-For is ignored unless a trusted-proxy policy exists.
-func (h PasswordAuthHandler) allowPasswordAttempt(r *http.Request, action, usernameKey string, maxAttempts int) (bool, error) {
-	peer := strings.TrimSpace(r.RemoteAddr)
-	if host, _, err := net.SplitHostPort(peer); err == nil { peer = host }
-	if peer == "" { peer = "unknown" }
-	limiter := SQLDeviceAuthorizationStore{DB: h.DB}
-	now := time.Now()
-	ipOK, err := limiter.AllowVerificationAttempt(r.Context(), "password:"+action+":ip:"+peer, now)
-	if err != nil { return false, err }
-	userOK, err := limiter.AllowVerificationAttempt(r.Context(), "password:"+action+":username:"+usernameKey, now)
-	if err != nil { return false, err }
-	return ipOK && userOK, nil
 }
