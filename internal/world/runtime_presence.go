@@ -308,6 +308,7 @@ type PresenceHub struct {
 	mu sync.Mutex
 	instances map[string]map[string]*presenceClient
 	avatarStates map[string]map[string]PresenceEvent
+	durableDispatch bool
 }
 
 func NewPresenceHub() *PresenceHub {
@@ -365,7 +366,38 @@ func (h *PresenceHub) disconnectSession(sessionID string) {
 	if client != nil { _ = client.conn.Close() }
 }
 
-func (h *PresenceHub) publish(event PresenceEvent) { h.broadcast(event) }
+// EnableDurableEventDispatch suppresses the request-handler fast path for events
+// already persisted in world_instance_events. The per-node dispatcher becomes
+// the sole publisher for those events, preventing duplicates and preserving the
+// database sequence order. Ephemeral presence and avatar frames remain local.
+func (h *PresenceHub) EnableDurableEventDispatch() {
+	h.mu.Lock()
+	h.durableDispatch = true
+	h.mu.Unlock()
+}
+
+func isDurableRuntimeEvent(event PresenceEvent) bool {
+	if event.Sequence <= 0 { return false }
+	switch {
+	case strings.HasPrefix(event.Type, "entity."):
+		return true
+	case event.Type == "room.audio.state", event.Type == "terrain.chunk.updated":
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *PresenceHub) publish(event PresenceEvent) {
+	h.mu.Lock()
+	suppress := h.durableDispatch && isDurableRuntimeEvent(event)
+	h.mu.Unlock()
+	if !suppress { h.broadcast(event) }
+}
+
+// publishFromDispatcher bypasses the local fast-path suppression and is only
+// called after reading the committed event from the durable event log.
+func (h *PresenceHub) publishFromDispatcher(event PresenceEvent) { h.broadcast(event) }
 
 func (h *PresenceHub) publishAvatarState(event PresenceEvent) {
 	h.mu.Lock()
