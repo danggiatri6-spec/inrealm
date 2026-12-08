@@ -79,6 +79,11 @@ A milestone is complete only when implementation, tests and documentation agree.
 M2, M3 and M4 are one required first-release vertical slice. Do not defer one of the three core capabilities to a later product release.
 
 ## M5 — Assets and creator workflows
+- [x] Authenticated Creator source-project API: create/list/read projects, append-only Save revisions, optimistic concurrency and independent Save As from an explicitly selected source revision.
+- [ ] Creator visual editor and browser workflow for source projects.
+- [ ] Creator asset library with stable asset IDs, immutable versions, ownership and permissions.
+- [ ] SL-compatible static house/furniture build pipeline with documented material, physics, linkset and Land Impact validation.
+- [ ] SL product packaging and authorized in-world delivery workflow.
 - [ ] Asset metadata, ownership and permissions.
 - [ ] Object storage, upload validation and content hashing.
 - [x] Scene/package references and versioned catalog metadata.
