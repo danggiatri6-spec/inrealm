@@ -296,10 +296,11 @@ func (s SQLLandStore) DeleteLandLinkset(ctx context.Context,userID,instanceID,li
 
 	var regionX,regionY int32
 	var parcelID string
+	var entityID sql.NullString
 	err=tx.QueryRowContext(ctx,`
-		SELECT region_x,region_y,parcel_id::text FROM world_land_linksets
+		SELECT region_x,region_y,parcel_id::text,entity_id::text FROM world_land_linksets
 		WHERE id=$1 AND world_id=$2 AND state='active' AND deleted_at IS NULL
-	`,linksetID,worldID).Scan(&regionX,&regionY,&parcelID)
+	`,linksetID,worldID).Scan(&regionX,&regionY,&parcelID,&entityID)
 	if errors.Is(err,sql.ErrNoRows){return DeleteLandLinksetResult{},ErrNotFound}
 	if err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("resolve linkset region and parcel: %w",err)}
 
@@ -357,11 +358,28 @@ func (s SQLLandStore) DeleteLandLinkset(ctx context.Context,userID,instanceID,li
 		UPDATE world_land_parcels SET used_land_impact=$2,updated_at=now() WHERE id=$1
 	`,parcelID,parcelUsed);err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("reconcile parcel LI cache: %w",err)}
 
+	var entitySequence int64
+	var entityPayload []byte
+	if entityID.Valid {
+		var entity Entity
+		entity,err=scanEntity(tx.QueryRowContext(ctx,`
+			UPDATE world_entities SET deleted_at=now(),revision=revision+1,updated_at=now()
+			WHERE id=$1 AND instance_id=$2 AND deleted_at IS NULL
+			RETURNING `+entityReturning,entityID.String,instanceID))
+		if err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("delete linked runtime entity: %w",err)}
+		entitySequence,err=nextEntitySequence(ctx,tx,instanceID)
+		if err!=nil{return DeleteLandLinksetResult{},err}
+		entityPayload,_=json.Marshal(map[string]any{"id":entity.ID,"revision":entity.Revision})
+		if err:=insertEntityEvent(ctx,tx,instanceID,userID,entity.ID,"entity.deleted",entitySequence,entityPayload);err!=nil{return DeleteLandLinksetResult{},err}
+	}
 	sequence,err:=nextEntitySequence(ctx,tx,instanceID)
 	if err!=nil{return DeleteLandLinksetResult{},err}
-	payload,_:=json.Marshal(map[string]any{"id":linksetID,"parcel_id":parcelID,"revision":revision,"released_land_impact":released})
+	payload,_:=json.Marshal(map[string]any{"id":linksetID,"entity_id":entityID.String,"parcel_id":parcelID,"revision":revision,"released_land_impact":released})
 	if err:=insertEntityEvent(ctx,tx,instanceID,userID,linksetID,"land.linkset.deleted",sequence,payload);err!=nil{return DeleteLandLinksetResult{},err}
 	if err:=tx.Commit();err!=nil{return DeleteLandLinksetResult{},fmt.Errorf("commit linkset delete: %w",err)}
-	if s.Hub!=nil{s.Hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion,Type:"land.linkset.deleted",WorldInstanceID:instanceID,UserID:userID,Sequence:sequence,Payload:payload,At:time.Now().UTC()})}
+	if s.Hub!=nil{
+		if entityID.Valid{s.Hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion,Type:"entity.deleted",WorldInstanceID:instanceID,UserID:userID,Sequence:entitySequence,Payload:entityPayload,At:time.Now().UTC()})}
+		s.Hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion,Type:"land.linkset.deleted",WorldInstanceID:instanceID,UserID:userID,Sequence:sequence,Payload:payload,At:time.Now().UTC()})
+	}
 	return DeleteLandLinksetResult{ID:linksetID,Revision:revision,ParcelID:parcelID,ParcelUsedLandImpact:parcelUsed,ReleasedLandImpact:released},nil
 }
