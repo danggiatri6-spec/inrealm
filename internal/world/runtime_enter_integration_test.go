@@ -12,6 +12,101 @@ import (
 	"github.com/danggiatri6-spec/inrealm/internal/platform"
 )
 
+
+func TestSQLRuntimeEventDispatcherDoesNotStarveQuietInstance(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" { t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test") }
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	db, err := platform.OpenDatabase(ctx, dsn)
+	if err != nil { t.Fatalf("open database: %v", err) }
+	defer db.Close()
+	if err := platform.Migrate(ctx, db); err != nil { t.Fatalf("migrate: %v", err) }
+
+	suffix := time.Now().UTC().Format("20060102150405.000000000")
+	var userID string
+	if err := db.QueryRowContext(ctx, "INSERT INTO users(email,display_name) VALUES($1,$2) RETURNING id::text",
+		fmt.Sprintf("dispatcher-fairness-%s@example.test", suffix), "Dispatcher Fairness").Scan(&userID); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	store := SQLStore{DB: db}
+	w, err := store.Create(ctx, userID, CreateInput{
+		Slug: "dispatcher-fairness-" + time.Now().UTC().Format("20060102150405"),
+		Name: "Dispatcher Fairness", Type: TypeResident, Visibility: VisibilityPublic,
+	})
+	if err != nil { t.Fatalf("create world: %v", err) }
+	active := StateActive
+	if _, err := store.Update(ctx, userID, w.ID, UpdateInput{State: &active}); err != nil { t.Fatalf("activate world: %v", err) }
+	pkg, err := store.PublishScenePackage(ctx, userID, w.ID, PublishScenePackageInput{
+		SceneID: "dispatcher-fairness", Version: "1", Name: "Dispatcher Fairness",
+		ManifestURL: "https://assets.example.test/dispatcher/manifest.json",
+		ManifestSHA256: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+	})
+	if err != nil { t.Fatalf("publish scene package: %v", err) }
+	enter := func(room string) EnterWorldResult {
+		t.Helper()
+		entry, enterErr := store.EnterWorld(ctx, userID, w.ID, EnterWorldInput{
+			ScenePackageID: pkg.ID, RoomKey: room, ProtocolVersion: runtimeProtocolVersion,
+		})
+		if enterErr != nil { t.Fatalf("enter room %s: %v", room, enterErr) }
+		return entry
+	}
+	hot, quiet := enter("hot"), enter("quiet")
+	if hot.WorldInstanceID == quiet.WorldInstanceID { t.Fatal("different room keys must create independent instances") }
+
+	const nodeID = "fairness-integration-node"
+	for _, instanceID := range []string{hot.WorldInstanceID, quiet.WorldInstanceID} {
+		if _, err := db.ExecContext(ctx, "INSERT INTO world_runtime_dispatch_cursors(node_id,instance_id,last_sequence) VALUES($1,$2,0)", nodeID, instanceID); err != nil {
+			t.Fatalf("create dispatcher cursor for %s: %v", instanceID, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE world_runtime_dispatch_cursors SET updated_at=now()-interval '2 minutes' WHERE node_id=$1 AND instance_id=$2", nodeID, hot.WorldInstanceID); err != nil {
+		t.Fatalf("age hot cursor: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE world_runtime_dispatch_cursors SET updated_at=now()-interval '1 minute' WHERE node_id=$1 AND instance_id=$2", nodeID, quiet.WorldInstanceID); err != nil {
+		t.Fatalf("age quiet cursor: %v", err)
+	}
+
+	for i := 0; i < 40; i++ {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil { t.Fatalf("begin hot event transaction: %v", err) }
+		sequence, err := nextEntitySequence(ctx, tx, hot.WorldInstanceID)
+		if err != nil { _ = tx.Rollback(); t.Fatalf("allocate hot event sequence: %v", err) }
+		if _, err := tx.ExecContext(ctx, "INSERT INTO world_instance_events(instance_id,sequence,event_type,payload) VALUES($1,$2,'test.dispatcher.hot','{}'::jsonb)", hot.WorldInstanceID, sequence); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("insert hot event: %v", err)
+		}
+		if err := tx.Commit(); err != nil { t.Fatalf("commit hot event: %v", err) }
+	}
+	quietTx, err := db.BeginTx(ctx, nil)
+	if err != nil { t.Fatalf("begin quiet event transaction: %v", err) }
+	quietSequence, err := nextEntitySequence(ctx, quietTx, quiet.WorldInstanceID)
+	if err != nil { _ = quietTx.Rollback(); t.Fatalf("allocate quiet event sequence: %v", err) }
+	if _, err := quietTx.ExecContext(ctx, "INSERT INTO world_instance_events(instance_id,sequence,event_type,payload) VALUES($1,$2,'test.dispatcher.quiet','{}'::jsonb)", quiet.WorldInstanceID, quietSequence); err != nil {
+		_ = quietTx.Rollback()
+		t.Fatalf("insert quiet event: %v", err)
+	}
+	if err := quietTx.Commit(); err != nil { t.Fatalf("commit quiet event: %v", err) }
+
+	dispatcher := RuntimeEventDispatcher{DB: db, Hub: NewPresenceHub(), NodeID: nodeID, BatchSize: 16}
+	conn, err := db.Conn(ctx)
+	if err != nil { t.Fatalf("acquire dispatcher test connection: %v", err) }
+	defer conn.Close()
+	if err := dispatcher.dispatchBatch(ctx, conn); err != nil { t.Fatalf("dispatch first hot batch: %v", err) }
+	var quietAfterFirst int64
+	if err := db.QueryRowContext(ctx, "SELECT last_sequence FROM world_runtime_dispatch_cursors WHERE node_id=$1 AND instance_id=$2", nodeID, quiet.WorldInstanceID).Scan(&quietAfterFirst); err != nil {
+		t.Fatalf("read quiet cursor after first batch: %v", err)
+	}
+	if quietAfterFirst != 0 { t.Fatalf("quiet cursor advanced in deliberately hot-first batch: %d", quietAfterFirst) }
+
+	if err := dispatcher.dispatchBatch(ctx, conn); err != nil { t.Fatalf("dispatch second fair batch: %v", err) }
+	var quietAfterSecond int64
+	if err := db.QueryRowContext(ctx, "SELECT last_sequence FROM world_runtime_dispatch_cursors WHERE node_id=$1 AND instance_id=$2", nodeID, quiet.WorldInstanceID).Scan(&quietAfterSecond); err != nil {
+		t.Fatalf("read quiet cursor after second batch: %v", err)
+	}
+	if quietAfterSecond != quietSequence { t.Fatalf("quiet instance was starved by hot backlog: cursor=%d want=%d", quietAfterSecond, quietSequence) }
+}
+
 func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" { t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test") }
