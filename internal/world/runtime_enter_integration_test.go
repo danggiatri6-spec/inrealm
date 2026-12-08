@@ -144,7 +144,7 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	if eventCount != 3 { t.Fatalf("expected create/update/delete event log, got %d",eventCount) }
 
 	// A late heartbeat cannot revive an expired lease.
-	if _, err := db.ExecContext(ctx, `UPDATE world_sessions SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, one.SessionID); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE world_sessions SET joined_at = now() - interval '2 minutes', lease_expires_at = now() - interval '1 second' WHERE id = $1`, one.SessionID); err != nil {
 		t.Fatalf("expire owner session for renewal guard test: %v", err)
 	}
 	if err := store.RenewWorldSession(ctx, one); !errors.Is(err, ErrRuntimeSessionExpired) {
