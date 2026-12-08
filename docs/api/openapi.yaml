@@ -20,6 +20,75 @@ paths:
           description: PostgreSQL is ready
         "503":
           description: PostgreSQL is unavailable or not configured
+  /api/v1/scene-claims/redeem:
+    post:
+      summary: Redeem a one-time Scene purchase claim key
+      description: The authenticated user claims a published Scene Package. Keys are issued only by trusted server-side order fulfillment; no client payment state is accepted.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [key]
+              properties:
+                key: { type: string, minLength: 57, maxLength: 57 }
+      responses:
+        "201":
+          description: Scene entitlement created and claim key consumed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entitlement_id, world_id, scene_package_id, scene_id, version, name, starts_at, claimed_at]
+                properties:
+                  entitlement_id: { type: string, format: uuid }
+                  world_id: { type: string, format: uuid }
+                  scene_package_id: { type: string, format: uuid }
+                  scene_id: { type: string }
+                  version: { type: string }
+                  name: { type: string }
+                  starts_at: { type: string, format: date-time }
+                  expires_at: { type: string, format: date-time }
+                  claimed_at: { type: string, format: date-time }
+        "400":
+          description: Invalid key format or request
+        "409":
+          description: Key expired, revoked, already claimed, or package unavailable
+  /api/v1/me/scenes:
+    get:
+      summary: List the authenticated user's claimed Scene products
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Active purchase entitlements belonging to the authenticated user
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [entitlement_id, world_id, scene_package_id, scene_id, version, name, starts_at, claimed_at]
+                      properties:
+                        entitlement_id: { type: string, format: uuid }
+                        world_id: { type: string, format: uuid }
+                        scene_package_id: { type: string, format: uuid }
+                        scene_id: { type: string }
+                        version: { type: string }
+                        name: { type: string }
+                        starts_at: { type: string, format: date-time }
+                        expires_at: { type: string, format: date-time }
+                        claimed_at: { type: string, format: date-time }
   /api/v1/creator/scenes:
     get:
       summary: List the authenticated Creator's editable scene projects
