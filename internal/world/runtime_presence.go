@@ -129,6 +129,7 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 	if err := tx.Commit(); err != nil { return EnterWorldResult{}, fmt.Errorf("commit world enter: %w", err) }
 	return EnterWorldResult{
 		WorldInstanceID: instanceID, SessionID: sessionID, RuntimeEpoch: epoch,
+		LastAckServerSequence: result.LastAckServerSequence,
 		WSTicket: ticket, WSTicketExpiresAt: expiresAt,
 		RealtimePath: "/api/v1/instances/" + instanceID + "/realtime",
 	}, nil
