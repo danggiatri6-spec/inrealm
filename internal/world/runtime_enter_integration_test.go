@@ -98,6 +98,11 @@ func TestSQLRuntimeEventDispatcherDoesNotStarveQuietInstance(t *testing.T) {
 		t.Fatalf("read quiet cursor after first batch: %v", err)
 	}
 	if quietAfterFirst != 0 { t.Fatalf("quiet cursor advanced in deliberately hot-first batch: %d", quietAfterFirst) }
+	var hotAfterFirst int64
+	if err := db.QueryRowContext(ctx, "SELECT last_sequence FROM world_runtime_dispatch_cursors WHERE node_id=$1 AND instance_id=$2", nodeID, hot.WorldInstanceID).Scan(&hotAfterFirst); err != nil {
+		t.Fatalf("read hot cursor after first batch: %v", err)
+	}
+	if hotAfterFirst != 16 { t.Fatalf("hot instance should be capped at 16 events per batch: cursor=%d want=16", hotAfterFirst) }
 
 	if err := dispatcher.dispatchBatch(ctx, conn); err != nil { t.Fatalf("dispatch second fair batch: %v", err) }
 	var quietAfterSecond int64
