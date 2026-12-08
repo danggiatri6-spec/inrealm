@@ -87,3 +87,30 @@ func TestSQLStoreScenePackageLifecycle(t *testing.T) {
 		t.Fatalf("unknown package should return ErrNotFound, got %v", err)
 	}
 }
+
+
+func TestSQLStorePublishesPreStagedPrivateOriginPackage(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" { t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test") }
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := platform.OpenDatabase(ctx, dsn)
+	if err != nil { t.Fatalf("open test database: %v", err) }
+	defer db.Close()
+	if err := platform.Migrate(ctx, db); err != nil { t.Fatalf("apply migrations: %v", err) }
+
+	suffix := time.Now().UTC().Format("20060102150405.000000000")
+	var ownerID string
+	if err := db.QueryRowContext(ctx, "INSERT INTO users(email, display_name) VALUES ($1, $2) RETURNING id::text",
+		"private-origin-"+suffix+"@example.test", "Private Origin Owner").Scan(&ownerID); err != nil { t.Fatalf("create owner: %v", err) }
+	store := SQLStore{DB:db}
+	world, err := store.Create(ctx, ownerID, CreateInput{Slug:"private-origin-"+suffix, Name:"Private Origin", Type:TypeResident, Visibility:VisibilityPublic})
+	if err != nil { t.Fatalf("create world: %v", err) }
+	packageID := "323e4567-e89b-42d3-a456-426614174000"
+	pkg, err := store.PublishScenePackage(ctx, ownerID, world.ID, PublishScenePackageInput{
+		PackageID:packageID, SceneID:"private_forest", Version:"1.0.0", Name:"Private Forest",
+		ManifestSHA256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	})
+	if err != nil { t.Fatalf("publish private-origin package: %v", err) }
+	if pkg.ID != packageID || pkg.ManifestURL != "" { t.Fatalf("private-origin package metadata mismatch: %#v", pkg) }
+}
