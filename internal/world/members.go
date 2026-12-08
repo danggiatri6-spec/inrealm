@@ -76,6 +76,7 @@ func (s SQLStore) AddMember(ctx context.Context, actorID, worldID, userID, role 
 		JOIN users target ON target.id = $3 AND target.status = 'active'
 		JOIN world_memberships actor ON actor.world_id = w.id AND actor.user_id = $2
 		WHERE w.id = $1 AND actor.membership_role IN ('owner', 'admin')
+		  AND (actor.membership_role = 'owner' OR $4 <> 'admin')
 		  AND w.owner_user_id <> target.id
 		RETURNING user_id::text, membership_role, created_at
 	`, worldID, actorID, userID, role).Scan(&member.UserID, &member.Role, &member.JoinedAt)
