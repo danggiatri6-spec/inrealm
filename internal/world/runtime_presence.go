@@ -192,7 +192,7 @@ type AvatarStateInput struct {
 const (
 	maxAvatarCoordinate = 1000000.0
 	maxAvatarSpeed      = 12.0
-	avatarMoveAllowance = 1.25
+	avatarMoveAllowance = 0.35
 )
 
 func validateAvatarState(in AvatarStateInput, principal PresencePrincipal, lastSequence uint64,
