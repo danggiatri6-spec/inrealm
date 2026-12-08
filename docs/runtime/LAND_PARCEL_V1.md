@@ -96,3 +96,20 @@ Land Impact is budgeted at both parcel and region/owner-pool levels; it is not a
 The official SL guidance confirms proportional parcel capacity, same-owner/group sharing within a region, and that object bonus redistributes parcel allowance without increasing the region-wide cap. See https://lindenlab.freshdesk.com/support/solutions/articles/31000171180-managing-parcel-objects and https://community.secondlife.com/knowledgebase/english/managing-your-parcel-r49/.
 
 This section defines the contract; it does not implement rez enforcement.
+
+
+## 10. Authoritative linkset ledger
+
+Migration `018_world_land_linksets.sql` adds `world_land_linksets`, the authoritative persistent record for each rezzed object linkset. It is keyed to the existing parcel and region; it is not a second object inventory or asset store.
+
+- One row represents one linkset, with owner user or deeded group, Prim count, mesh/physics/material LI triggers, transform, state and revision.
+- Known LI stores the profile/version and the three modern weights plus provenance and a 64-character input digest. Unknown modern weights remain explicitly unknown; they are never written as zero.
+- A known legacy Prim-only record may omit modern weights. A known modern-path record requires all three weights and provenance.
+- `object_payload` contains only InRealm runtime object metadata. It must not be used to copy/export SL private asset bytes.
+- Active linksets are the source of truth. `world_land_parcels.used_land_impact` remains a repairable cache.
+- Rez, delete/return, parcel move, link/unlink, resize, physics-shape and material-trigger changes must lock affected Region and Parcel rows in deterministic order, update linkset rows and parcel usage caches, and append the durable world event in one PostgreSQL transaction.
+- A cross-parcel move must check both source and destination parcel/owner pools. It must never temporarily free capacity outside the transaction.
+- Unknown modern-path LI fails closed for quota-consuming operations until trusted SL weights are supplied.
+- The schema is persistence foundation only: it does not yet expose a Rez API or enforce quotas.
+
+The next implementation slice is the transaction service and HTTP/runtime integration. It must calculate area from `world_land_cells`; no client-supplied area, capacity, owner identity or used-LI total is authoritative.
