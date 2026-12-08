@@ -147,7 +147,7 @@ func (s SQLSceneDeploymentStore) CreateSceneDeployment(ctx context.Context, owne
 		"WHERE e.user_id=$1 AND e.scene_package_id=p.id AND e.revoked_at IS NULL AND e.starts_at<=now() " +
 		"AND (e.expires_at IS NULL OR e.expires_at>now()) AND (e.source_type<>'subscription' OR (" +
 		"sub.id IS NOT NULL AND sub.status IN ('active','trialing') AND sub.current_period_start<=now() AND sub.current_period_end>now() " +
-		"AND EXISTS (SELECT 1 FROM world_plan_scene_packages mapping WHERE mapping.world_id=sub.world_id AND mapping.plan_code=sub.plan_code AND mapping.scene_package_id=p.id))) " +
+		"AND EXISTS (SELECT 1 FROM world_plan_scene_packages mapping WHERE mapping.world_id=sub.world_id AND mapping.plan_code=sub.plan_code AND mapping.scene_package_id=p.id)))) " +
 		"RETURNING " + sceneDeploymentColumns
 	item, err := scanSceneDeployment(s.DB.QueryRowContext(ctx, query, ownerID, in.TargetWorldID,
 		in.SourcePackageID, in.Name, in.SkyboxID, in.GridID, in.RegionID, in.RegionHandle,
