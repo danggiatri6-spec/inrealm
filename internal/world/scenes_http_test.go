@@ -297,3 +297,29 @@ func TestSetWorldPlanScenePackagesRequiresPackageIDsField(t *testing.T) {
 		t.Fatalf("expected 400 when package_ids is omitted, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+
+func TestPublishScenePackageSupportsPreStagedPrivatePackage(t *testing.T) {
+	packageID := "323e4567-e89b-42d3-a456-426614174000"
+	body := `{"package_id":"`+packageID+`","scene_id":"starter_forest","version":"1.0.0","name":"Starter Forest","manifest_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
+	packages := &sceneCatalogPackageStore{}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/worlds/"+sceneTestWorldID+"/scenes", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	sceneCatalogTestHandler(sceneCatalogWorldStore{visible:true}, packages).ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated { t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String()) }
+	if packages.published.PackageID != packageID || packages.published.ManifestURL != "" {
+		t.Fatalf("private package metadata not preserved: %#v", packages.published)
+	}
+}
+
+func TestPublishScenePackageRejectsInvalidExplicitPackageID(t *testing.T) {
+	in := PublishScenePackageInput{PackageID:"../../escape", SceneID:"forest", Version:"1.0", Name:"Forest",
+		ManifestSHA256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	if err := validateScenePackageInput(in); err == nil { t.Fatal("invalid explicit package ID unexpectedly accepted") }
+}
+
+func TestPublishScenePackageAllowsLegacyURLOmissionOnlyForPrivateOrigin(t *testing.T) {
+	in := PublishScenePackageInput{PackageID:"323e4567-e89b-42d3-a456-426614174000", SceneID:"forest", Version:"1.0", Name:"Forest",
+		ManifestSHA256:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	if err := validateScenePackageInput(in); err != nil { t.Fatalf("private-origin metadata rejected: %v", err) }
+}
