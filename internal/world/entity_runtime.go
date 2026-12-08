@@ -256,6 +256,82 @@ func (s SQLStore) ListEntities(ctx context.Context, userID, instanceID string) (
 	return entities, rows.Err()
 }
 
+type EntityEventRecord struct {
+	Sequence int64           `json:"sequence"`
+	Type     string          `json:"type"`
+	WorldInstanceID string   `json:"world_instance_id"`
+	SessionID string          `json:"session_id"`
+	UserID string             `json:"user_id"`
+	EntityID string           `json:"entity_id"`
+	Revision int64            `json:"revision"`
+	Payload json.RawMessage   `json:"payload"`
+}
+
+type EntityEventStore interface {
+	ListEntityEvents(context.Context, string, string, int64, int) ([]EntityEventRecord, bool, error)
+}
+
+func (s SQLStore) ListEntityEvents(ctx context.Context, userID, instanceID string, after int64, limit int) ([]EntityEventRecord, bool, error) {
+	if after < 0 || limit < 1 || limit > 500 {
+		return nil, false, errors.New("invalid event cursor or limit")
+	}
+	var allowed bool
+	if err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM world_instances i JOIN world_sessions s ON s.instance_id=i.id
+		WHERE i.id=$1 AND s.user_id=$2 AND s.status='active' AND s.lease_expires_at>now())`,
+		instanceID, userID).Scan(&allowed); err != nil {
+		return nil, false, err
+	}
+	if !allowed { return nil, false, ErrEntityForbidden }
+
+	rows, err := s.DB.QueryContext(ctx, `SELECT sequence, event_type, actor_user_id::text, entity_id::text, payload
+		FROM world_instance_events
+		WHERE instance_id=$1 AND sequence>$2
+		ORDER BY sequence ASC LIMIT $3`, instanceID, after, limit+1)
+	if err != nil { return nil, false, fmt.Errorf("query entity event replay: %w", err) }
+	defer rows.Close()
+
+	events := make([]EntityEventRecord, 0, limit)
+	for rows.Next() {
+		var event EntityEventRecord
+		var actor, entityID sql.NullString
+		var payload []byte
+		if err := rows.Scan(&event.Sequence, &event.Type, &actor, &entityID, &payload); err != nil {
+			return nil, false, err
+		}
+		if !strings.HasPrefix(event.Type, "entity.") { continue }
+		if actor.Valid { event.UserID = actor.String }
+		if entityID.Valid { event.EntityID = entityID.String }
+		event.WorldInstanceID = instanceID
+		event.SessionID = ""
+		event.Payload = append(json.RawMessage(nil), payload...)
+		var revision struct { Revision int64 `json:"revision"` }
+		if err := json.Unmarshal(payload, &revision); err != nil { return nil, false, fmt.Errorf("decode replay event revision: %w", err) }
+		event.Revision = revision.Revision
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil { return nil, false, err }
+	hasMore := len(events) > limit
+	if hasMore { events = events[:limit] }
+	return events, hasMore, nil
+}
+
+func parseEntityEventCursor(r *http.Request) (int64, int, error) {
+	after := int64(0)
+	limit := 100
+	if raw := r.URL.Query().Get("after"); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed < 0 { return 0, 0, errors.New("after must be a non-negative integer") }
+		after = parsed
+	}
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 500 { return 0, 0, errors.New("limit must be between 1 and 500") }
+		limit = parsed
+	}
+	return after, limit, nil
+}
+
 type EntityHandler struct {
 	Store EntityStore
 	Hub *PresenceHub
@@ -266,6 +342,39 @@ func (h EntityHandler) Register(mux *http.ServeMux, auth identity.Authenticator)
 	mux.Handle("POST /api/v1/instances/{instanceID}/entities",auth.Middleware(http.HandlerFunc(h.create)))
 	mux.Handle("PATCH /api/v1/instances/{instanceID}/entities/{entityID}",auth.Middleware(http.HandlerFunc(h.update)))
 	mux.Handle("DELETE /api/v1/instances/{instanceID}/entities/{entityID}",auth.Middleware(http.HandlerFunc(h.delete)))
+}
+
+func (h EntityHandler) replay(w http.ResponseWriter, r *http.Request) {
+	instanceID := r.PathValue("instanceID")
+	if !uuidPattern.MatchString(instanceID) {
+		writeError(w, http.StatusBadRequest, "invalid_instance_id", "instanceID must be a UUID")
+		return
+	}
+	after, limit, err := parseEntityEventCursor(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_event_cursor", err.Error())
+		return
+	}
+	store, ok := h.Store.(EntityEventStore)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, "event_replay_unavailable", "entity event replay is unavailable")
+		return
+	}
+	principal, _ := identity.FromContext(r.Context())
+	events, hasMore, err := store.ListEntityEvents(r.Context(), principal.UserID, instanceID, after, limit)
+	if errors.Is(err, ErrEntityForbidden) {
+		writeError(w, http.StatusForbidden, "forbidden", "active world session required")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "entity_event_replay_failed", "could not replay entity events")
+		return
+	}
+	nextAfter := after
+	if len(events) > 0 { nextAfter = events[len(events)-1].Sequence }
+	writeJSON(w, http.StatusOK, map[string]any{
+		"events": events, "next_after": nextAfter, "has_more": hasMore,
+	})
 }
 
 func (h EntityHandler) list(w http.ResponseWriter,r *http.Request) {
