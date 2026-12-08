@@ -63,6 +63,7 @@ The origin verifies signature, issuer, audience, scope, expiry and signed world/
 6. The grant has a `jti`, but this v1 adapter does not persist a token revocation/consumption list. Short expiry is the current replay window.
 7. No byte-range support is implemented. Viewer should use bounded full-object downloads and restart after interruption.
 8. The adapter verifies SHA-256 integrity, not publisher identity or copyright/license ownership.
+9. Only GET is exposed. HEAD, byte ranges, conditional requests and directory listings are intentionally unsupported; the Viewer must perform bounded full-object downloads and verify the digest before cache promotion.
 
 ## Local run
 
