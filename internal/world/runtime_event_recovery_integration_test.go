@@ -261,4 +261,17 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 	if err != nil || postPruneReplay.SnapshotRequired || len(postPruneReplay.Events) != 0 {
 		t.Fatalf("replay after acknowledged/pruned prefix should remain valid: result=%+v err=%v", postPruneReplay, err)
 	}
+	// Enter and Resume must return the durable server cursor. Keep this after
+	// retention assertions so it does not alter their unacknowledged precondition.
+	resumed, err := store.ResumeWorldSession(ctx, entry.SessionID, userID)
+	if err != nil { t.Fatalf("resume acknowledged session: %v", err) }
+	if resumed.LastAckServerSequence != scheduledSequence {
+		t.Fatalf("resume must return durable server ACK cursor %d, got %d", scheduledSequence, resumed.LastAckServerSequence)
+	}
+	reentered, err := store.EnterWorld(ctx, userID, world.ID, EnterWorldInput{ScenePackageID:pkg.ID, RoomKey:"main", ProtocolVersion:runtimeProtocolVersion})
+	if err != nil { t.Fatalf("re-enter acknowledged session: %v", err) }
+	if reentered.SessionID != entry.SessionID || reentered.LastAckServerSequence != scheduledSequence {
+		t.Fatalf("enter must preserve session and durable ACK cursor %d: %+v", scheduledSequence, reentered)
+	}
+
 }
