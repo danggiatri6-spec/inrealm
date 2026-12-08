@@ -57,7 +57,7 @@ func (s SQLUploadStore) CreateUploadSession(ctx context.Context, ownerID, worldI
 		return UploadSession{}, fmt.Errorf("authorize upload world: %w", err)
 	}
 	var active int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM world_scene_upload_sessions WHERE world_id=$2 AND status IN ('created','uploading') AND expires_at > now()`, ownerID, worldID).Scan(&active); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM world_scene_upload_sessions WHERE world_id=$1 AND status IN ('created','uploading') AND expires_at > now()`, worldID).Scan(&active); err != nil {
 		return UploadSession{}, fmt.Errorf("count active uploads: %w", err)
 	}
 	if active >= MaxActiveUploads { return UploadSession{}, ErrUploadLimit }
@@ -125,7 +125,7 @@ func (h *UploadHandler) Register(mux *http.ServeMux, auth identity.Authenticator
 }
 
 func (h *UploadHandler) create(w http.ResponseWriter, r *http.Request) {
-	if r.ContentLength > 0 { writeUploadError(w,http.StatusBadRequest,"unexpected_body","session creation does not accept a request body"); return }
+	if r.ContentLength != 0 { writeUploadError(w,http.StatusBadRequest,"unexpected_body","session creation does not accept a request body"); return }
 	worldID := r.PathValue("worldID")
 	if !uuidRE.MatchString(worldID) { writeUploadError(w,http.StatusBadRequest,"invalid_world_id","worldID must be a UUID"); return }
 	principal, ok := identity.FromContext(r.Context())
