@@ -27,6 +27,10 @@ func (f *fakeSceneDeploymentStore) ListMySceneDeployments(_ context.Context, use
 	f.ownerID = userID
 	return f.items, f.err
 }
+func (f *fakeSceneDeploymentStore) UpdateSceneDeployment(_ context.Context, ownerID, id string, in UpdateSceneDeploymentInput) (SceneDeployment, error) {
+	f.ownerID = ownerID
+	return f.item, f.err
+}
 func (f *fakeSceneDeploymentStore) DeleteSceneDeployment(_ context.Context, userID, id string) error {
 	f.ownerID, f.deletedID = userID, id
 	return f.err
