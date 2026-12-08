@@ -140,7 +140,7 @@ func validRuntimeTransientEvent(event PresenceEvent) bool {
 		return false
 	}
 	switch event.Type {
-	case "presence.joined", "presence.left", "presence.snapshot.request":
+	case "presence.joined", "presence.left", "presence.heartbeat", "presence.snapshot.request":
 		return event.SessionID != "" && event.UserID != ""
 	case "avatar.state":
 		return event.SessionID != "" && event.UserID != "" && event.Sequence > 0 && len(event.Payload) > 0
