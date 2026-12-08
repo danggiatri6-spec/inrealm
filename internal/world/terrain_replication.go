@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/danggiatri6-spec/inrealm/internal/terrain"
 )
 
 // TerrainReplication persists a bounded chunk-invalidation event for every
@@ -115,4 +117,106 @@ func (r TerrainReplication) PublishTerrainChunkUpdated(
 		}
 	}
 	return nil
+}
+
+
+// PersistTerrainChunkUpdated writes all per-instance invalidation events using
+// the caller's terrain transaction. The returned callback is invoked only after
+// that transaction commits, so sockets never observe an event for a rolled-back
+// terrain mutation.
+func (r TerrainReplication) PersistTerrainChunkUpdated(
+	ctx context.Context,
+	tx *sql.Tx,
+	actorUserID string,
+	chunk terrain.Chunk,
+) (func(), error) {
+	if tx == nil {
+		return nil, fmt.Errorf("terrain event transaction is required")
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id::text FROM world_instances WHERE world_id = $1 AND status = 'running' ORDER BY id`,
+		chunk.WorldID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list running world instances for terrain update: %w", err)
+	}
+	type pendingEvent struct {
+		instanceID string
+		sequence int64
+	}
+	pending := make([]pendingEvent, 0)
+	for rows.Next() {
+		var instanceID string
+		if err := rows.Scan(&instanceID); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan running world instance: %w", err)
+		}
+		sequence, err := nextEntitySequence(ctx, tx, instanceID)
+		if err != nil {
+			_ = rows.Close()
+			if err == ErrRuntimeAccess {
+				continue
+			}
+			return nil, fmt.Errorf("allocate terrain event sequence for instance %s: %w", instanceID, err)
+		}
+		payload, err := json.Marshal(terrainChunkUpdatedPayload{
+			WorldID: chunk.WorldID,
+			ChunkX: chunk.ChunkX,
+			ChunkY: chunk.ChunkY,
+			TerrainVersion: chunk.Version,
+			SamplesPerSide: chunk.SamplesPerSide,
+			ChunkWorldSize: chunk.ChunkWorldSize,
+			SampleSpacing: chunk.SampleSpacing,
+			FetchRequired: true,
+		})
+		if err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("encode terrain update event: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO world_instance_events
+			(instance_id, sequence, event_type, actor_user_id, payload)
+			VALUES($1, $2, 'terrain.chunk.updated', $3, $4::jsonb)`,
+			instanceID, sequence, actorUserID, string(payload)); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("persist terrain event for instance %s: %w", instanceID, err)
+		}
+		pending = append(pending, pendingEvent{instanceID: instanceID, sequence: sequence})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("iterate running world instances: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close running world instances: %w", err)
+	}
+
+	payload, err := json.Marshal(terrainChunkUpdatedPayload{
+		WorldID: chunk.WorldID,
+		ChunkX: chunk.ChunkX,
+		ChunkY: chunk.ChunkY,
+		TerrainVersion: chunk.Version,
+		SamplesPerSide: chunk.SamplesPerSide,
+		ChunkWorldSize: chunk.ChunkWorldSize,
+		SampleSpacing: chunk.SampleSpacing,
+		FetchRequired: true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode terrain update event: %w", err)
+	}
+	return func() {
+		if r.Hub == nil {
+			return
+		}
+		for _, event := range pending {
+			r.Hub.publish(PresenceEvent{
+				ProtocolVersion: runtimeProtocolVersion,
+				Type: "terrain.chunk.updated",
+				WorldInstanceID: event.instanceID,
+				Sequence: event.sequence,
+				Revision: int64(chunk.Version),
+				Payload: json.RawMessage(payload),
+				At: time.Now().UTC(),
+			})
+		}
+	}, nil
 }
