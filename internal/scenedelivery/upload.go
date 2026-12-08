@@ -160,7 +160,12 @@ func (h *UploadHandler) upload(w http.ResponseWriter, r *http.Request) {
 	if copyErr != nil || size > max {
 		_ = tmp.Close()
 		_ = h.Store.ResetUpload(context.Background(),principal.UserID,sessionID)
-		if size > max { writeUploadError(w,http.StatusRequestEntityTooLarge,"upload_too_large","upload exceeds the maximum package size") } else { writeUploadError(w,http.StatusBadRequest,"upload_failed","could not receive complete upload") }
+		var maxErr *http.MaxBytesError
+		if size > max || errors.As(copyErr, &maxErr) {
+			writeUploadError(w,http.StatusRequestEntityTooLarge,"upload_too_large","upload exceeds the maximum package size")
+		} else {
+			writeUploadError(w,http.StatusBadRequest,"upload_failed","could not receive complete upload")
+		}
 		return
 	}
 	if size == 0 { _ = tmp.Close(); _ = h.Store.ResetUpload(context.Background(),principal.UserID,sessionID); writeUploadError(w,http.StatusBadRequest,"empty_upload","upload body must not be empty"); return }
