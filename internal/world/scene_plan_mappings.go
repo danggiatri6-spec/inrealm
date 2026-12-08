@@ -2,9 +2,22 @@ package world
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 )
+
+// lockSceneEntitlementWorld serializes every mapping mutation and subscription
+// entitlement reconciliation for a world. A world-scoped lock (rather than a
+// plan-scoped lock) also covers subscriptions that change plan codes.
+func lockSceneEntitlementWorld(ctx context.Context, tx *sql.Tx, worldID string) error {
+	if _, err := tx.ExecContext(ctx,
+		"SELECT pg_advisory_xact_lock(hashtext('inrealm-scene-entitlements'), hashtext($1))",
+		worldID); err != nil {
+		return fmt.Errorf("lock world scene entitlements: %w", err)
+	}
+	return nil
+}
 
 // SetWorldPlanScenePackages replaces the complete server-controlled package
 // allowlist for one plan. It is an owner-only configuration operation; callers
@@ -31,6 +44,10 @@ func (s SQLStore) SetWorldPlanScenePackages(ctx context.Context, ownerID, worldI
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil { return fmt.Errorf("begin plan mapping transaction: %w", err) }
 	defer tx.Rollback()
+
+	if err := lockSceneEntitlementWorld(ctx, tx, worldID); err != nil {
+		return err
+	}
 
 	var owner bool
 	if err := tx.QueryRowContext(ctx,
@@ -111,6 +128,18 @@ func (s SQLStore) GrantMappedSubscriptionScenePackages(ctx context.Context, subs
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil { return fmt.Errorf("begin subscription package grant: %w", err) }
 	defer tx.Rollback()
+
+	var worldID string
+	if err := tx.QueryRowContext(ctx,
+		"SELECT world_id::text FROM world_subscriptions WHERE id=$1", subscriptionID).Scan(&worldID); err != nil {
+		if err == sql.ErrNoRows {
+			return ErrSubscriptionUnavailable
+		}
+		return fmt.Errorf("load subscription world for entitlement lock: %w", err)
+	}
+	if err := lockSceneEntitlementWorld(ctx, tx, worldID); err != nil {
+		return err
+	}
 
 	var eligible bool
 	if err := tx.QueryRowContext(ctx, `
