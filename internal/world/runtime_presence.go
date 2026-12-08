@@ -45,8 +45,8 @@ type PresencePrincipal struct {
 
 type RuntimeStore interface {
 	EnterWorld(context.Context, string, string, EnterWorldInput) (EnterWorldResult, error)
-	ConsumeWorldSessionTicket(context.Context, string) (PresencePrincipal, error)
-	RenewWorldSession(context.Context, string) error
+	ConsumeWorldSessionTicket(context.Context, string, string) (PresencePrincipal, error)
+	RenewWorldSession(context.Context, PresencePrincipal) error
 }
 
 var (
@@ -57,6 +57,8 @@ var (
 
 func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in EnterWorldInput) (EnterWorldResult, error) {
 	if _, err := s.Get(ctx, userID, worldID); err != nil { return EnterWorldResult{}, ErrRuntimeAccess }
+	access, err := s.GetScenePackageAccess(ctx, userID, worldID, in.ScenePackageID)
+	if err != nil || !access.Allowed { return EnterWorldResult{}, ErrRuntimeAccess }
 	in.RoomKey = strings.TrimSpace(in.RoomKey)
 	if in.RoomKey == "" { in.RoomKey = "main" }
 	if len(in.RoomKey) > 64 { return EnterWorldResult{}, errors.New("room_key exceeds 64 characters") }
@@ -80,8 +82,12 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 
 	var packageExists bool
 	if err := tx.QueryRowContext(ctx, `
-		SELECT EXISTS(SELECT 1 FROM world_scene_packages
-		WHERE id = $1 AND world_id = $2 AND status = 'published')`,
+		SELECT EXISTS(
+			SELECT 1 FROM world_scene_packages p
+			JOIN worlds w ON w.id = p.world_id
+			WHERE p.id = $1 AND p.world_id = $2
+			  AND p.status = 'published' AND w.lifecycle_state = 'active'
+		)`,
 		in.ScenePackageID, worldID).Scan(&packageExists); err != nil {
 		return EnterWorldResult{}, fmt.Errorf("check scene package: %w", err)
 	}
@@ -123,18 +129,20 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 	}, nil
 }
 
-func (s SQLStore) RenewWorldSession(ctx context.Context, sessionID string) error {
+func (s SQLStore) RenewWorldSession(ctx context.Context, principal PresencePrincipal) error {
 	result, err := s.DB.ExecContext(ctx, `UPDATE world_sessions
 		SET last_seen_at = now(), lease_expires_at = now() + interval '90 seconds'
-		WHERE id = $1 AND status = 'active'`, sessionID)
+		WHERE id = $1 AND instance_id = $2 AND user_id = $3
+		  AND status = 'active' AND lease_expires_at > now()`,
+		principal.SessionID, principal.WorldInstanceID, principal.UserID)
 	if err != nil { return fmt.Errorf("renew world session: %w", err) }
 	count, err := result.RowsAffected()
 	if err != nil { return fmt.Errorf("read renewed world session count: %w", err) }
-	if count != 1 { return ErrRuntimeAccess }
+	if count != 1 { return ErrRuntimeSessionExpired }
 	return nil
 }
 
-func (s SQLStore) ConsumeWorldSessionTicket(ctx context.Context, token string) (PresencePrincipal, error) {
+func (s SQLStore) ConsumeWorldSessionTicket(ctx context.Context, token, expectedInstanceID string) (PresencePrincipal, error) {
 	if token == "" || len(token) > 128 { return PresencePrincipal{}, ErrRuntimeTicket }
 	hash := sha256.Sum256([]byte(token))
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -145,15 +153,18 @@ func (s SQLStore) ConsumeWorldSessionTicket(ctx context.Context, token string) (
 		UPDATE world_session_tickets t
 		SET consumed_at = now()
 		FROM world_sessions s
-		WHERE t.token_hash = $1 AND t.consumed_at IS NULL AND t.revoked_at IS NULL
+		WHERE t.token_hash = $1 AND t.instance_id = $2 AND t.consumed_at IS NULL AND t.revoked_at IS NULL
 		  AND t.expires_at > now() AND s.id = t.session_id AND s.status = 'active'
 		  AND s.lease_expires_at > now()
-		RETURNING t.instance_id::text, t.session_id::text, t.user_id::text`, hash[:]).Scan(
+		RETURNING t.instance_id::text, t.session_id::text, t.user_id::text`, hash[:], expectedInstanceID).Scan(
 		&p.WorldInstanceID, &p.SessionID, &p.UserID)
 	if errors.Is(err, sql.ErrNoRows) { return PresencePrincipal{}, ErrRuntimeTicket }
 	if err != nil { return PresencePrincipal{}, fmt.Errorf("consume websocket ticket: %w", err) }
 	if _, err := tx.ExecContext(ctx, `UPDATE world_sessions SET last_seen_at = now(),
-		lease_expires_at = now() + interval '90 seconds' WHERE id = $1`, p.SessionID); err != nil {
+		lease_expires_at = now() + interval '90 seconds'
+		WHERE id = $1 AND instance_id = $2 AND user_id = $3
+		  AND status = 'active' AND lease_expires_at > now()`,
+		p.SessionID, p.WorldInstanceID, p.UserID); err != nil {
 		return PresencePrincipal{}, fmt.Errorf("renew world session: %w", err)
 	}
 	if err := tx.Commit(); err != nil { return PresencePrincipal{}, err }
@@ -377,7 +388,7 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 	token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
 	if token == authHeader || token == "" { http.Error(w, "missing bearer ticket", http.StatusUnauthorized); return }
-	principal, err := h.Store.ConsumeWorldSessionTicket(r.Context(), token)
+	principal, err := h.Store.ConsumeWorldSessionTicket(r.Context(), token, instanceID)
 	if err != nil || principal.WorldInstanceID != instanceID { http.Error(w, "invalid or expired ticket", http.StatusUnauthorized); return }
 	upgrader := h.Upgrader
 	if upgrader.ReadBufferSize == 0 { upgrader.ReadBufferSize = 1024 }
@@ -411,7 +422,8 @@ func (h RuntimeHandler) realtime(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal(message, &envelope); err != nil { continue }
 		if envelope.ProtocolVersion != runtimeProtocolVersion { continue }
 		if envelope.Type == "session.heartbeat" {
-			if err := h.Store.RenewWorldSession(r.Context(), principal.SessionID); err != nil { return }
+			if err := h.Store.RenewWorldSession(r.Context(), principal); err != nil { return }
+			_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 			_ = client.send(PresenceEvent{ProtocolVersion: runtimeProtocolVersion, Type: "session.heartbeat.ack",
 				WorldInstanceID: principal.WorldInstanceID, SessionID: principal.SessionID,
 				UserID: principal.UserID, At: time.Now().UTC()})
