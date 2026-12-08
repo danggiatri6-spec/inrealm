@@ -2,6 +2,7 @@ package world
 
 import (
 	"context"
+	"database/sql"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -9,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -237,3 +237,22 @@ func (h SceneDownloadGrantHandler) issue(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+
+func (s SQLStore) GetScenePackageDownloadInfo(ctx context.Context, worldID, packageID string) (ScenePackageDownloadInfo, error) {
+	var item ScenePackageDownloadInfo
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT p.id::text, p.world_id::text, p.scene_id, p.version, p.manifest_sha256
+		FROM world_scene_packages p
+		JOIN worlds w ON w.id = p.world_id
+		WHERE p.world_id = $1 AND p.id = $2
+		  AND p.status = 'published' AND w.lifecycle_state = 'active'
+	`, worldID, packageID).Scan(
+		&item.ID, &item.WorldID, &item.SceneID, &item.Version, &item.ManifestSHA256)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ScenePackageDownloadInfo{}, ErrNotFound
+	}
+	if err != nil {
+		return ScenePackageDownloadInfo{}, fmt.Errorf("load scene package download metadata: %w", err)
+	}
+	return item, nil
+}
