@@ -153,3 +153,22 @@ Every operation that can alter parcel usage (rez, delete, move across parcels, l
 The land allocation PR currently has its own migration numbered 016, while the runtime replication work also uses migration 016 on its separate branch. Resolve migration numbering during integration/rebase; do not merge two distinct migration files with the same sequence. The LI feature should build on the integrated parcel schema rather than guessing a parallel migration chain.
 
 No parcel capacity column or enforcement is implemented by this documentation change.
+
+
+## Calculator foundation (implemented)
+
+Package: `internal/landimpact`.
+
+- Legacy eligible prim-only linksets calculate directly from the total prim count.
+- A linkset enters the modern path if it contains mesh, any member uses a physics shape other than Prim, or normal/specular maps are used.
+- The modern path consumes trusted, versioned, linkset-aggregated Download / Physics / Server weights and selects the maximum.
+- Root physics shape is validated separately: the root must be Prim or Convex Hull; child prims may use None.
+- Modern results have a minimum displayed LI of one and use nearest-whole rounding.
+- Missing/untrusted modern weights fail closed with `ErrUnknownWeights`; GLB triangle count and file size are not accepted as substitutes.
+- The calculator records profile ID/version and weight provenance in its result.
+
+This is a calculator core, not yet a full SL mesh-weight implementation. The 2024 static-mesh Download Weight adjustment must already be reflected in trusted Download Weight inputs. Animesh/animated and sculpted assets must use the correct exemption behavior in the trusted weight producer. The exact half-way rounding behavior and minimum-one edge cases remain golden-fixture gates against SL-observed objects before claiming bit-for-bit parity.
+
+### Calculator scope boundary
+
+The current package does not parse SL mesh assets, compute LOD Download Weight, calculate collision/Physics Weight, or derive current Server Weight from scripts. It also does not persist linksets, maintain parcel usage, or enforce parcel capacity. Those are subsequent slices.
