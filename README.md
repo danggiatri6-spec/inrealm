@@ -8,7 +8,7 @@ It is intentionally separate from the Second Life viewer and from the reusable U
 
 The Go backend includes PostgreSQL persistence and migrations, health/readiness endpoints, an authenticated World Catalog API, OIDC discovery and signed ID-token verification. A first-party opaque-session layer is now present: access and refresh tokens are generated with cryptographic randomness and only SHA-256 digests are stored. OIDC authorization-code login issues a 15-minute access session plus a 30-day opaque refresh token. Refresh tokens rotate atomically; reuse of a rotated token revokes its entire token family and access session. Clients must serialize refresh requests. Sessions are accepted by API authentication and logout revokes the access session and its refresh family. Identity linking supports multiple explicitly configured OIDC issuers through a server-side provider registry.
 
-The scene package catalog stores versioned metadata and world-scoped visibility. Origin manifest URLs are withheld from catalog responses. Scene access is evaluated against owner status, explicit owner grants, and active subscription-backed entitlements. Server-controlled world-plan mappings now define which published entitlement-gated scene packages each subscription plan unlocks; changing a mapping reconciles existing subscription grants. Subscription rows and entitlement grants are persisted, but payment-provider webhook verification, a public owner-facing plan-mapping API, and CDN/object-storage signed delivery are not yet implemented.
+The scene package catalog stores versioned metadata and world-scoped visibility. Origin manifest URLs are withheld from catalog responses. Scene access is evaluated against owner status, explicit owner grants, and active subscription-backed entitlements. Server-controlled world-plan mappings now define which published entitlement-gated scene packages each subscription plan unlocks; changing a mapping reconciles existing subscription grants. Subscription rows and entitlement grants are persisted. A transactional verified-event ledger now provides webhook idempotency, payload-reuse detection, out-of-order event protection and atomic subscription/entitlement reconciliation. Provider-specific signature/timestamp/replay verification and signed CDN/object-storage delivery are not yet implemented.
 
 The architecture starts as a modular monolith and allows selected modules to become independent services when scale and operational evidence justify it.
 ## Local development
@@ -94,7 +94,7 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 
 - Account recovery and identity unlinking
 - Full authorization policy enforcement across every API/runtime operation, invitations and audit trail
-- Payment-provider webhook verification and subscription lifecycle integration
+- Provider-specific webhook signature, timestamp-window and replay verification; the internal verified-event transaction layer is implemented but must only be called after provider verification
 - Signed, expiring manifest/asset delivery through a private CDN or object-storage origin
 - World runtime, simulation and realtime replication
 - Assets, economy, marketplace and payments
