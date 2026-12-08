@@ -10,6 +10,34 @@ import (
 	"time"
 )
 
+func TestPostgresTransientFanoutNotificationQueueUsage(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	fanout := &PostgresRuntimeTransientFanout{DSN: dsn, Hub: NewPresenceHub(), NodeID: "queue-usage-test"}
+	ready := make(chan struct{})
+	fanout.Ready = ready
+	runErr := make(chan error, 1)
+	go func() { runErr <- fanout.Run(ctx) }()
+	select {
+	case <-ready:
+	case err := <-runErr:
+		t.Fatalf("start transient fanout: %v", err)
+	case <-ctx.Done():
+		t.Fatal("transient fanout did not become ready")
+	}
+	usage, err := fanout.NotificationQueueUsage(ctx)
+	if err != nil {
+		t.Fatalf("read notification queue usage: %v", err)
+	}
+	if usage < 0 || usage > 1 {
+		t.Fatalf("notification queue usage outside [0,1]: %f", usage)
+	}
+}
+
 func TestPostgresTransientFanoutDeliversAvatarStateAcrossNodes(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
