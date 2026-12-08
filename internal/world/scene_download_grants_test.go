@@ -89,6 +89,36 @@ func TestSceneDownloadGrantIssuesPackageScopedShortLivedToken(t *testing.T) {
 	}
 }
 
+
+func TestSceneDownloadGrantNeverOutlivesEntitlement(t *testing.T) {
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil { t.Fatal(err) }
+	signer, err := NewSceneGrantSigner(privateKey)
+	if err != nil { t.Fatal(err) }
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	entitlementExpiry := now.Add(75 * time.Second)
+	store := grantTestStore{
+		visible:true,
+		access:ScenePackageAccess{Allowed:true, Reason:"entitled", ExpiresAt:&entitlementExpiry},
+		info:ScenePackageDownloadInfo{
+			ID:grantTestPackageID, WorldID:sceneTestWorldID, SceneID:"starter_forest",
+			Version:"1.2.0", ManifestSHA256:strings.Repeat("d", 64),
+		},
+	}
+	rec := grantTestRequest(grantTestHandler(store, store, signer))
+	if rec.Code != http.StatusCreated { t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String()) }
+	var response sceneDownloadGrantResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil { t.Fatal(err) }
+	claims, err := VerifySceneDownloadGrant(response.Token, publicKey, now.Add(time.Second))
+	if err != nil { t.Fatalf("shortened grant did not verify: %v", err) }
+	if claims.ExpiresAt-claims.IssuedAt != 75 {
+		t.Fatalf("grant outlives or does not match entitlement expiry: %#v", claims)
+	}
+	if !response.ExpiresAt.Equal(time.Unix(claims.ExpiresAt, 0).UTC()) {
+		t.Fatalf("response expiry differs from signed expiry: response=%s claims=%d", response.ExpiresAt, claims.ExpiresAt)
+	}
+}
+
 func TestSceneDownloadGrantRejectsUnauthorizedOrUnavailableRequests(t *testing.T) {
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil { t.Fatal(err) }
