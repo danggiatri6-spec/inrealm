@@ -1,0 +1,119 @@
+package world
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+type testTicketStore struct { tickets map[string]PresencePrincipal }
+func (s *testTicketStore) EnterWorld(context.Context,string,string,EnterWorldInput)(EnterWorldResult,error){ return EnterWorldResult{},nil }
+func (s *testTicketStore) RenewWorldSession(context.Context, PresencePrincipal) error { return nil }
+func (s *testTicketStore) ConsumeWorldSessionTicket(_ context.Context, ticket, expectedInstanceID string)(PresencePrincipal,error){
+	p,ok:=s.tickets[ticket]; if !ok || p.WorldInstanceID != expectedInstanceID { return PresencePrincipal{},ErrRuntimeTicket }; delete(s.tickets,ticket); return p,nil
+}
+
+func readPresence(t *testing.T, conn *websocket.Conn) PresenceEvent {
+	t.Helper()
+	_ = conn.SetReadDeadline(time.Now().Add(2*time.Second))
+	var event PresenceEvent
+	if err:=conn.ReadJSON(&event); err!=nil { t.Fatalf("read presence event: %v",err) }
+	return event
+}
+
+func TestTwoClientsShareWorldPresence(t *testing.T) {
+	store:=&testTicketStore{tickets:map[string]PresencePrincipal{
+		"ticket-a":{WorldInstanceID:"11111111-1111-4111-8111-111111111111",SessionID:"session-a",UserID:"user-a"},
+		"ticket-b":{WorldInstanceID:"11111111-1111-4111-8111-111111111111",SessionID:"session-b",UserID:"user-b"},
+	}}
+	handler:=RuntimeHandler{Store:store,Hub:NewPresenceHub()}
+	mux:=http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime",handler.realtime)
+	server:=httptest.NewServer(mux); defer server.Close()
+	wsURL:="ws"+strings.TrimPrefix(server.URL,"http")+"/api/v1/instances/11111111-1111-4111-8111-111111111111/realtime"
+	dial:=func(ticket string)*websocket.Conn{
+		t.Helper()
+		header:=http.Header{"Authorization":[]string{"Bearer "+ticket}}
+		conn,resp,err:=websocket.DefaultDialer.Dial(wsURL,header)
+		if err!=nil{if resp!=nil{t.Fatalf("dial websocket: %v (HTTP %d)",err,resp.StatusCode)};t.Fatalf("dial websocket: %v",err)}
+		return conn
+	}
+	a:=dial("ticket-a");defer a.Close()
+	if event:=readPresence(t,a);event.Type!="presence.joined"||event.UserID!="user-a"{t.Fatalf("unexpected first join event: %+v",event)}
+	b:=dial("ticket-b");defer b.Close()
+	if event:=readPresence(t,b);event.Type!="presence.joined"||event.UserID!="user-a"{t.Fatalf("second client did not receive existing member: %+v",event)}
+	if event:=readPresence(t,b);event.Type!="presence.joined"||event.UserID!="user-b"{t.Fatalf("second client did not receive own join: %+v",event)}
+	if event:=readPresence(t,a);event.Type!="presence.joined"||event.UserID!="user-b"{t.Fatalf("first client did not receive second join: %+v",event)}
+}
+
+func TestWebSocketTicketIsSingleUse(t *testing.T) {
+	store:=&testTicketStore{tickets:map[string]PresencePrincipal{"one-time":{WorldInstanceID:"11111111-1111-4111-8111-111111111111",SessionID:"s",UserID:"u"}}}
+	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time","11111111-1111-4111-8111-111111111111");err!=nil{t.Fatal(err)}
+	if _,err:=store.ConsumeWorldSessionTicket(context.Background(),"one-time","11111111-1111-4111-8111-111111111111");err==nil{t.Fatal("expected consumed ticket to be rejected")}
+}
+
+func TestTwoClientsReceiveEntityEditBroadcast(t *testing.T) {
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	store := &testTicketStore{tickets: map[string]PresencePrincipal{
+		"ticket-a": {WorldInstanceID:instanceID, SessionID:"session-a", UserID:"user-a"},
+		"ticket-b": {WorldInstanceID:instanceID, SessionID:"session-b", UserID:"user-b"},
+	}}
+	hub := NewPresenceHub()
+	handler := RuntimeHandler{Store:store, Hub:hub}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", handler.realtime)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL,"http") + "/api/v1/instances/" + instanceID + "/realtime"
+	dial := func(ticket string) *websocket.Conn {
+		t.Helper()
+		header := http.Header{"Authorization":[]string{"Bearer "+ticket}}
+		conn, resp, err := websocket.DefaultDialer.Dial(wsURL,header)
+		if err != nil { if resp != nil { t.Fatalf("dial websocket: %v (HTTP %d)",err,resp.StatusCode) }; t.Fatalf("dial websocket: %v",err) }
+		return conn
+	}
+	a := dial("ticket-a")
+	defer a.Close()
+	_ = readPresence(t,a)
+	b := dial("ticket-b")
+	defer b.Close()
+	_ = readPresence(t,b) // existing client A
+	_ = readPresence(t,b) // B joined
+	_ = readPresence(t,a) // B joined
+	payload := json.RawMessage(`{"entity_type":"primitive","transform":{"position":[1,2,3]}}`)
+	hub.publish(PresenceEvent{ProtocolVersion:runtimeProtocolVersion,Type:"entity.updated",WorldInstanceID:instanceID,UserID:"user-a",Sequence:7,EntityID:"entity-1",Revision:2,Payload:payload,At:time.Now().UTC()})
+	for name, conn := range map[string]*websocket.Conn{"client-a":a,"client-b":b} {
+		event := readPresence(t,conn)
+		if event.Type != "entity.updated" || event.EntityID != "entity-1" || event.Revision != 2 || event.Sequence != 7 {
+			t.Fatalf("%s did not receive entity update: %+v",name,event)
+		}
+		if string(event.Payload) != string(payload) { t.Fatalf("%s received wrong entity payload: %s",name,event.Payload) }
+	}
+}
+
+func TestWrongInstanceDoesNotConsumeWebSocketTicket(t *testing.T) {
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	wrongInstanceID := "22222222-2222-4222-8222-222222222222"
+	store := &testTicketStore{tickets: map[string]PresencePrincipal{
+		"bound-ticket": {WorldInstanceID: instanceID, SessionID: "session-a", UserID: "user-a"},
+	}}
+	if _, err := store.ConsumeWorldSessionTicket(context.Background(), "bound-ticket", wrongInstanceID); err == nil {
+		t.Fatal("ticket must not authorize a different world instance")
+	}
+	if _, ok := store.tickets["bound-ticket"]; !ok {
+		t.Fatal("wrong-instance request consumed a valid ticket")
+	}
+	principal, err := store.ConsumeWorldSessionTicket(context.Background(), "bound-ticket", instanceID)
+	if err != nil {
+		t.Fatalf("ticket should remain usable for its bound instance: %v", err)
+	}
+	if principal.WorldInstanceID != instanceID {
+		t.Fatalf("ticket resolved to unexpected instance: %+v", principal)
+	}
+}
