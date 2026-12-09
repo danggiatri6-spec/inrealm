@@ -305,6 +305,18 @@ func (s SQLCreatorSceneProjectStore) SaveAsCreatorSceneProject(ctx context.Conte
 	if err != nil {
 		return CreatorSceneProjectDetail{}, fmt.Errorf("copy source revision into Save As project: %w", err)
 	}
+	// A Save As snapshot must retain the exact immutable asset versions pinned
+	// by its source revision. Copying only the JSON document would leave asset
+	// references unresolved and could silently change the scene's content.
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO creator_scene_revision_assets
+			(project_id, owner_user_id, revision, asset_id, asset_version, logical_path, asset_role)
+		SELECT $1, owner_user_id, 1, asset_id, asset_version, logical_path, asset_role
+		FROM creator_scene_revision_assets
+		WHERE project_id = $2 AND revision = $3 AND owner_user_id = $4
+	`, newProject.ID, projectID, in.SourceRevision, ownerID); err != nil {
+		return CreatorSceneProjectDetail{}, fmt.Errorf("copy source revision asset pins into Save As project: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return CreatorSceneProjectDetail{}, fmt.Errorf("commit creator scene Save As: %w", err)
 	}
