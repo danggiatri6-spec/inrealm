@@ -67,9 +67,12 @@ func (h SceneDeploymentRuntimeHandler) enter(w http.ResponseWriter, r *http.Requ
 	}
 	grant, err := h.issueGrant(r.Context(), principal.UserID, deploymentID)
 	if err != nil {
+		_ = h.Store.LeaveWorldSession(context.Background(), runtime.SessionID, principal.UserID)
 		writeDeploymentRuntimeError(w, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	writeJSON(w, http.StatusCreated, SceneDeploymentEnterResult{
 		DeploymentID: deployment.ID, TargetWorldID: deployment.TargetWorldID,
 		SourceWorldID: deployment.SourceWorldID, SourcePackageID: deployment.SourcePackageID,
