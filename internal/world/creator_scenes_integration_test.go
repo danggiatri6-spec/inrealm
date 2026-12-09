@@ -104,3 +104,75 @@ func TestSQLCreatorSceneProjectSaveAndSaveAs(t *testing.T) {
 		t.Fatalf("another user must not read this source project, got %v", err)
 	}
 }
+
+
+func TestSQLCreatorAssetVersionsAreImmutableAndRevisionPinned(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := platform.OpenDatabase(ctx, dsn)
+	if err != nil { t.Fatalf("open test database: %v", err) }
+	defer db.Close()
+	if err := platform.Migrate(ctx, db); err != nil { t.Fatalf("apply migrations: %v", err) }
+
+	suffix := time.Now().UTC().Format("20060102150405.000000000")
+	createUser := func(label string) string {
+		t.Helper()
+		var id string
+		if err := db.QueryRowContext(ctx,
+			"INSERT INTO users(email,display_name) VALUES($1,$2) RETURNING id::text",
+			fmt.Sprintf("creator-assets-%s-%s@example.test", label, suffix), label).Scan(&id); err != nil {
+			t.Fatalf("create %s: %v", label, err)
+		}
+		return id
+	}
+	ownerID, strangerID := createUser("owner"), createUser("stranger")
+	store := SQLCreatorSceneProjectStore{DB: db}
+	project, err := store.CreateCreatorSceneProject(ctx, ownerID, CreateCreatorSceneInput{
+		Name: "Asset Pin Test",
+		Document: json.RawMessage(`{"schema_version":"1.0","nodes":[]}`),
+	})
+	if err != nil { t.Fatalf("create source project: %v", err) }
+
+	var assetID string
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO creator_assets(owner_user_id,display_name,asset_kind)
+		VALUES($1,'Oak Tree','model') RETURNING id::text
+	`, ownerID).Scan(&assetID); err != nil { t.Fatalf("create asset: %v", err) }
+	const digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO creator_asset_versions(asset_id,owner_user_id,version,media_type,content_sha256,byte_size,storage_key,created_by)
+		VALUES($1,$2,1,'model/gltf-binary',$3,128,'creator-assets/test-owner/oak-tree/v1.glb',$2)
+	`, assetID, ownerID, digest); err != nil { t.Fatalf("create verified asset version: %v", err) }
+
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO creator_scene_revision_assets(project_id,owner_user_id,revision,asset_id,asset_version,logical_path,asset_role)
+		VALUES($1,$2,1,$3,1,'models/oak-tree.glb','scene_model')
+	`, project.Project.ID, ownerID, assetID); err != nil { t.Fatalf("pin exact asset version to revision: %v", err) }
+
+	var pinnedVersion int64
+	if err := db.QueryRowContext(ctx, `
+		SELECT asset_version FROM creator_scene_revision_assets
+		WHERE project_id=$1 AND revision=1 AND logical_path='models/oak-tree.glb'
+	`, project.Project.ID).Scan(&pinnedVersion); err != nil { t.Fatalf("read asset pin: %v", err) }
+	if pinnedVersion != 1 { t.Fatalf("revision pinned version %d, want 1", pinnedVersion) }
+
+	// Ownership is enforced by composite foreign keys, not just API convention.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO creator_scene_revision_assets(project_id,owner_user_id,revision,asset_id,asset_version,logical_path)
+		VALUES($1,$2,1,$3,1,'models/stolen.glb')
+	`, project.Project.ID, strangerID, assetID); err == nil {
+		t.Fatal("cross-owner asset pin unexpectedly succeeded")
+	}
+
+	// A published version's digest and storage key cannot be rewritten in place.
+	if _, err := db.ExecContext(ctx, `
+		UPDATE creator_asset_versions SET storage_key='replacement.glb'
+		WHERE asset_id=$1 AND version=1
+	`, assetID); err == nil {
+		t.Fatal("immutable asset version update unexpectedly succeeded")
+	}
+}
