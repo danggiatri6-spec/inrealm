@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,4 +123,89 @@ func TestSQLCustomerSceneDeploymentUsesBuyerWorldAndSourcePackageLicense(t *test
 	if _, err := store.ResolveSceneDeployment(ctx, buyerID, position); !errors.Is(err, ErrSceneDeploymentNotFound) {
 		t.Fatalf("deleted deployment must no longer resolve: %v", err)
 	}
+}
+
+
+func TestSQLSceneDeploymentRuntimeSeparatesVisitorAccessFromPurchaseEntitlement(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" { t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test") }
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	db, err := platform.OpenDatabase(ctx, dsn)
+	if err != nil { t.Fatalf("open database: %v", err) }
+	defer db.Close()
+	if err := platform.Migrate(ctx, db); err != nil { t.Fatalf("migrate: %v", err) }
+
+	suffix := time.Now().UTC().Format("20060102150405.000000000")
+	createUser := func(label string) string {
+		t.Helper()
+		var id string
+		if err := db.QueryRowContext(ctx, "INSERT INTO users(email,display_name) VALUES($1,$2) RETURNING id::text",
+			fmt.Sprintf("deployment-runtime-%s-%s@example.test", label, suffix), label).Scan(&id); err != nil {
+			t.Fatalf("create %s: %v", label, err)
+		}
+		return id
+	}
+	sellerID, buyerID, visitorID := createUser("seller"), createUser("buyer"), createUser("visitor")
+	store := SQLStore{DB: db}
+	source, err := store.Create(ctx, sellerID, CreateInput{
+		Slug: "deploy-source-" + suffix, Name: "Creator Source", Type: TypeResident, Visibility: VisibilityPrivate,
+	})
+	if err != nil { t.Fatalf("create source world: %v", err) }
+	target, err := store.Create(ctx, buyerID, CreateInput{
+		Slug: "deploy-target-" + suffix, Name: "Public Customer World", Type: TypeResident, Visibility: VisibilityPublic,
+	})
+	if err != nil { t.Fatalf("create target world: %v", err) }
+	active := StateActive
+	if _, err := store.Update(ctx, sellerID, source.ID, UpdateInput{State: &active}); err != nil { t.Fatal(err) }
+	if _, err := store.Update(ctx, buyerID, target.ID, UpdateInput{State: &active}); err != nil { t.Fatal(err) }
+	pkg, err := store.PublishScenePackage(ctx, sellerID, source.ID, PublishScenePackageInput{
+		SceneID: "deployment-runtime", Version: "1.0", Name: "Deployment Runtime",
+		AccessPolicy: "entitlement", ManifestSHA256: strings.Repeat("d", 64),
+	})
+	if err != nil { t.Fatalf("publish package: %v", err) }
+	if _, err := store.GrantScenePackageAccess(ctx, sellerID, source.ID, pkg.ID, buyerID, nil); err != nil {
+		t.Fatalf("grant buyer license: %v", err)
+	}
+	deployment, err := (SQLSceneDeploymentStore{DB: db}).CreateSceneDeployment(ctx, buyerID, CreateSceneDeploymentInput{
+		TargetWorldID: target.ID, SourcePackageID: pkg.ID, Name: "Public Deployment",
+		SkyboxID: "623e4567-e89b-42d3-a456-426614174111", GridID: "agni",
+		RegionID: "623e4567-e89b-42d3-a456-426614174112", RegionHandle: 1234,
+		MinX: 10, MinY: 10, MinZ: 0, MaxX: 30, MaxY: 30, MaxZ: 200,
+	})
+	if err != nil { t.Fatalf("create deployment: %v", err) }
+
+	if access, err := store.GetScenePackageAccess(ctx, visitorID, source.ID, pkg.ID); err != nil || access.Allowed {
+		t.Fatalf("visitor must not receive a purchase entitlement: access=%+v err=%v", access, err)
+	}
+	runtime, entered, err := store.EnterSceneDeployment(ctx, visitorID, deployment.ID, SceneDeploymentEnterInput{ClientBuild: "test", ProtocolVersion: 1})
+	if err != nil { t.Fatalf("visitor should enter public target deployment: %v", err) }
+	if entered.TargetWorldID != target.ID || entered.SourceWorldID != source.ID || runtime.WorldInstanceID == "" {
+		t.Fatalf("runtime must separate target tenancy from source content: deployment=%+v runtime=%+v", entered, runtime)
+	}
+	var instanceWorldID, instancePackageID, instanceDeploymentID string
+	if err := db.QueryRowContext(ctx, "SELECT world_id::text, scene_package_id::text, deployment_id::text FROM world_instances WHERE id=$1", runtime.WorldInstanceID).
+		Scan(&instanceWorldID, &instancePackageID, &instanceDeploymentID); err != nil {
+		t.Fatalf("load deployment runtime instance: %v", err)
+	}
+	if instanceWorldID != target.ID || instancePackageID != pkg.ID || instanceDeploymentID != deployment.ID {
+		t.Fatalf("runtime instance binding mismatch: world=%s package=%s deployment=%s", instanceWorldID, instancePackageID, instanceDeploymentID)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	claims, info, err := store.sceneDeploymentGrantClaims(ctx, visitorID, deployment.ID, now, now.Add(sceneGrantTTL), "deployment-test-token-123456")
+	if err != nil { t.Fatalf("visitor should receive deployment-scoped grant without purchase entitlement: %v", err) }
+	if claims.TargetWorldID != target.ID || claims.WorldID != source.ID || claims.PackageID != pkg.ID || info.ID != pkg.ID {
+		t.Fatalf("visitor grant scope mismatch: claims=%+v info=%+v", claims, info)
+	}
+	if err := store.RecordSceneDownloadGrant(ctx, claims); err != nil { t.Fatalf("record visitor grant: %v", err) }
+	activeGrant, err := store.IsSceneDownloadGrantActive(ctx, claims, now.Add(time.Second))
+	if err != nil || !activeGrant { t.Fatalf("visitor grant should be active: active=%v err=%v", activeGrant, err) }
+
+	if err := store.RevokeScenePackageAccess(ctx, sellerID, source.ID, pkg.ID, buyerID); err != nil {
+		t.Fatalf("revoke deployment owner's package license: %v", err)
+	}
+	activeGrant, err = store.IsSceneDownloadGrantActive(ctx, claims, now.Add(2*time.Second))
+	if err != nil { t.Fatalf("recheck revoked deployment grant: %v", err) }
+	if activeGrant { t.Fatal("deployment visitor grant must stop working when the deployment owner's package license is revoked") }
 }
