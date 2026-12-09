@@ -375,7 +375,7 @@ func (s SQLStore) IsSceneDownloadGrantActive(ctx context.Context, claims SceneDo
 		if errors.Is(err, ErrRuntimeAccess) || errors.Is(err, ErrNotFound) { return false, nil }
 		if err != nil { return false, fmt.Errorf("recheck deployment grant access: %w", err) }
 		return verified.DeploymentID == claims.DeploymentID && verified.TargetWorldID == claims.TargetWorldID &&
-			info.WorldID == claims.WorldID && info.ID == claims.PackageID &&
+			verified.ExpiresAt == claims.ExpiresAt && info.WorldID == claims.WorldID && info.ID == claims.PackageID &&
 			info.SceneID == claims.SceneID && info.Version == claims.Version &&
 			info.ManifestSHA256 == claims.ManifestSHA256, nil
 	}
