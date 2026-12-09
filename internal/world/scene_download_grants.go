@@ -311,17 +311,24 @@ func (s SQLStore) GetScenePackageDownloadInfo(ctx context.Context, worldID, pack
 func (s SQLStore) RecordSceneDownloadGrant(ctx context.Context, claims SceneDownloadGrantClaims) error {
 	result, err := s.DB.ExecContext(ctx, `
 		INSERT INTO scene_download_grants
-			(token_id, user_id, world_id, scene_package_id, issued_at, expires_at)
-		SELECT $1, $2, $3, p.id, to_timestamp($4), to_timestamp($5)
+			(token_id, user_id, world_id, scene_package_id, issued_at, expires_at, deployment_id, target_world_id)
+		SELECT $1, $2, $3, p.id, to_timestamp($4), to_timestamp($5), NULLIF($10, '')::uuid, NULLIF($11, '')::uuid
 		FROM world_scene_packages p
 		JOIN worlds w ON w.id = p.world_id
 		WHERE p.id = $6 AND p.world_id = $3
 		  AND p.scene_id = $7 AND p.version = $8
 		  AND p.manifest_sha256 = $9 AND p.status = 'published'
 		  AND w.lifecycle_state = 'active'
+		  AND ((NULLIF($10, '') IS NULL AND NULLIF($11, '') IS NULL) OR EXISTS (
+		    SELECT 1 FROM scene_deployments d JOIN worlds target ON target.id=d.target_world_id AND target.lifecycle_state='active'
+		    WHERE d.id=NULLIF($10, '')::uuid AND d.target_world_id=NULLIF($11, '')::uuid
+		      AND d.source_world_id=p.world_id AND d.source_package_id=p.id AND d.status='active'
+		      AND (target.owner_user_id=$2 OR target.visibility='public' OR EXISTS (
+		        SELECT 1 FROM world_memberships m WHERE m.world_id=target.id AND m.user_id=$2))
+		  ))
 	`, claims.TokenID, claims.Subject, claims.WorldID, claims.IssuedAt,
 		claims.ExpiresAt, claims.PackageID, claims.SceneID, claims.Version,
-		claims.ManifestSHA256)
+		claims.ManifestSHA256, claims.DeploymentID, claims.TargetWorldID
 	if err != nil {
 		return fmt.Errorf("record scene download grant: %w", err)
 	}
