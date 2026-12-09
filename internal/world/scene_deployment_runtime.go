@@ -265,9 +265,10 @@ func (s SQLStore) EnterSceneDeployment(ctx context.Context, userID, deploymentID
 func (s SQLStore) sceneDeploymentGrantClaims(ctx context.Context, userID, deploymentID string, now, expires time.Time, tokenID string) (SceneDownloadGrantClaims, ScenePackageDownloadInfo, error) {
 	var claims SceneDownloadGrantClaims
 	var info ScenePackageDownloadInfo
+	var deploymentOwnerID string
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT d.id::text, d.target_world_id::text, d.source_world_id::text,
-		       p.id::text, p.scene_id, p.version, p.manifest_sha256
+		       p.id::text, p.scene_id, p.version, p.manifest_sha256, d.owner_user_id::text
 		FROM scene_deployments d
 		JOIN worlds target ON target.id=d.target_world_id AND target.lifecycle_state='active'
 		JOIN worlds source ON source.id=d.source_world_id AND source.lifecycle_state='active'
@@ -297,7 +298,7 @@ func (s SQLStore) sceneDeploymentGrantClaims(ctx context.Context, userID, deploy
 		  )
 	`, deploymentID, userID).Scan(
 		&claims.DeploymentID, &claims.TargetWorldID, &claims.WorldID,
-		&info.ID, &info.SceneID, &info.Version, &info.ManifestSHA256,
+		&info.ID, &info.SceneID, &info.Version, &info.ManifestSHA256, &deploymentOwnerID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SceneDownloadGrantClaims{}, ScenePackageDownloadInfo{}, ErrRuntimeAccess
@@ -306,6 +307,16 @@ func (s SQLStore) sceneDeploymentGrantClaims(ctx context.Context, userID, deploy
 		return SceneDownloadGrantClaims{}, ScenePackageDownloadInfo{}, fmt.Errorf("authorize deployment download grant: %w", err)
 	}
 	info.WorldID = claims.WorldID
+	ownerAccess, err := s.GetScenePackageAccess(ctx, deploymentOwnerID, claims.WorldID, info.ID)
+	if err != nil || !ownerAccess.Allowed {
+		return SceneDownloadGrantClaims{}, ScenePackageDownloadInfo{}, ErrRuntimeAccess
+	}
+	if ownerAccess.ExpiresAt != nil && expires.After(*ownerAccess.ExpiresAt) {
+		expires = time.Unix(ownerAccess.ExpiresAt.UTC().Unix(), 0).UTC()
+	}
+	if !expires.After(now) {
+		return SceneDownloadGrantClaims{}, ScenePackageDownloadInfo{}, ErrRuntimeAccess
+	}
 	claims.Issuer, claims.Audience, claims.Subject = sceneGrantIssuer, sceneGrantAudience, userID
 	claims.PackageID, claims.SceneID, claims.Version = info.ID, info.SceneID, info.Version
 	claims.ManifestSHA256, claims.Scope, claims.TokenID = info.ManifestSHA256, sceneGrantScope, tokenID
