@@ -32,6 +32,19 @@ The deployment record connects the two without copying GLB or texture binaries a
 - Region X/Y bounds are constrained to the SL 256m region; Z is a scene-specific height interval. Maximum X/Y bounds are exclusive.
 - Overlapping deployments fail closed with `409`; the backend never chooses one arbitrarily.
 
+## Runtime activation and visitor package delivery
+
+The deployment-aware runtime slice is implemented by migration 025 and two authenticated endpoints:
+
+- `POST /api/v1/scene-deployments/{deploymentID}/enter` — validates that the caller can access the customer Target World, that the deployment is active, that the creator Source Package remains published, and that the deployment owner still has a valid source-package license. It creates/reuses a runtime instance in the Target World using the server-generated deployment room key, creates the caller's normal leased runtime session, and returns a short-lived deployment-scoped download grant.
+- `POST /api/v1/scene-deployments/{deploymentID}/download-grants` — refreshes the five-minute visitor grant while the same access checks still pass.
+
+Runtime tenancy is now explicitly separate from content ownership: `world_instances.world_id` is the customer Target World, while `world_instances.scene_package_id` references the creator's immutable Source Package. The nullable `deployment_id` composite foreign key binds the exact deployment, source package and target world. Ordinary non-deployment runtime instances continue to use the original same-world package authorization path.
+
+Deployment grants carry signed `deployment_id` and `target_world_id` claims in addition to the source-world/package/version/digest scope. The private Scene Origin's online registry check revalidates deployment status, target-world visibility/membership, source-world/package publication and the deployment owner's current license. A visitor does not need a purchase entitlement and receives no membership in the creator's source World. Grants are persisted by opaque token ID only and remain short-lived.
+
+The existing origin URL path continues to use the source World and source Package IDs. The deployment identifiers are additional signed authorization scope, not alternate asset paths.
+
 ## Billing and rights boundaries
 
 - Purchase entitlement is separate from deployment hosting.
