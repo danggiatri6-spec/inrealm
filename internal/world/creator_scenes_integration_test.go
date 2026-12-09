@@ -55,6 +55,28 @@ func TestSQLCreatorSceneProjectSaveAndSaveAs(t *testing.T) {
 		t.Fatal("source revision digest was not calculated")
 	}
 
+	// Save As must copy immutable asset pins as well as the source JSON.
+	var pinnedAssetID string
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO creator_assets(owner_user_id, display_name, asset_kind)
+		VALUES($1, 'Save As Asset', 'model') RETURNING id::text
+	`, ownerID).Scan(&pinnedAssetID); err != nil {
+		t.Fatalf("create Save As asset: %v", err)
+	}
+	const pinnedDigest = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO creator_asset_versions(asset_id, owner_user_id, version, media_type, content_sha256, byte_size, storage_key, created_by)
+		VALUES($1, $2, 1, 'model/gltf-binary', $3, 256, 'creator-assets/save-as/source/v1.glb', $2)
+	`, pinnedAssetID, ownerID, pinnedDigest); err != nil {
+		t.Fatalf("create Save As asset version: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO creator_scene_revision_assets(project_id, owner_user_id, revision, asset_id, asset_version, logical_path, asset_role)
+		VALUES($1, $2, 1, $3, 1, 'models/save-as.glb', 'scene_model')
+	`, created.Project.ID, ownerID, pinnedAssetID); err != nil {
+		t.Fatalf("pin source revision asset: %v", err)
+	}
+
 	edited := json.RawMessage(`{"schema_version":"1.0","nodes":[{"id":"house","asset_id":"asset-house@1"},{"id":"pool"}]}`)
 	saved, err := store.SaveCreatorSceneProject(ctx, ownerID, created.Project.ID, SaveCreatorSceneInput{
 		ExpectedRevision: 1, Document: edited,
@@ -82,6 +104,17 @@ func TestSQLCreatorSceneProjectSaveAndSaveAs(t *testing.T) {
 	}
 	if derived.Project.SourceProjectID != created.Project.ID || derived.Project.SourceRevision != 1 {
 		t.Fatalf("Save As lineage was not retained: %#v", derived.Project)
+	}
+	var copiedAssetID string
+	var copiedAssetVersion int64
+	if err := db.QueryRowContext(ctx, `
+		SELECT asset_id::text, asset_version FROM creator_scene_revision_assets
+		WHERE project_id=$1 AND revision=1 AND logical_path='models/save-as.glb'
+	`, derived.Project.ID).Scan(&copiedAssetID, &copiedAssetVersion); err != nil {
+		t.Fatalf("Save As did not copy source asset pin: %v", err)
+	}
+	if copiedAssetID != pinnedAssetID || copiedAssetVersion != 1 {
+		t.Fatalf("Save As changed exact asset pin: asset=%s version=%d", copiedAssetID, copiedAssetVersion)
 	}
 	if string(derived.Revision.Document) != string(created.Revision.Document) {
 		t.Fatalf("Save As did not copy the selected source snapshot: got %s want %s", derived.Revision.Document, created.Revision.Document)
