@@ -78,6 +78,8 @@ type SceneDownloadGrantClaims struct {
 	ManifestSHA256 string `json:"manifest_sha256"`
 	Scope string `json:"scope"`
 	TokenID string `json:"jti"`
+	DeploymentID string `json:"deployment_id,omitempty"`
+	TargetWorldID string `json:"target_world_id,omitempty"`
 	IssuedAt int64 `json:"iat"`
 	ExpiresAt int64 `json:"exp"`
 }
@@ -165,6 +167,8 @@ func VerifySceneDownloadGrant(token string, publicKey ed25519.PublicKey, now tim
 		claims.Scope != sceneGrantScope || claims.Subject == "" || claims.WorldID == "" ||
 		claims.PackageID == "" || claims.SceneID == "" || claims.Version == "" ||
 		!sha256Pattern.MatchString(claims.ManifestSHA256) || claims.TokenID == "" ||
+		((claims.DeploymentID == "") != (claims.TargetWorldID == "")) ||
+		(claims.DeploymentID != "" && (!uuidPattern.MatchString(claims.DeploymentID) || !uuidPattern.MatchString(claims.TargetWorldID))) ||
 		claims.IssuedAt > nowUnix+30 || claims.ExpiresAt <= nowUnix ||
 		claims.ExpiresAt <= claims.IssuedAt || claims.ExpiresAt-claims.IssuedAt > int64(sceneGrantTTL.Seconds()) {
 		return SceneDownloadGrantClaims{}, errors.New("scene download grant is expired or has invalid scope")
