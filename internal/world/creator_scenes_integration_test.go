@@ -66,8 +66,8 @@ func TestSQLCreatorSceneProjectSaveAndSaveAs(t *testing.T) {
 	const pinnedDigest = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO creator_asset_versions(asset_id, owner_user_id, version, media_type, content_sha256, byte_size, storage_key, created_by)
-		VALUES($1, $2, 1, 'model/gltf-binary', $3, 256, 'creator-assets/save-as/source/v1.glb', $2)
-	`, pinnedAssetID, ownerID, pinnedDigest); err != nil {
+		VALUES($1, $2, 1, 'model/gltf-binary', $3, 256, $4, $2)
+	`, pinnedAssetID, ownerID, pinnedDigest, fmt.Sprintf("creator-assets/save-as/%s/v1.glb", suffix)); err != nil {
 		t.Fatalf("create Save As asset version: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `
