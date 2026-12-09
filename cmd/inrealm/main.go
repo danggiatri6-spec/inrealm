@@ -193,6 +193,7 @@ func main() {
 			log.Printf("short-lived scene download grants enabled; publish the derived Ed25519 public key to the private delivery origin")
 		}
 		world.SceneDownloadGrantHandler{Worlds: store, Packages: store, Signer: sceneGrantSigner}.Register(mux, auth)
+		world.SceneDeploymentRuntimeHandler{Store: store, Signer: sceneGrantSigner}.Register(mux, auth)
 		world.RuntimeHandler{Store: store, Audio: store, Hub: runtimeHub, Fanout: runtimeFanout}.Register(mux, auth)
 		world.EntityHandler{Store: store, Hub: runtimeHub}.Register(mux, auth)
 		if quarantineRoot := strings.TrimSpace(os.Getenv("INREALM_SCENE_QUARANTINE_ROOT")); quarantineRoot != "" {
