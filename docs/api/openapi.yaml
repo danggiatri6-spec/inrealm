@@ -1644,6 +1644,85 @@ paths:
           description: World not found
         "409":
           description: Terrain chunk version conflict; reload before editing
+  /api/v1/scene-deployments/{deploymentID}/enter:
+    parameters:
+      - in: path
+        name: deploymentID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      summary: Enter an authorized customer Scene deployment
+      description: Runtime tenancy is the customer Target World while immutable content is read from the creator Source Package. The caller must be able to access the target World; the deployment owner must retain a valid source-package license. Returns a target-world runtime session and a five-minute deployment-scoped visitor download grant. Does not grant membership in the creator World or a purchase entitlement.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                client_build: { type: string, maxLength: 100 }
+                protocol_version: { type: integer, default: 1 }
+      responses:
+        "201":
+          description: Runtime session and source-package download grant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deployment_id, target_world_id, source_world_id, source_package_id, room_key, runtime, download_grant]
+                properties:
+                  deployment_id: { type: string, format: uuid }
+                  target_world_id: { type: string, format: uuid }
+                  source_world_id: { type: string, format: uuid }
+                  source_package_id: { type: string, format: uuid }
+                  room_key: { type: string }
+                  runtime:
+                    type: object
+                    description: Standard EnterWorldResult containing the target-world instance, session, epoch and one-time WebSocket ticket.
+                  download_grant:
+                    type: object
+                    description: Five-minute Ed25519 capability scoped to this deployment, target World, source package version and manifest digest.
+        "400": { description: Invalid deployment ID or unsupported protocol }
+        "403": { description: Deployment, target World or source-package license is unavailable }
+        "503": { description: Scene grant signing or registry is unavailable }
+  /api/v1/scene-deployments/{deploymentID}/download-grants:
+    parameters:
+      - in: path
+        name: deploymentID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      summary: Refresh a visitor download grant for a customer Scene deployment
+      description: Requires current access to the target World and a still-valid deployment source license. The grant is separate from purchase entitlements and is revalidated at the private Scene Origin.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "201":
+          description: Short-lived deployment-scoped source-package grant
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, token_type, audience, scope, expires_at, package_id, version, manifest_sha256]
+                properties:
+                  token: { type: string }
+                  token_type: { type: string, const: Bearer }
+                  audience: { type: string, const: inrealm-scene-origin }
+                  scope: { type: string, const: scene-package:read }
+                  expires_at: { type: string, format: date-time }
+                  package_id: { type: string, format: uuid }
+                  version: { type: string }
+                  manifest_sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+        "403": { description: Deployment or target World access denied }
+        "503": { description: Scene grant signing or registry is unavailable }
 components:
   securitySchemes:
     bearerAuth:
