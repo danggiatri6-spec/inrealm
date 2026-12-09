@@ -357,10 +357,12 @@ func (s SQLStore) IsSceneDownloadGrantActive(ctx context.Context, claims SceneDo
 			  AND g.expires_at > $7 AND p.scene_id = $8 AND p.version = $9
 			  AND p.manifest_sha256 = $10 AND p.status = 'published'
 			  AND w.lifecycle_state = 'active'
+			  AND g.deployment_id IS NOT DISTINCT FROM NULLIF($11, '')::uuid
+			  AND g.target_world_id IS NOT DISTINCT FROM NULLIF($12, '')::uuid
 		)
 	`, claims.TokenID, claims.Subject, claims.WorldID, claims.PackageID,
 		claims.IssuedAt, claims.ExpiresAt, now.UTC(), claims.SceneID,
-		claims.Version, claims.ManifestSHA256).Scan(&active)
+		claims.Version, claims.ManifestSHA256, claims.DeploymentID, claims.TargetWorldID).Scan(&active)
 	if err != nil {
 		return false, fmt.Errorf("check scene download grant registry: %w", err)
 	}
