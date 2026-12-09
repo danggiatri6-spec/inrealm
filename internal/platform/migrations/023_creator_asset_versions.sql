@@ -72,3 +72,15 @@ COMMENT ON TABLE creator_asset_versions IS
     'Append-only verified binary versions. New content always creates a new version row and storage key.';
 COMMENT ON TABLE creator_scene_revision_assets IS
     'Exact owner-matched asset version pins for immutable Creator source revisions.';
+
+-- Published binary version identity and storage location can never be rewritten.
+CREATE OR REPLACE FUNCTION reject_creator_asset_version_mutation()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'creator asset versions are immutable; create a new version';
+END;
+$$;
+
+CREATE TRIGGER creator_asset_versions_immutable
+    BEFORE UPDATE OR DELETE ON creator_asset_versions
+    FOR EACH ROW EXECUTE FUNCTION reject_creator_asset_version_mutation();
