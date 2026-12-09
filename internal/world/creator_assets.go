@@ -249,7 +249,12 @@ func (h *CreatorAssetsHandler) uploadVersion(w http.ResponseWriter, r *http.Requ
 	size, copyErr := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(http.MaxBytesReader(w, r.Body, MaxCreatorAssetBytes), MaxCreatorAssetBytes+1))
 	if copyErr != nil || size <= 0 || size > MaxCreatorAssetBytes {
 		_ = tmp.Close()
-		if size > MaxCreatorAssetBytes { writeError(w, http.StatusRequestEntityTooLarge, "asset_too_large", "asset exceeds the 256 MiB limit") } else { writeError(w, http.StatusBadRequest, "upload_failed", "asset upload must contain a complete non-empty body") }
+		var maxErr *http.MaxBytesError
+		if size > MaxCreatorAssetBytes || errors.As(copyErr, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "asset_too_large", "asset exceeds the 256 MiB limit")
+		} else {
+			writeError(w, http.StatusBadRequest, "upload_failed", "asset upload must contain a complete non-empty body")
+		}
 		return
 	}
 	if err := tmp.Sync(); err != nil { _ = tmp.Close(); writeError(w, http.StatusInternalServerError, "storage_error", "could not sync quarantine file"); return }
