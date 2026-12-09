@@ -222,13 +222,13 @@ func (h *CreatorAssetsHandler) uploadVersion(w http.ResponseWriter, r *http.Requ
 	_ = file.Close()
 	if readErr != nil && !errors.Is(readErr, io.EOF) { writeError(w, http.StatusInternalServerError, "storage_error", "could not inspect quarantined asset"); return }
 	payloadPrefix := prefix[:n]
-	if mediaType == "application/json" || mediaType == "text/plain" {
+	if mediaType == "application/json" {
 		if size > 4<<20 {
-			writeError(w, http.StatusRequestEntityTooLarge, "asset_too_large", "JSON and text assets are limited to 4 MiB"); return
+			writeError(w, http.StatusRequestEntityTooLarge, "asset_too_large", "JSON assets are limited to 4 MiB"); return
 		}
 		payload, readErr := os.ReadFile(tmpPath)
 		if readErr != nil {
-			writeError(w, http.StatusInternalServerError, "storage_error", "could not inspect quarantined text asset"); return
+			writeError(w, http.StatusInternalServerError, "storage_error", "could not inspect quarantined JSON asset"); return
 		}
 		payloadPrefix = payload
 	}
@@ -253,7 +253,6 @@ func (h *CreatorAssetsHandler) uploadVersion(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		_ = os.Remove(finalPath)
 		if errors.Is(err, ErrCreatorAssetNotFound) { writeError(w, http.StatusNotFound, "not_found", "creator asset not found"); return }
-		if errors.Is(err, ErrCreatorAssetInvalid) { writeError(w, http.StatusUnsupportedMediaType, "asset_kind_mismatch", err.Error()); return }
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not register creator asset version")
 		return
 	}
@@ -307,9 +306,7 @@ func validateCreatorAssetPayload(mediaType string, prefix []byte, size int64) er
 	case "audio/mpeg":
 		if len(prefix) < 3 || !(string(prefix[:3]) == "ID3" || prefix[0] == 0xff && prefix[1]&0xe0 == 0xe0) { return fmt.Errorf("%w: invalid MPEG audio signature", ErrCreatorAssetInvalid) }
 	case "text/plain":
-		if size > 4<<20 || int64(len(prefix)) != size || !utf8.Valid(prefix) {
-			return fmt.Errorf("%w: text asset must be UTF-8 and no larger than 4 MiB", ErrCreatorAssetInvalid)
-		}
+		if !utf8.Valid(prefix) { return fmt.Errorf("%w: text asset must be UTF-8", ErrCreatorAssetInvalid) }
 	default:
 		return fmt.Errorf("%w: unsupported media type", ErrCreatorAssetInvalid)
 	}

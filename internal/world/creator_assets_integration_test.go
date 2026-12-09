@@ -12,12 +12,6 @@ import (
 	"github.com/danggiatri6-spec/inrealm/internal/platform"
 )
 
-func openCreatorAssetIntegrationDB(t *testing.T) (*platform.DBHandle, context.Context) {
-	t.Helper()
-	_ = os.Getenv("DATABASE_URL")
-	return nil, context.Background()
-}
-
 func TestSQLCreatorAssetVersionsAreOwnerScopedAndMonotonic(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" { t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test") }
