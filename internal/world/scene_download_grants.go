@@ -369,6 +369,15 @@ func (s SQLStore) IsSceneDownloadGrantActive(ctx context.Context, claims SceneDo
 	if !active {
 		return false, nil
 	}
+	if claims.DeploymentID != "" {
+		_, info, err := s.sceneDeploymentGrantClaims(ctx, claims.Subject, claims.DeploymentID,
+			time.Unix(claims.IssuedAt, 0).UTC(), time.Unix(claims.ExpiresAt, 0).UTC(), claims.TokenID)
+		if errors.Is(err, ErrRuntimeAccess) || errors.Is(err, ErrNotFound) { return false, nil }
+		if err != nil { return false, fmt.Errorf("recheck deployment grant access: %w", err) }
+		return info.WorldID == claims.WorldID && info.ID == claims.PackageID &&
+			info.SceneID == claims.SceneID && info.Version == claims.Version &&
+			info.ManifestSHA256 == claims.ManifestSHA256, nil
+	}
 	if _, err := s.Get(ctx, claims.Subject, claims.WorldID); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return false, nil
