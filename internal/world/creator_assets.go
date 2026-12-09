@@ -56,6 +56,7 @@ type CreateCreatorAssetInput struct {
 type CreatorAssetStore interface {
 	CreateCreatorAsset(context.Context, string, CreateCreatorAssetInput) (CreatorAsset, error)
 	ListCreatorAssets(context.Context, string) ([]CreatorAsset, error)
+	ListCreatorAssetVersions(context.Context, string, string) ([]CreatorAssetVersion, error)
 	CommitCreatorAssetVersion(context.Context, string, string, string, string, int64, string) (CreatorAssetVersion, error)
 }
 
@@ -105,6 +106,32 @@ func (s SQLCreatorAssetStore) ListCreatorAssets(ctx context.Context, ownerID str
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil { return nil, fmt.Errorf("iterate creator assets: %w", err) }
+	return items, nil
+}
+
+func (s SQLCreatorAssetStore) ListCreatorAssetVersions(ctx context.Context, ownerID, assetID string) ([]CreatorAssetVersion, error) {
+	var ownedID string
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT id::text FROM creator_assets
+		WHERE id=$1 AND owner_user_id=$2 AND archived_at IS NULL
+	`, assetID, ownerID).Scan(&ownedID)
+	if errors.Is(err, sql.ErrNoRows) { return nil, ErrCreatorAssetNotFound }
+	if err != nil { return nil, fmt.Errorf("authorize creator asset versions: %w", err) }
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT asset_id::text, version, media_type, content_sha256, byte_size, created_at
+		FROM creator_asset_versions WHERE asset_id=$1 ORDER BY version DESC
+	`, assetID)
+	if err != nil { return nil, fmt.Errorf("list creator asset versions: %w", err) }
+	defer rows.Close()
+	items := make([]CreatorAssetVersion, 0)
+	for rows.Next() {
+		var item CreatorAssetVersion
+		if err := rows.Scan(&item.AssetID, &item.Version, &item.MediaType, &item.ContentSHA256, &item.ByteSize, &item.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan creator asset version: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil { return nil, fmt.Errorf("iterate creator asset versions: %w", err) }
 	return items, nil
 }
 
@@ -164,6 +191,7 @@ func NewCreatorAssetsHandler(root string, store CreatorAssetStore) (*CreatorAsse
 func (h *CreatorAssetsHandler) Register(mux *http.ServeMux, auth identity.Authenticator) {
 	mux.Handle("GET /api/v1/creator/assets", auth.Middleware(http.HandlerFunc(h.list)))
 	mux.Handle("POST /api/v1/creator/assets", auth.Middleware(http.HandlerFunc(h.create)))
+	mux.Handle("GET /api/v1/creator/assets/{assetID}/versions", auth.Middleware(http.HandlerFunc(h.listVersions)))
 	mux.Handle("POST /api/v1/creator/assets/{assetID}/versions", auth.Middleware(http.HandlerFunc(h.uploadVersion)))
 }
 
@@ -185,6 +213,17 @@ func (h *CreatorAssetsHandler) create(w http.ResponseWriter, r *http.Request) {
 	item, err := h.Store.CreateCreatorAsset(r.Context(), principal.UserID, in)
 	if err != nil { writeError(w, http.StatusInternalServerError, "internal_error", "could not create creator asset"); return }
 	writeJSON(w, http.StatusCreated, item)
+}
+
+func (h *CreatorAssetsHandler) listVersions(w http.ResponseWriter, r *http.Request) {
+	assetID := r.PathValue("assetID")
+	if !uuidPattern.MatchString(assetID) { writeError(w, http.StatusBadRequest, "invalid_asset_id", "assetID must be a UUID"); return }
+	principal, ok := identity.FromContext(r.Context())
+	if !ok { writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required"); return }
+	items, err := h.Store.ListCreatorAssetVersions(r.Context(), principal.UserID, assetID)
+	if errors.Is(err, ErrCreatorAssetNotFound) { writeError(w, http.StatusNotFound, "not_found", "creator asset not found"); return }
+	if err != nil { writeError(w, http.StatusInternalServerError, "internal_error", "could not list creator asset versions"); return }
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (h *CreatorAssetsHandler) uploadVersion(w http.ResponseWriter, r *http.Request) {
