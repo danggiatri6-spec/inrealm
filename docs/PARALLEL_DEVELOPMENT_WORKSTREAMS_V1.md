@@ -1,5 +1,20 @@
 # Parallel Development Workstreams V1
 
+## 0. Repository audit snapshot (2026-12-09)
+
+The following work already exists in the repositories and must not be reimplemented blindly:
+
+| Area | Verified existing implementation | Current gap / next work |
+|---|---|---|
+| Viewer input isolation (A) | `HybridWorldInputRouter` handles movement keys; `LLViewerInput::scanKey` blocks a denylist of Agent-mutating bindings while HybridWorld is active. | Audit key-up, controller/gamepad, mouse-look, direct Agent updates and all movement packet paths; add regression coverage before changing core routing. |
+| Identity/session (B) | Username/password and provider-neutral identity/session packages exist; SQL sessions persist token digests and support revocation/session management. | Compare endpoints and refresh/reconnect behavior with Viewer Integration v1; close only tested gaps. |
+| Runtime presence (B) | World sessions, short-lived single-use WebSocket tickets, protocol v1, lease renewal, presence events and Avatar state envelopes exist in `internal/world/runtime_presence.go`. | Verify two-client behavior, expiry/reconnect, sequence validation and authoritative movement against World Runtime v1; do not build a second presence service. |
+| Scene source projects (D) | Draft PR #45 `feat/creator-scene-save-as-v1` adds authenticated source-project create/list/read, immutable Save revisions, optimistic concurrency and Save As. Its PR CI was reported green. | PR #45 is still open/draft and not in `main`. Review/integrate only through the normal PR process; next missing product work is Creator UI, asset library and target build/export, not another Save As API. |
+| Scene Pack delivery (D) | Published immutable packages, upload sessions/quarantine, local ingestion, digest validation and short-lived download grants/private origin exist. | Prove source project → deterministic build → validated Pack → Viewer download/load. The visual editor and full export pipeline are not complete. |
+| Avatar bridge (C) | Presence already carries an Avatar presentation reference/state; Viewer has a presentation adapter/proxy foundation. | Specify and test provider-neutral descriptor, authorized asset resolution and fallback. No broad SL cache upload/transfer without an ADR. |
+
+**Important branch status:** PR #45 is an independent, unmerged Draft PR. This audit does not merge it or copy its implementation into `main`. PR #49 (this plan) is documentation only.
+
 **Status:** Execution plan  
 **Canonical backend repository:** `danggiatri6-spec/inrealm`  
 **Viewer integration branch:** `integration/hybridworld-single-line` in `danggiatri6-spec/sl-hybrid-viewer`  
@@ -203,7 +218,7 @@ A task is complete only when:
 ## 9. Immediate next actions
 
 1. A: inspect and document every active HybridWorld input path, then patch the smallest isolated SL movement leak.
-2. B: run the existing backend test suite and map current identity/session/presence implementation against the v1 contract.
-3. D: run the existing backend tests and map current Scene/Pack implementation against Scene Delivery v1; then implement the smallest missing create/save/Save As round trip.
+2. B: compare the existing identity/session/presence implementation and tests against the v1 contract; focus on uncovered reconnect, lease-expiry and two-client cases rather than rebuilding these packages.
+3. D: review the existing unmerged PR #45 implementation for source-project create/Save/Save As and Scene claim/deployment flows; then prioritize Creator UI and source-project-to-Pack build/export gaps. Do not duplicate Save As APIs.
 4. C: audit the remote Avatar proxy and propose the provider-neutral descriptor/state contract; do not begin broad SL cache transfer.
 5. Integration owner: check the current Viewer CI baseline before accepting further C++ changes.
