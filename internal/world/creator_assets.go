@@ -112,13 +112,16 @@ func (s SQLCreatorAssetStore) CommitCreatorAssetVersion(ctx context.Context, own
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil { return CreatorAssetVersion{}, fmt.Errorf("begin creator asset version: %w", err) }
 	defer tx.Rollback()
-	var lockedID string
+	var lockedID, assetKind string
 	err = tx.QueryRowContext(ctx, `
-		SELECT id::text FROM creator_assets
+		SELECT id::text, asset_kind FROM creator_assets
 		WHERE id=$1 AND owner_user_id=$2 AND archived_at IS NULL FOR UPDATE
-	`, assetID, ownerID).Scan(&lockedID)
+	`, assetID, ownerID).Scan(&lockedID, &assetKind)
 	if errors.Is(err, sql.ErrNoRows) { return CreatorAssetVersion{}, ErrCreatorAssetNotFound }
 	if err != nil { return CreatorAssetVersion{}, fmt.Errorf("authorize creator asset: %w", err) }
+	if !creatorAssetMediaTypeAllowed(assetKind, mediaType) {
+		return CreatorAssetVersion{}, fmt.Errorf("%w: media type is not allowed for asset kind %q", ErrCreatorAssetInvalid, assetKind)
+	}
 	var version int64
 	if err := tx.QueryRowContext(ctx, `
 		SELECT COALESCE(MAX(version),0)+1 FROM creator_asset_versions WHERE asset_id=$1
@@ -218,7 +221,18 @@ func (h *CreatorAssetsHandler) uploadVersion(w http.ResponseWriter, r *http.Requ
 	n, readErr := file.Read(prefix)
 	_ = file.Close()
 	if readErr != nil && !errors.Is(readErr, io.EOF) { writeError(w, http.StatusInternalServerError, "storage_error", "could not inspect quarantined asset"); return }
-	if err := validateCreatorAssetPayload(mediaType, prefix[:n], size); err != nil {
+	payloadPrefix := prefix[:n]
+	if mediaType == "application/json" {
+		if size > 4<<20 {
+			writeError(w, http.StatusRequestEntityTooLarge, "asset_too_large", "JSON assets are limited to 4 MiB"); return
+		}
+		payload, readErr := os.ReadFile(tmpPath)
+		if readErr != nil {
+			writeError(w, http.StatusInternalServerError, "storage_error", "could not inspect quarantined JSON asset"); return
+		}
+		payloadPrefix = payload
+	}
+	if err := validateCreatorAssetPayload(mediaType, payloadPrefix, size); err != nil {
 		writeError(w, http.StatusUnsupportedMediaType, "asset_validation_failed", err.Error()); return
 	}
 
@@ -245,6 +259,27 @@ func (h *CreatorAssetsHandler) uploadVersion(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusCreated, item)
 }
 
+func creatorAssetMediaTypeAllowed(kind, mediaType string) bool {
+	switch kind {
+	case "model":
+		return mediaType == "model/gltf-binary"
+	case "texture":
+		return mediaType == "image/png" || mediaType == "image/jpeg" || mediaType == "image/webp"
+	case "material", "animation":
+		return mediaType == "application/json"
+	case "audio":
+		return mediaType == "audio/ogg" || mediaType == "audio/wav" || mediaType == "audio/wave" || mediaType == "audio/mpeg"
+	case "script":
+		return mediaType == "text/plain" || mediaType == "application/json"
+	case "other":
+		return mediaType == "model/gltf-binary" || mediaType == "image/png" || mediaType == "image/jpeg" ||
+			mediaType == "image/webp" || mediaType == "application/json" || mediaType == "audio/ogg" ||
+			mediaType == "audio/wav" || mediaType == "audio/wave" || mediaType == "audio/mpeg" || mediaType == "text/plain"
+	default:
+		return false
+	}
+}
+
 func validateCreatorAssetPayload(mediaType string, prefix []byte, size int64) error {
 	switch mediaType {
 	case "model/gltf-binary":
@@ -261,7 +296,9 @@ func validateCreatorAssetPayload(mediaType string, prefix []byte, size int64) er
 	case "image/webp":
 		if len(prefix) < 12 || string(prefix[:4]) != "RIFF" || string(prefix[8:12]) != "WEBP" { return fmt.Errorf("%w: invalid WebP signature", ErrCreatorAssetInvalid) }
 	case "application/json":
-		if size > 4<<20 || !utf8.Valid(prefix) && size <= int64(len(prefix)) { return fmt.Errorf("%w: invalid JSON asset", ErrCreatorAssetInvalid) }
+		if size > 4<<20 || int64(len(prefix)) != size || !utf8.Valid(prefix) || !json.Valid(prefix) {
+			return fmt.Errorf("%w: JSON asset must be valid UTF-8 JSON and no larger than 4 MiB", ErrCreatorAssetInvalid)
+		}
 	case "audio/ogg":
 		if len(prefix) < 4 || string(prefix[:4]) != "OggS" { return fmt.Errorf("%w: invalid Ogg signature", ErrCreatorAssetInvalid) }
 	case "audio/wav", "audio/wave":

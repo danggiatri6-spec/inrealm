@@ -171,11 +171,14 @@ func main() {
 		world.Handler{Store: store}.Register(mux, auth)
 		world.CreatorSceneProjectsHandler{Store: world.SQLCreatorSceneProjectStore{DB: db}}.Register(mux, auth)
 		creatorAssetRoot := strings.TrimSpace(os.Getenv("INREALM_CREATOR_ASSET_ROOT"))
-		if creatorAssetRoot == "" { log.Fatal("INREALM_CREATOR_ASSET_ROOT is required when the database-backed Creator API is enabled") }
-		creatorAssets, assetErr := world.NewCreatorAssetsHandler(creatorAssetRoot, world.SQLCreatorAssetStore{DB: db})
-		if assetErr != nil { log.Fatalf("Creator asset storage configuration failed: %v", assetErr) }
-		creatorAssets.Register(mux, auth)
-		log.Printf("owner-authenticated Creator asset upload enabled")
+		if creatorAssetRoot != "" {
+			creatorAssets, assetErr := world.NewCreatorAssetsHandler(creatorAssetRoot, world.SQLCreatorAssetStore{DB: db})
+			if assetErr != nil { log.Fatalf("Creator asset storage configuration failed: %v", assetErr) }
+			creatorAssets.Register(mux, auth)
+			log.Printf("owner-authenticated Creator asset upload enabled")
+		} else {
+			log.Printf("Creator asset upload disabled: INREALM_CREATOR_ASSET_ROOT is not configured")
+		}
 		world.SceneDeploymentsHandler{Store: world.SQLSceneDeploymentStore{DB: db}}.Register(mux, auth)
 		world.SceneClaimsHandler{Store: world.SQLStore{DB: db}}.Register(mux, auth)
 		
