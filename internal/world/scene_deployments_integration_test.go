@@ -25,7 +25,6 @@ func TestSQLCustomerSceneDeploymentUsesBuyerWorldAndSourcePackageLicense(t *test
 	if err := platform.Migrate(ctx, db); err != nil { t.Fatalf("migrate: %v", err) }
 
 	suffix := time.Now().UTC().Format("20060102150405.000000000")
-	slugSuffix := time.Now().UTC().Format("20060102150405")
 	createUser := func(label string) string {
 		t.Helper()
 		var id string
@@ -138,6 +137,7 @@ func TestSQLSceneDeploymentRuntimeSeparatesVisitorAccessFromPurchaseEntitlement(
 	if err := platform.Migrate(ctx, db); err != nil { t.Fatalf("migrate: %v", err) }
 
 	suffix := time.Now().UTC().Format("20060102150405.000000000")
+	slugSuffix := time.Now().UTC().Format("20060102150405")
 	createUser := func(label string) string {
 		t.Helper()
 		var id string
