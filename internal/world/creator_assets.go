@@ -253,6 +253,7 @@ func (h *CreatorAssetsHandler) uploadVersion(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		_ = os.Remove(finalPath)
 		if errors.Is(err, ErrCreatorAssetNotFound) { writeError(w, http.StatusNotFound, "not_found", "creator asset not found"); return }
+		if errors.Is(err, ErrCreatorAssetInvalid) { writeError(w, http.StatusUnsupportedMediaType, "asset_kind_mismatch", err.Error()); return }
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not register creator asset version")
 		return
 	}
