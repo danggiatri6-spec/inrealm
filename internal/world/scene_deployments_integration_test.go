@@ -25,6 +25,7 @@ func TestSQLCustomerSceneDeploymentUsesBuyerWorldAndSourcePackageLicense(t *test
 	if err := platform.Migrate(ctx, db); err != nil { t.Fatalf("migrate: %v", err) }
 
 	suffix := time.Now().UTC().Format("20060102150405.000000000")
+	slugSuffix := time.Now().UTC().Format("20060102150405")
 	createUser := func(label string) string {
 		t.Helper()
 		var id string
@@ -149,11 +150,11 @@ func TestSQLSceneDeploymentRuntimeSeparatesVisitorAccessFromPurchaseEntitlement(
 	sellerID, buyerID, visitorID := createUser("seller"), createUser("buyer"), createUser("visitor")
 	store := SQLStore{DB: db}
 	source, err := store.Create(ctx, sellerID, CreateInput{
-		Slug: "deploy-source-" + suffix, Name: "Creator Source", Type: TypeResident, Visibility: VisibilityPrivate,
+		Slug: "deploy-source-" + slugSuffix, Name: "Creator Source", Type: TypeResident, Visibility: VisibilityPrivate,
 	})
 	if err != nil { t.Fatalf("create source world: %v", err) }
 	target, err := store.Create(ctx, buyerID, CreateInput{
-		Slug: "deploy-target-" + suffix, Name: "Public Customer World", Type: TypeResident, Visibility: VisibilityPublic,
+		Slug: "deploy-target-" + slugSuffix, Name: "Public Customer World", Type: TypeResident, Visibility: VisibilityPublic,
 	})
 	if err != nil { t.Fatalf("create target world: %v", err) }
 	active := StateActive
