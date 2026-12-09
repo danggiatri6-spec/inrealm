@@ -56,6 +56,6 @@ The existing origin URL path continues to use the source World and source Packag
 ## Not yet implemented
 
 - Hybrid Viewer automatic activation using the resolved deployment.
-- Deployment-specific signed download grants for visitors, separate from purchase entitlement.
+- Hybrid Viewer polling/activation and cache promotion of the returned deployment grant.
 - Rezzer/pod ownership challenge and parcel-owner verification.
 - InRealm Prim/resource metering, free-tier price bands, recurring billing, invoices and payment webhooks.
