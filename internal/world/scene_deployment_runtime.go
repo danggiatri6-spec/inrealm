@@ -227,6 +227,7 @@ func (s SQLStore) EnterSceneDeployment(ctx context.Context, userID, deploymentID
 		ON CONFLICT(world_id, scene_package_id, room_key)
 		DO UPDATE SET last_activity_at=now(), updated_at=now(),
 		  status=CASE WHEN world_instances.status='sleeping' THEN 'running' ELSE world_instances.status END
+		WHERE world_instances.deployment_id IS NOT DISTINCT FROM EXCLUDED.deployment_id
 		RETURNING id::text, runtime_epoch
 	`, deployment.TargetWorldID, deployment.SourcePackageID, deployment.RoomKey, deployment.ID).Scan(&instanceID, &epoch)
 	if err != nil {
