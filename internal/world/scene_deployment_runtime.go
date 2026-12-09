@@ -2,6 +2,7 @@ package world
 
 import (
 	"context"
+	"database/sql"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -267,8 +268,7 @@ func (s SQLStore) sceneDeploymentGrantClaims(ctx context.Context, userID, deploy
 	var info ScenePackageDownloadInfo
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT d.id::text, d.target_world_id::text, d.source_world_id::text,
-		       p.id::text, p.scene_id, p.version, p.manifest_sha256,
-		       d.owner_user_id::text
+		       p.id::text, p.scene_id, p.version, p.manifest_sha256
 		FROM scene_deployments d
 		JOIN worlds target ON target.id=d.target_world_id AND target.lifecycle_state='active'
 		JOIN worlds source ON source.id=d.source_world_id AND source.lifecycle_state='active'
@@ -298,7 +298,7 @@ func (s SQLStore) sceneDeploymentGrantClaims(ctx context.Context, userID, deploy
 		  )
 	`, deploymentID, userID).Scan(
 		&claims.DeploymentID, &claims.TargetWorldID, &claims.WorldID,
-		&info.ID, &info.SceneID, &info.Version, &info.ManifestSHA256, new(string),
+		&info.ID, &info.SceneID, &info.Version, &info.ManifestSHA256,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SceneDownloadGrantClaims{}, ScenePackageDownloadInfo{}, ErrRuntimeAccess
