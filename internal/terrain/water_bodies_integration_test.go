@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"os"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestWaterBodyPermissionsAndEventAtomicity(t *testing.T) {
 
 	worldStore := world.SQLStore{DB: db}
 	createdWorld, err := worldStore.Create(ctx, ownerID, world.CreateInput{
-		Slug: "water-body-" + time.Now().UTC().Format("150405.000000000"),
+		Slug: "water-body-" + strings.ReplaceAll(time.Now().UTC().Format("150405.000000000"), ".", "-"),
 		Name: "Water Body Security Test",
 		Type: world.TypeResident,
 		Visibility: world.VisibilityPrivate,
