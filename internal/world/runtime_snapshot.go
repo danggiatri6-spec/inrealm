@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	runtimeSnapshotFormatVersion = 1
+	runtimeSnapshotFormatVersion = 2
 	runtimeSnapshotMaxBytes      = 8 << 20
 )
 
