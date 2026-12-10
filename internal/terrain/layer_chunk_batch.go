@@ -36,7 +36,7 @@ func (s SQLStore) GetLayerChunks(ctx context.Context, userID, worldID, layerID s
 	if err := ValidateLayerChunkBatchBounds(minX, maxX, minY, maxY); err != nil {
 		return nil, err
 	}
-	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return nil, fmt.Errorf("begin terrain chunk batch read: %w", err)
 	}
