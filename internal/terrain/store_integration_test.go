@@ -172,6 +172,31 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 		t.Fatalf("stale water config update error = %v, want ErrVersionConflict", err)
 	}
 
+	riverGeometry := map[string]any{"type":"LineString","coordinates":[]any{
+		[]any{0.0,0.0},[]any{10.0,5.0},[]any{20.0,8.0},
+	}}
+	river, err := store.CreateWaterBody(ctx, ownerID, created.ID, upper.ID, CreateWaterBodyInput{
+		Type:WaterRiver, Name:"Creek", Geometry:riverGeometry,
+	})
+	if err != nil { t.Fatalf("create river water body: %v",err) }
+	if river.Type!=WaterRiver || river.Version!=1 { t.Fatalf("unexpected created river: %+v",river) }
+	bodies, err := store.ListWaterBodies(ctx, editorID, created.ID, upper.ID)
+	if err != nil { t.Fatalf("list water bodies as editor: %v",err) }
+	if len(bodies)!=1 || bodies[0].ID!=river.ID { t.Fatalf("unexpected water body list: %+v",bodies) }
+	updatedRiver, err := store.UpdateWaterBody(ctx, editorID, created.ID, upper.ID, river.ID, UpdateWaterBodyInput{
+		ExpectedVersion:1,Type:WaterRiver,Name:"Updated creek",
+		Geometry:map[string]any{"type":"LineString","coordinates":[]any{[]any{0.0,0.0},[]any{15.0,6.0}}},
+	})
+	if err != nil { t.Fatalf("update river water body: %v",err) }
+	if updatedRiver.Version!=2 || updatedRiver.Name!="Updated creek" { t.Fatalf("unexpected updated river: %+v",updatedRiver) }
+	if _,err:=store.UpdateWaterBody(ctx,ownerID,created.ID,upper.ID,river.ID,UpdateWaterBodyInput{
+		ExpectedVersion:1,Type:WaterRiver,Name:"Stale",Geometry:riverGeometry,
+	});err!=ErrVersionConflict { t.Fatalf("stale water body update error=%v, want ErrVersionConflict",err) }
+	if err:=store.DeleteWaterBody(ctx,ownerID,created.ID,upper.ID,river.ID,2);err!=nil { t.Fatalf("delete river water body: %v",err) }
+	bodies,err=store.ListWaterBodies(ctx,ownerID,created.ID,upper.ID)
+	if err!=nil { t.Fatalf("list water bodies after delete: %v",err) }
+	if len(bodies)!=0 { t.Fatalf("water body remained after delete: %+v",bodies) }
+
 	input.ExpectedVersion = 1
 	input.Elevations = []float64{-10, -10, -30, -30}
 	updated, err := store.PutChunk(ctx, editorID, created.ID, -1, 2, input)
