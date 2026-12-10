@@ -76,8 +76,32 @@ func TestTerrainWritesAndRuntimeSnapshotsRemainSequenceConsistent(t *testing.T) 
 		t.Fatalf("enter world: %v", err)
 	}
 
-	terrainStore := SQLStore{DB: db}
 	replicator := world.TerrainReplication{DB: db}
+	terrainStore := SQLStore{DB: db}
+	layerStore := SQLStore{DB: db, LayerEvents: replicator}
+	upperLayer, err := layerStore.CreateLayer(ctx, userID, created.ID, CreateLayerInput{
+		Name: "Upper snapshot layer", ReferenceElevationM: 200,
+		MinHeightOffsetM: -30, MaxHeightOffsetM: 80,
+	})
+	if err != nil { t.Fatalf("create upper snapshot layer: %v", err) }
+	upperChunk, err := layerStore.PutLayerChunk(ctx, userID, created.ID, upperLayer.ID, 3, -2, PutLayerChunkInput{
+		SamplesPerSide: 2, ChunkWorldSize: 10, SampleSpacing: 10,
+		HeightOffsets: []float64{10, 10, 20, 20},
+	})
+	if err != nil { t.Fatalf("write upper snapshot layer chunk: %v", err) }
+	waterConfig, err := layerStore.GetWaterConfig(ctx, userID, created.ID, upperLayer.ID)
+	if err != nil { t.Fatalf("read upper snapshot layer water config: %v", err) }
+	waterConfig, err = layerStore.PutWaterConfig(ctx, userID, created.ID, upperLayer.ID,
+		waterConfig.WaterConfigVersion, 205)
+	if err != nil { t.Fatalf("update upper snapshot layer water config: %v", err) }
+	waterBody, err := layerStore.CreateWaterBody(ctx, userID, created.ID, upperLayer.ID, CreateWaterBodyInput{
+		Type: WaterLake, Name: "Snapshot lake", Geometry: map[string]any{
+			"type": "Polygon", "coordinates": []any{[]any{
+				[]any{0.0, 0.0}, []any{10.0, 0.0}, []any{10.0, 10.0}, []any{0.0, 0.0},
+			}},
+		},
+	})
+	if err != nil { t.Fatalf("create snapshot water body: %v", err) }
 	start := make(chan struct{})
 	errs := make(chan error, 2)
 	var wg sync.WaitGroup
@@ -174,5 +198,33 @@ func TestTerrainWritesAndRuntimeSnapshotsRemainSequenceConsistent(t *testing.T) 
 	}
 	if len(finalPayload.TerrainChunks) != 1 || finalPayload.TerrainChunks[0].Version != writes {
 		t.Fatalf("final snapshot did not capture final terrain version %d: %+v", writes, finalPayload.TerrainChunks)
+	}
+	if finalPayload.FormatVersion != 2 {
+		t.Fatalf("runtime snapshot format version = %d, want 2", finalPayload.FormatVersion)
+	}
+	var snapshotLayer *world.RuntimeSnapshotTerrainLayer
+	for i := range finalPayload.TerrainLayers {
+		if finalPayload.TerrainLayers[i].ID == upperLayer.ID {
+			snapshotLayer = &finalPayload.TerrainLayers[i]
+			break
+		}
+	}
+	if snapshotLayer == nil {
+		t.Fatalf("upper terrain layer %s missing from runtime snapshot: %+v", upperLayer.ID, finalPayload.TerrainLayers)
+	}
+	if snapshotLayer.ReferenceElevationM != 200 || snapshotLayer.Version != upperLayer.Version {
+		t.Fatalf("unexpected upper layer metadata in snapshot: %+v", snapshotLayer)
+	}
+	if len(snapshotLayer.Chunks) != 1 || snapshotLayer.Chunks[0].Version != upperChunk.Version ||
+		string(snapshotLayer.Chunks[0].HeightOffsets) != "[10, 10, 20, 20]" {
+		t.Fatalf("upper layer chunk missing or incorrect in snapshot: %+v", snapshotLayer.Chunks)
+	}
+	if snapshotLayer.WaterConfig.SurfaceElevationM != 205 ||
+		snapshotLayer.WaterConfig.WaterConfigVersion != waterConfig.WaterConfigVersion {
+		t.Fatalf("upper layer water config missing or incorrect in snapshot: %+v", snapshotLayer.WaterConfig)
+	}
+	if len(snapshotLayer.WaterBodies) != 1 || snapshotLayer.WaterBodies[0].ID != waterBody.ID ||
+		snapshotLayer.WaterBodies[0].Type != string(WaterLake) {
+		t.Fatalf("upper layer water body missing or incorrect in snapshot: %+v", snapshotLayer.WaterBodies)
 	}
 }
