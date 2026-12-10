@@ -234,6 +234,35 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 		t.Fatalf("restore newest runtime snapshot after fallback test: %v", err)
 	}
 
+	// A matching checksum is insufficient when the row advertises a format
+	// version that the current server cannot decode. Recovery and retention
+	// must both fall back to the older compatible checkpoint.
+	if _, err := db.ExecContext(ctx, `UPDATE world_instance_snapshots
+		SET snapshot_format_version=snapshot_format_version+100 WHERE id=$1`, snapshot.ID); err != nil {
+		t.Fatalf("mark newest runtime snapshot format unsupported: %v", err)
+	}
+	formatFallback, err := store.GetLatestRuntimeSnapshot(ctx, entry.SessionID, userID)
+	if err != nil || formatFallback.ID != loadedSnapshot.ID {
+		t.Fatalf("snapshot retrieval must reject unsupported stored format: got=%+v err=%v", formatFallback, err)
+	}
+	formatReplay, err := store.ReplayRuntimeEvents(ctx, entry.SessionID, userID, 0, 10)
+	if err != nil || !formatReplay.SnapshotAvailable || formatReplay.SnapshotThroughSequence != loadedSnapshot.ThroughSequence {
+		t.Fatalf("event replay must advertise older compatible snapshot: result=%+v err=%v", formatReplay, err)
+	}
+	formatWatermarks, err := store.RuntimeEventRetentionWatermarks(ctx)
+	if err != nil {
+		t.Fatalf("read retention watermark with unsupported newest format: %v", err)
+	}
+	formatWatermark := findWatermark(formatWatermarks)
+	if formatWatermark.LatestSnapshotSequence != loadedSnapshot.ThroughSequence {
+		t.Fatalf("retention diagnostics must reject unsupported snapshot format: got=%d want=%d",
+			formatWatermark.LatestSnapshotSequence, loadedSnapshot.ThroughSequence)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE world_instance_snapshots
+		SET snapshot_format_version=$2 WHERE id=$1`, snapshot.ID, snapshot.SnapshotFormatVersion); err != nil {
+		t.Fatalf("restore newest runtime snapshot format version: %v", err)
+	}
+
 	ack, err := store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, 2)
 	if err != nil || ack != scheduledSequence { t.Fatalf("older ack must preserve retention-test cursor %d, got %d, %v", scheduledSequence, ack, err) }
 	ack, err = store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, 1)
