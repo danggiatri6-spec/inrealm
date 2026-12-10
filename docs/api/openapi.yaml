@@ -1751,7 +1751,7 @@ paths:
           description: World or terrain chunk not found or not visible
     put:
       summary: Create or update a terrain chunk (owner, admin or active-world editor)
-      description: expected_version must be 0 when creating a chunk or the current server version when updating. Stale writes are rejected with 409. Elevations are row-major samples; negative values are valid. Water depth is not stored in this resource and must be derived from water surface elevation and the shared terrain query.
+      description: expected_version must be 0 when creating a chunk or the current server version when updating. Stale writes are rejected with 409. Legacy writes also reject with 409 when the default layer has newer layer-aware edits, preventing silent data loss. Elevations are row-major samples; negative values are valid. Water depth is not stored in this resource and must be derived from water surface elevation and the shared terrain query.
       security:
         - bearerAuth: []
         - developmentUserHeader: []
@@ -1777,7 +1777,7 @@ paths:
         "404":
           description: World not found
         "409":
-          description: Terrain chunk version conflict; reload before editing
+          description: Terrain chunk version conflict or conflict with newer layer-aware default-layer data; reload and reconcile before editing
 components:
   securitySchemes:
     bearerAuth:
