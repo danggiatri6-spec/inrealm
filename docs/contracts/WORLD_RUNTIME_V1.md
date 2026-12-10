@@ -83,7 +83,7 @@ Server messages also carry server_seq, server_tick and runtime_epoch. IDs in the
 | session.accepted | Session/instance/epoch accepted |
 | room.audio.state | Full authoritative audio_url/playing/seek_ms/volume/revision/updated_at state; sent in initial snapshot and broadcast after accepted changes |
 | world.snapshot.begin/chunk/end | Atomic initial/recovery snapshot and cursor |
-| presence.joined/left/heartbeat | User/session online status only; contains no Avatar transform or presentation frame |
+| presence.joined/left | User/session online status only; contains no Avatar transform or presentation frame. `presence.heartbeat` is backend-to-backend lease metadata and is not broadcast to Viewer clients. |
 | entity.created/updated/deleted | Durable entity state/tombstone, revision and instance sequence |
 | entity.preview | Ephemeral collaborative transform preview with expiry |
 | command.accepted/rejected | Idempotent operation result or stable error/revision; unsupported message types are rejected with `unsupported_message_type` |
