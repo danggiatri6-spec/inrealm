@@ -143,7 +143,8 @@ contract above:
   Polygon/MultiPolygon geometry. Coordinates are finite, bounded, 2D Scene-local
   XY values. Polygon rings must be closed, non-zero-area and non-self-intersecting;
   holes and MultiPolygon components must satisfy non-overlap topology rules.
-  Water Body listing uses UUID keyset pagination with a 4 MiB page geometry cap.
+  Water Body listing uses UUID keyset pagination with a 4 MiB page geometry cap
+  and a transactionally enforced 10,000-body per-layer quota.
 - Implemented in migrations: one default water-surface row for every existing
   and newly created Terrain Layer.
 - Implemented transactionally with durable runtime invalidation events:
