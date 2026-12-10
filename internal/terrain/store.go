@@ -246,5 +246,8 @@ func (s SQLStore) PutChunkWithEvent(
 	if afterCommit != nil {
 		afterCommit()
 	}
+	if layerAfterCommit != nil {
+		layerAfterCommit()
+	}
 	return chunk, nil
 }
