@@ -196,7 +196,7 @@ func (s SQLStore) PutChunkWithEvent(
 			world_id, layer_id, chunk_x, chunk_y, samples_per_side,
 			chunk_world_size, sample_spacing, height_offsets, version, legacy_source_version, updated_by, updated_at
 		)
-		SELECT $1, l.id, $2, $3, $4, $5, $6, $7::jsonb, 1, $8, $9, now()
+		SELECT $1, l.id, $2, $3, $4, $5, $6, $7::jsonb, $8, $8, $9, now()
 		FROM world_terrain_layers l
 		WHERE l.world_id = $1
 		ORDER BY l.created_at, l.id
