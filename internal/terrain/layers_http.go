@@ -22,7 +22,8 @@ func parseLayerPath(r *http.Request) (string, string, bool) {
 	return worldID, layerID, true
 }
 
-func (h Handler) registerLayerRoutes(mux *http.ServeMux, auth identity.Authenticator) {\n\th.registerTerrainManifestRoute(mux, auth)
+func (h Handler) registerLayerRoutes(mux *http.ServeMux, auth identity.Authenticator) {
+\th.registerTerrainManifestRoute(mux, auth)
 	mux.Handle("GET /api/v1/worlds/{worldID}/terrain/layers", auth.Middleware(http.HandlerFunc(h.listLayers)))
 	mux.Handle("POST /api/v1/worlds/{worldID}/terrain/layers", auth.Middleware(http.HandlerFunc(h.createLayer)))
 	h.registerLayerUpdateRoute(mux, auth)
