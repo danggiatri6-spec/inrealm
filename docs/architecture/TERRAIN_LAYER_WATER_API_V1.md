@@ -11,6 +11,14 @@ legacy single-layer endpoints.
   endpoints remain supported during migration and address the default Ground layer.
 - A legacy chunk write is mirrored to the default layer in the same database
   transaction. It must never update every layer.
+- Legacy and layer-aware chunk versions are independent. The default-layer row
+  stores a `legacy_source_version` watermark. A legacy write may advance the
+  mirror only while the Layer version still equals the last mirrored legacy
+  version; if a layer-aware edit has advanced it, the legacy write returns 409
+  and rolls back both representations rather than overwriting newer data.
+- A successful legacy write emits both the legacy chunk invalidation and the
+  default-layer `terrain.layer.chunk.updated` invalidation in the same
+  transaction. WebSocket publication occurs only after commit.
 - Layer-aware APIs are the only way to read or mutate non-default layers.
 - Every mutation is tenant-authorized by the existing World membership policy.
   Do not trust a client-supplied owner or actor ID.
@@ -145,7 +153,9 @@ contract above:
 ## Compatibility and acceptance gates
 
 1. Existing legacy terrain GET/PUT behavior remains unchanged for callers.
-2. Legacy PUT updates the default Ground layer atomically and only that layer.
+2. Legacy PUT updates the default Ground layer atomically and only that layer,
+   unless a newer layer-aware edit exists, in which case it returns 409 without
+   changing either representation.
 3. Two layers can store different samples at identical chunk coordinates.
 4. Layer range validation uses offsets; world elevation includes the reference
    plane exactly once.
