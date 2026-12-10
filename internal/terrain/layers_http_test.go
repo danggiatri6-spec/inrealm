@@ -20,6 +20,10 @@ type fakeLayerStore struct {
 	waterUserID string
 	waterExpectedVersion uint64
 	waterSurface float64
+	layerChunk LayerChunk
+	putLayerChunkInput PutLayerChunkInput
+	putLayerChunkUserID string
+	putLayerChunkErr error
 	listErr error
 	createErr error
 	getWaterErr error
@@ -41,6 +45,14 @@ func (f *fakeLayerStore) GetWaterConfig(_ context.Context, userID, worldID, laye
 func (f *fakeLayerStore) PutWaterConfig(_ context.Context, userID, worldID, layerID string, expectedVersion uint64, surface float64) (WaterConfig, error) {
 	f.waterUserID, f.waterExpectedVersion, f.waterSurface = userID, expectedVersion, surface
 	return f.water, f.putWaterErr
+}
+func (f *fakeLayerStore) GetLayerChunk(_ context.Context, userID, worldID, layerID string, chunkX, chunkY int32) (LayerChunk, error) {
+	f.putLayerChunkUserID = userID
+	return f.layerChunk, nil
+}
+func (f *fakeLayerStore) PutLayerChunk(_ context.Context, userID, worldID, layerID string, chunkX, chunkY int32, input PutLayerChunkInput) (LayerChunk, error) {
+	f.putLayerChunkUserID, f.putLayerChunkInput = userID, input
+	return f.layerChunk, f.putLayerChunkErr
 }
 
 func layerTestHandler(store *fakeLayerStore) http.Handler {
@@ -93,4 +105,26 @@ func TestPutWaterConfigRejectsNonFiniteJSONNumber(t *testing.T) {
 	layerTestHandler(store).ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest { t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String()) }
 	if store.waterUserID != "" { t.Fatal("invalid water surface reached persistence") }
+}
+
+func TestPutLayerChunkValidatesShapeAndRoutesAuthenticatedUser(t *testing.T) {
+	store := &fakeLayerStore{fakeStore:&fakeStore{}, layerChunk:LayerChunk{WorldID:testWorldID,LayerID:testWorldID,ChunkX:-2,ChunkY:4,SamplesPerSide:2,ChunkWorldSize:10,SampleSpacing:10,HeightOffsets:[]float64{-30,-30,20,20},Version:2}}
+	body := `{"expected_version":1,"samples_per_side":2,"chunk_world_size":10,"sample_spacing":10,"height_offsets":[-30,-30,20,20]}`
+	req := httptest.NewRequest(http.MethodPut,"/api/v1/worlds/"+testWorldID+"/terrain/layers/"+testWorldID+"/chunks/-2/4",strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	layerTestHandler(store).ServeHTTP(rec,req)
+	if rec.Code!=http.StatusOK { t.Fatalf("expected 200, got %d: %s",rec.Code,rec.Body.String()) }
+	if store.putLayerChunkUserID!=testUserID || store.putLayerChunkInput.ExpectedVersion!=1 || len(store.putLayerChunkInput.HeightOffsets)!=4 {
+		t.Fatalf("unexpected layer chunk arguments: %+v",store)
+	}
+}
+
+func TestPutLayerChunkRejectsWrongSampleCount(t *testing.T) {
+	store := &fakeLayerStore{fakeStore:&fakeStore{}}
+	body := `{"expected_version":0,"samples_per_side":2,"chunk_world_size":10,"sample_spacing":10,"height_offsets":[0,1,2]}`
+	req := httptest.NewRequest(http.MethodPut,"/api/v1/worlds/"+testWorldID+"/terrain/layers/"+testWorldID+"/chunks/0/0",strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	layerTestHandler(store).ServeHTTP(rec,req)
+	if rec.Code!=http.StatusBadRequest { t.Fatalf("expected 400, got %d: %s",rec.Code,rec.Body.String()) }
+	if store.putLayerChunkUserID!="" { t.Fatal("invalid layer chunk reached persistence") }
 }
