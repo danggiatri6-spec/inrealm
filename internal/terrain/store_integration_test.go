@@ -115,6 +115,63 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 		t.Fatalf("terrain elevations were not persisted: %+v", readByEditor)
 	}
 
+	// Layer-aware chunks are isolated by layer identity even at equal XY chunk
+	// coordinates. Elevations are offsets relative to each layer's reference plane.
+	upper, err := store.CreateLayer(ctx, ownerID, created.ID, CreateLayerInput{
+		Name: "Upper", ReferenceElevationM: 200, MinHeightOffsetM: -30, MaxHeightOffsetM: 80,
+	})
+	if err != nil { t.Fatalf("create upper terrain layer: %v", err) }
+	upperChunk, err := store.PutLayerChunk(ctx, ownerID, created.ID, upper.ID, -1, 2, PutLayerChunkInput{
+		SamplesPerSide: 2, ChunkWorldSize: 10, SampleSpacing: 10,
+		HeightOffsets: []float64{10, 10, 20, 20},
+	})
+	if err != nil { t.Fatalf("write upper layer chunk: %v", err) }
+	if upperChunk.Version != 1 || upperChunk.HeightOffsets[2] != 20 {
+		t.Fatalf("unexpected upper layer chunk: %+v", upperChunk)
+	}
+	upperRead, err := store.GetLayerChunk(ctx, editorID, created.ID, upper.ID, -1, 2)
+	if err != nil { t.Fatalf("read upper layer chunk as editor: %v", err) }
+	if upperRead.HeightOffsets[2] != 20 { t.Fatalf("upper layer offset was not persisted: %+v", upperRead) }
+
+	lower, err := store.CreateLayer(ctx, ownerID, created.ID, CreateLayerInput{
+		Name: "Lower", ReferenceElevationM: -100, MinHeightOffsetM: -20, MaxHeightOffsetM: 20,
+	})
+	if err != nil { t.Fatalf("create lower terrain layer: %v", err) }
+	lowerChunk, err := store.PutLayerChunk(ctx, ownerID, created.ID, lower.ID, -1, 2, PutLayerChunkInput{
+		SamplesPerSide: 2, ChunkWorldSize: 10, SampleSpacing: 10,
+		HeightOffsets: []float64{-10, -10, 0, 0},
+	})
+	if err != nil { t.Fatalf("write lower layer chunk at same coordinates: %v", err) }
+	if lowerChunk.HeightOffsets[0] != -10 {
+		t.Fatalf("lower layer chunk was not isolated: %+v", lowerChunk)
+	}
+	if _, err := store.PutLayerChunk(ctx, ownerID, created.ID, upper.ID, -1, 2, PutLayerChunkInput{
+		ExpectedVersion: 1, SamplesPerSide: 2, ChunkWorldSize: 10, SampleSpacing: 10,
+		HeightOffsets: []float64{100, 100, 100, 100},
+	}); err == nil {
+		t.Fatal("out-of-range layer offsets must be rejected")
+	}
+	if _, err := store.PutLayerChunk(ctx, strangerID, created.ID, upper.ID, -1, 2, PutLayerChunkInput{
+		ExpectedVersion: 1, SamplesPerSide: 2, ChunkWorldSize: 10, SampleSpacing: 10,
+		HeightOffsets: []float64{0, 0, 0, 0},
+	}); err != ErrForbidden {
+		t.Fatalf("stranger layer write error = %v, want ErrForbidden", err)
+	}
+
+	defaultWater, err := store.GetWaterConfig(ctx, ownerID, created.ID, upper.ID)
+	if err != nil { t.Fatalf("read default layer water config: %v", err) }
+	if defaultWater.SurfaceElevationM != 0 || defaultWater.WaterConfigVersion != 1 {
+		t.Fatalf("unexpected default layer water config: %+v", defaultWater)
+	}
+	updatedWater, err := store.PutWaterConfig(ctx, editorID, created.ID, upper.ID, 1, 215)
+	if err != nil { t.Fatalf("update layer water config: %v", err) }
+	if updatedWater.SurfaceElevationM != 215 || updatedWater.WaterConfigVersion != 2 {
+		t.Fatalf("unexpected updated layer water config: %+v", updatedWater)
+	}
+	if _, err := store.PutWaterConfig(ctx, ownerID, created.ID, upper.ID, 1, 220); err != ErrVersionConflict {
+		t.Fatalf("stale water config update error = %v, want ErrVersionConflict", err)
+	}
+
 	input.ExpectedVersion = 1
 	input.Elevations = []float64{-10, -10, -30, -30}
 	updated, err := store.PutChunk(ctx, editorID, created.ID, -1, 2, input)
