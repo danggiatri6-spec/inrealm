@@ -61,6 +61,7 @@ type fakeWaterBodyStore struct {
 	listItems []WaterBody
 	listNext string
 	listErr error
+	createErr error
 }
 
 func (f *fakeWaterBodyStore) ListWaterBodies(_ context.Context, userID, worldID, layerID, afterID string, limit int) ([]WaterBody, string, error) {
@@ -68,7 +69,7 @@ func (f *fakeWaterBodyStore) ListWaterBodies(_ context.Context, userID, worldID,
 	return f.listItems, f.listNext, f.listErr
 }
 func (f *fakeWaterBodyStore) CreateWaterBody(context.Context, string, string, string, CreateWaterBodyInput) (WaterBody, error) {
-	return WaterBody{}, errors.New("not implemented")
+	return WaterBody{}, f.createErr
 }
 func (f *fakeWaterBodyStore) UpdateWaterBody(context.Context, string, string, string, string, UpdateWaterBodyInput) (WaterBody, error) {
 	return WaterBody{}, errors.New("not implemented")
@@ -238,5 +239,21 @@ func TestListWaterBodiesRejectsInvalidPagination(t *testing.T) {
 			if rec.Code != http.StatusBadRequest { t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String()) }
 			if store.listWorldID != "" { t.Fatal("invalid pagination request reached storage") }
 		})
+	}
+}
+
+
+func TestCreateWaterBodyReturnsConflictAtLayerQuota(t *testing.T) {
+	store := &fakeWaterBodyStore{fakeStore: &fakeStore{}, createErr: ErrWaterBodyLimit}
+	body := `{"water_type":"river","name":"Creek","geometry":{"type":"LineString","coordinates":[[0,0],[10,5]]}}`
+	req := httptest.NewRequest(http.MethodPost,
+		"/api/v1/worlds/"+testWorldID+"/terrain/layers/"+testUserID+"/water-bodies", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	testHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "water_body_limit_reached") {
+		t.Fatalf("expected water_body_limit_reached response, got %s", rec.Body.String())
 	}
 }
