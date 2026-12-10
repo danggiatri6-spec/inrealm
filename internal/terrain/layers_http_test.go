@@ -28,6 +28,10 @@ type fakeLayerStore struct {
 	updateLayerUserID string
 	updateLayerResult Layer
 	updateLayerErr error
+	deleteLayerUserID string
+	deleteLayerID string
+	deleteLayerVersion uint64
+	deleteLayerErr error
 	listErr error
 	createErr error
 	getWaterErr error
@@ -74,6 +78,11 @@ func (f *fakeLayerStore) PutLayerChunk(_ context.Context, userID, worldID, layer
 	f.putLayerChunkUserID, f.putLayerChunkInput = userID, input
 	return f.layerChunk, f.putLayerChunkErr
 }
+func (f *fakeLayerStore) DeleteLayer(_ context.Context,userID,worldID,layerID string,expectedVersion uint64) error {
+	f.deleteLayerUserID, f.deleteLayerID, f.deleteLayerVersion = userID, layerID, expectedVersion
+	return f.deleteLayerErr
+}
+
 func (f *fakeLayerStore) UpdateLayer(_ context.Context,userID,worldID,layerID string,input UpdateLayerInput)(Layer,error){
 	f.updateLayerUserID,f.updateLayerInput=userID,input
 	return f.updateLayerResult,f.updateLayerErr
@@ -232,4 +241,37 @@ func TestValidateLayerChunkBatchBounds(t *testing.T) {
 	if err := ValidateLayerChunkBatchBounds(-4, 3, -4, 3); err != nil { t.Fatalf("8x8 batch rejected: %v", err) }
 	if err := ValidateLayerChunkBatchBounds(0, 8, 0, 1); err == nil { t.Fatal("9x2 batch must be rejected") }
 	if err := ValidateLayerChunkBatchBounds(2, 1, 0, 0); err == nil { t.Fatal("reversed bounds must be rejected") }
+}
+
+
+func TestDeleteTerrainLayerUsesAuthenticatedUserAndExpectedVersion(t *testing.T) {
+	store := &fakeLayerStore{fakeStore: &fakeStore{}}
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/worlds/"+testWorldID+"/terrain/layers/"+testWorldID,
+		strings.NewReader(`{"expected_version":4}`))
+	rec := httptest.NewRecorder()
+	layerTestHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent { t.Fatalf("expected 204, got %d: %s", rec.Code, rec.Body.String()) }
+	if store.deleteLayerUserID != testUserID || store.deleteLayerID != testWorldID || store.deleteLayerVersion != 4 {
+		t.Fatalf("unexpected delete arguments: %+v", store)
+	}
+	if rec.Header().Get("Cache-Control") != "private, no-store" { t.Fatal("delete response must not be shared-cacheable") }
+}
+
+func TestDeleteTerrainLayerProtectsDefaultLayer(t *testing.T) {
+	store := &fakeLayerStore{fakeStore: &fakeStore{}, deleteLayerErr: ErrDefaultLayerCannotDelete}
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/worlds/"+testWorldID+"/terrain/layers/"+testWorldID,
+		strings.NewReader(`{"expected_version":1}`))
+	rec := httptest.NewRecorder()
+	layerTestHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict { t.Fatalf("expected 409, got %d: %s", rec.Code, rec.Body.String()) }
+}
+
+func TestDeleteTerrainLayerRequiresExpectedVersion(t *testing.T) {
+	store := &fakeLayerStore{fakeStore: &fakeStore{}}
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/worlds/"+testWorldID+"/terrain/layers/"+testWorldID,
+		strings.NewReader(`{"expected_version":0}`))
+	rec := httptest.NewRecorder()
+	layerTestHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest { t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String()) }
+	if store.deleteLayerUserID != "" { t.Fatal("invalid delete request reached storage") }
 }
