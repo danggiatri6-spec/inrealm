@@ -270,55 +270,92 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 	if err!=nil { t.Fatalf("list water bodies after delete: %v",err) }
 	if len(bodies)!=0 { t.Fatalf("water body remained after delete: %+v",bodies) }
 
-	// Advance the default Layer chunk independently of the legacy chunk.
-	// A subsequent legacy write must be rejected rather than overwrite this
-	// newer layer-aware edit with stale legacy data.
-	var defaultLayerID string
-	if err := db.QueryRowContext(ctx, `
-		SELECT id::text FROM world_terrain_layers
-		WHERE world_id=$1 ORDER BY created_at,id LIMIT 1
-	`, created.ID).Scan(&defaultLayerID); err != nil {
-		t.Fatalf("load default terrain layer: %v", err)
-	}
-	advancedDefault, err := store.PutLayerChunk(ctx, ownerID, created.ID, defaultLayerID, -1, 2, PutLayerChunkInput{
-		ExpectedVersion: 1, SamplesPerSide: 2, ChunkWorldSize: 10, SampleSpacing: 10,
-		HeightOffsets: []float64{1, 1, 2, 2},
-	})
-	if err != nil { t.Fatalf("advance default layer chunk version: %v", err) }
-	if advancedDefault.Version != 2 { t.Fatalf("advanced default layer version=%d, want 2", advancedDefault.Version) }
-
+	// A layer-event persistence failure must roll back both the legacy chunk
+	// update and its default-layer mirror.
 	input.ExpectedVersion = 1
 	input.Elevations = []float64{-10, -10, -30, -30}
-	layerRecorder := &recordingLayerEventWriter{}
-	legacyBridgeStore := SQLStore{DB: db, LayerEvents: layerRecorder}
-	if _, err := legacyBridgeStore.PutChunkWithEvent(ctx, editorID, created.ID, -1, 2, input, nil); !errors.Is(err, ErrLegacyLayerConflict) {
-		t.Fatalf("legacy write over a newer layer-aware edit error=%v, want ErrLegacyLayerConflict", err)
-	}
-	if layerRecorder.called || layerRecorder.published {
-		t.Fatalf("rejected legacy write must not persist or publish a layer event: %+v", layerRecorder)
+	failingBridgeStore := SQLStore{DB: db, LayerEvents: failingLayerEventWriter{}}
+	if _, err := failingBridgeStore.PutChunkWithEvent(ctx, editorID, created.ID, -1, 2, input, nil); err == nil {
+		t.Fatal("expected legacy bridge layer-event failure")
 	}
 	var legacyVersion uint64
+	var persistedLayerVersion uint64
+	if err := db.QueryRowContext(ctx, `
+		SELECT version FROM world_terrain_chunks
+		WHERE world_id=$1 AND chunk_x=-1 AND chunk_y=2
+	`, created.ID).Scan(&legacyVersion); err != nil {
+		t.Fatalf("read legacy chunk after event rollback: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `
+		SELECT version FROM world_terrain_layer_chunks
+		WHERE world_id=$1 AND layer_id=$2 AND chunk_x=-1 AND chunk_y=2
+	`, created.ID, defaultLayerID).Scan(&persistedLayerVersion); err != nil {
+		t.Fatalf("read default-layer chunk after event rollback: %v", err)
+	}
+	if legacyVersion != 1 || persistedLayerVersion != 1 {
+		t.Fatalf("legacy event failure did not roll back both representations: legacy=%d layer=%d", legacyVersion, persistedLayerVersion)
+	}
+
+	// A successful legacy write advances both independent version domains and
+	// emits a layer-specific invalidation using the resulting Layer version.
+	layerRecorder := &recordingLayerEventWriter{}
+	legacyBridgeStore := SQLStore{DB: db, LayerEvents: layerRecorder}
+	updatedLegacy, err := legacyBridgeStore.PutChunkWithEvent(ctx, editorID, created.ID, -1, 2, input, nil)
+	if err != nil {
+		t.Fatalf("editor update terrain chunk through legacy bridge: %v", err)
+	}
+	if updatedLegacy.Version != 2 {
+		t.Fatalf("updated legacy chunk version = %d, want 2", updatedLegacy.Version)
+	}
+	if !layerRecorder.called || !layerRecorder.published ||
+		layerRecorder.layerID != defaultLayerID ||
+		layerRecorder.eventType != "terrain.layer.chunk.updated" ||
+		layerRecorder.version != 2 {
+		t.Fatalf("legacy write did not publish the correct default-layer invalidation: %+v", layerRecorder)
+	}
+
+	// Advance the default Layer independently. The next legacy write must be
+	// rejected rather than overwrite this newer layer-aware edit.
+	advancedDefault, err := store.PutLayerChunk(ctx, ownerID, created.ID, defaultLayerID, -1, 2, PutLayerChunkInput{
+		ExpectedVersion: 2, SamplesPerSide: 2, ChunkWorldSize: 10, SampleSpacing: 10,
+		HeightOffsets: []float64{1, 1, 2, 2},
+	})
+	if err != nil {
+		t.Fatalf("advance default layer chunk version: %v", err)
+	}
+	if advancedDefault.Version != 3 {
+		t.Fatalf("advanced default layer version=%d, want 3", advancedDefault.Version)
+	}
+
+	input.ExpectedVersion = 2
+	layerConflictRecorder := &recordingLayerEventWriter{}
+	conflictBridgeStore := SQLStore{DB: db, LayerEvents: layerConflictRecorder}
+	if _, err := conflictBridgeStore.PutChunkWithEvent(ctx, editorID, created.ID, -1, 2, input, nil); !errors.Is(err, ErrLegacyLayerConflict) {
+		t.Fatalf("legacy write over a newer layer-aware edit error=%v, want ErrLegacyLayerConflict", err)
+	}
+	if layerConflictRecorder.called || layerConflictRecorder.published {
+		t.Fatalf("rejected legacy write must not persist or publish a layer event: %+v", layerConflictRecorder)
+	}
 	if err := db.QueryRowContext(ctx, `
 		SELECT version FROM world_terrain_chunks
 		WHERE world_id=$1 AND chunk_x=-1 AND chunk_y=2
 	`, created.ID).Scan(&legacyVersion); err != nil {
 		t.Fatalf("read legacy chunk version after rejected bridge write: %v", err)
 	}
-	if legacyVersion != 1 {
-		t.Fatalf("legacy chunk changed despite bridge conflict: version=%d, want 1", legacyVersion)
+	if legacyVersion != 2 {
+		t.Fatalf("legacy chunk changed despite bridge conflict: version=%d, want 2", legacyVersion)
 	}
-	var persistedLayerVersion uint64
 	if err := db.QueryRowContext(ctx, `
 		SELECT version FROM world_terrain_layer_chunks
 		WHERE world_id=$1 AND layer_id=$2 AND chunk_x=-1 AND chunk_y=2
 	`, created.ID, defaultLayerID).Scan(&persistedLayerVersion); err != nil {
-		t.Fatalf("read default-layer chunk version after legacy write: %v", err)
+		t.Fatalf("read default-layer chunk version after rejected bridge write: %v", err)
 	}
-	if persistedLayerVersion != 2 {
-		t.Fatalf("default-layer chunk changed despite rejected bridge write: got %d, want 2", persistedLayerVersion)
+	if persistedLayerVersion != 3 {
+		t.Fatalf("default-layer chunk changed despite rejected bridge write: got %d, want 3", persistedLayerVersion)
 	}
 
-	input.ExpectedVersion = 0 // The existing legacy chunk is version 1.
+	input.ExpectedVersion = 0 // The existing legacy chunk is version 2.
 	if _, err := store.PutChunk(ctx, ownerID, created.ID, -1, 2, input); err != ErrVersionConflict {
 		t.Fatalf("stale terrain write error = %v, want ErrVersionConflict", err)
 	}
