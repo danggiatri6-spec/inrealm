@@ -150,7 +150,7 @@ Runtime memory is a working set, not durable truth. Entity revision, idempotency
 
 ## 9. Security and operations
 
-Every command checks authenticated session, current membership and capability. Enforce rate limits for movement/edit/preview/entry; finite numbers; normalized quaternion; positive bounded scale; coordinate bounds; entity/asset quotas; TLS; secret rotation; audit; metrics; trace IDs and redaction. Redis is not required for the first single-node runtime. No external payment provider: initial purchase/payment remains in SL and world runtime cannot depend on billing webhooks.
+Every command checks authenticated session, current membership and capability. Enforce rate limits for edit/preview/entry; finite numbers; normalized quaternion; positive bounded scale; coordinate bounds; entity/asset quotas; TLS; secret rotation; audit; metrics; trace IDs and redaction. Redis is not required for the first single-node runtime. No external payment provider: initial purchase/payment remains in SL and world runtime cannot depend on billing webhooks.
 
 ## 10. First-release acceptance gates
 
