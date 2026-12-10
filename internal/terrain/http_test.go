@@ -136,6 +136,21 @@ func TestPutChunkRejectsWrongElevationCount(t *testing.T) {
 	}
 }
 
+func TestPutChunkReturnsConflictForNewerLayerAwareDefaultLayer(t *testing.T) {
+	store := &fakeStore{putErr: ErrLegacyLayerConflict}
+	body := `{"expected_version":1,"samples_per_side":2,"chunk_world_size":10,"sample_spacing":10,"elevations":[-4,-4,-8,-8]}`
+	req := httptest.NewRequest(http.MethodPut,
+		"/api/v1/worlds/"+testWorldID+"/terrain/chunks/1/-1", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	testHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "terrain_layer_conflict") {
+		t.Fatalf("expected terrain_layer_conflict response, got %s", rec.Body.String())
+	}
+}
+
 func TestPutChunkReturnsConflictForStaleVersion(t *testing.T) {
 	store := &fakeStore{putErr: ErrVersionConflict}
 	body := `{"expected_version":1,"samples_per_side":2,"chunk_world_size":10,"sample_spacing":10,"elevations":[-4,-4,-8,-8]}`
