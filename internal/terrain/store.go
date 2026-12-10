@@ -16,6 +16,7 @@ var (
 
 type SQLStore struct {
 	DB *sql.DB
+	LayerEvents LayerEventWriter
 }
 
 type rowScanner interface {
