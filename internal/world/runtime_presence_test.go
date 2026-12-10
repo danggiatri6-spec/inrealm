@@ -104,6 +104,70 @@ func TestTwoClientsReceiveEntityEditBroadcast(t *testing.T) {
 
 
 
+func TestRealtimeRejectsAvatarStateAndDoesNotReplicateIt(t *testing.T) {
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	store := &testTicketStore{tickets: map[string]PresencePrincipal{
+		"ticket-a": {WorldInstanceID: instanceID, SessionID: "session-a", UserID: "user-a"},
+	}}
+	hub := NewPresenceHub()
+	handler := RuntimeHandler{Store: store, Hub: hub}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", handler.realtime)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/v1/instances/" + instanceID + "/realtime"
+	header := http.Header{"Authorization": []string{"Bearer ticket-a"}}
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, header)
+	if err != nil {
+		if resp != nil { t.Fatalf("dial websocket: %v (HTTP %d)", err, resp.StatusCode) }
+		t.Fatalf("dial websocket: %v", err)
+	}
+	defer conn.Close()
+	if event := readPresence(t, conn); event.Type != "presence.joined" {
+		t.Fatalf("expected session presence join, got %+v", event)
+	}
+
+	avatarFrame := map[string]any{
+		"protocol_version": runtimeProtocolVersion,
+		"type": "avatar.state",
+		"sequence": 1,
+		"position": []float64{10, 20, 30},
+		"rotation": []float64{0, 0, 0, 1},
+		"motion_state": "walk",
+		"grounded": true,
+	}
+	if err := conn.WriteJSON(avatarFrame); err != nil { t.Fatalf("send obsolete avatar frame: %v", err) }
+	rejected := readPresence(t, conn)
+	if rejected.Type != "command.rejected" {
+		t.Fatalf("obsolete avatar state was not rejected: %+v", rejected)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(rejected.Payload, &payload); err != nil { t.Fatalf("decode rejection: %v", err) }
+	if payload["code"] != "unsupported_message_type" {
+		t.Fatalf("unexpected rejection code: %+v", payload)
+	}
+	events := hub.localSnapshotEvents(instanceID)
+	if len(events) != 1 || events[0].Type != "presence.joined" {
+		t.Fatalf("hub must retain session presence only, got %+v", events)
+	}
+}
+
+func TestRuntimeTransientFanoutRejectsAvatarState(t *testing.T) {
+	event := PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion,
+		Type: "avatar.state",
+		WorldInstanceID: "11111111-1111-4111-8111-111111111111",
+		SessionID: "22222222-2222-4222-8222-222222222222",
+		UserID: "33333333-3333-4333-8333-333333333333",
+		Sequence: 1,
+		At: time.Now().UTC(),
+		Payload: json.RawMessage(`{"position":[1,2,3]}`),
+	}
+	if validRuntimeTransientEvent(event) {
+		t.Fatal("avatar.state must not be accepted by transient fanout")
+	}
+}
+
 func TestRealtimeHeartbeatRenewsSessionLease(t *testing.T) {
 	instanceID := "11111111-1111-4111-8111-111111111111"
 	store := &testTicketStore{tickets: map[string]PresencePrincipal{
