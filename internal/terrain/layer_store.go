@@ -65,8 +65,12 @@ func (s SQLStore) ListLayers(ctx context.Context, userID, worldID string) ([]Lay
 
 func (s SQLStore) CreateLayer(ctx context.Context, userID, worldID string, input CreateLayerInput) (Layer, error) {
 	if err := ValidateCreateLayerInput(input); err != nil { return Layer{}, err }
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil { return Layer{}, fmt.Errorf("begin terrain layer create transaction: %w", err) }
+	defer tx.Rollback()
+
 	var item Layer
-	err := s.DB.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO world_terrain_layers (
 			world_id, name, reference_elevation_m, min_height_offset_m, max_height_offset_m
 		)
@@ -89,7 +93,7 @@ func (s SQLStore) CreateLayer(ctx context.Context, userID, worldID string, input
 		&item.MinHeightOffsetM, &item.MaxHeightOffsetM, &item.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists, allowed bool
-		if checkErr := s.DB.QueryRowContext(ctx, `
+		if checkErr := tx.QueryRowContext(ctx, `
 			SELECT EXISTS(SELECT 1 FROM worlds WHERE id=$1),
 			       EXISTS(SELECT 1 FROM worlds w WHERE w.id=$1 AND (
 			         w.owner_user_id=$2 OR EXISTS(SELECT 1 FROM world_memberships m
@@ -105,6 +109,15 @@ func (s SQLStore) CreateLayer(ctx context.Context, userID, worldID string, input
 		return Layer{}, errors.New("world has reached the maximum of 32 terrain layers")
 	}
 	if err != nil { return Layer{}, fmt.Errorf("create terrain layer: %w", err) }
+
+	var afterCommit func()
+	if s.LayerEvents != nil {
+		afterCommit, err = s.LayerEvents.PersistTerrainLayerMutation(ctx, tx, userID, worldID, item.ID,
+			"terrain.layer.created", item.ID, item.Version, 0, 0)
+		if err != nil { return Layer{}, fmt.Errorf("persist terrain layer created event: %w", err) }
+	}
+	if err := tx.Commit(); err != nil { return Layer{}, fmt.Errorf("commit terrain layer and event: %w", err) }
+	if afterCommit != nil { afterCommit() }
 	return item, nil
 }
 
