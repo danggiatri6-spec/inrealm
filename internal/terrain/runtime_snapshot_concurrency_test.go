@@ -112,6 +112,7 @@ func TestTerrainWritesAndRuntimeSnapshotsRemainSequenceConsistent(t *testing.T) 
 		defer wg.Done()
 		<-start
 		expectedVersion := uint64(0)
+		layerExpectedVersion := upperChunk.Version
 		for i := 1; i <= writes; i++ {
 			chunk, putErr := terrainStore.PutChunkWithEvent(ctx, userID, created.ID, 0, 0, PutChunkInput{
 				ExpectedVersion: expectedVersion,
@@ -125,6 +126,19 @@ func TestTerrainWritesAndRuntimeSnapshotsRemainSequenceConsistent(t *testing.T) 
 				return
 			}
 			expectedVersion = chunk.Version
+
+			layerChunk, layerErr := layerStore.PutLayerChunk(ctx, userID, created.ID, upperLayer.ID, 3, -2, PutLayerChunkInput{
+				ExpectedVersion: layerExpectedVersion,
+				SamplesPerSide: 2,
+				ChunkWorldSize: 10,
+				SampleSpacing: 10,
+				HeightOffsets: []float64{float64(i), float64(i), float64(i), float64(i)},
+			})
+			if layerErr != nil {
+				errs <- fmt.Errorf("write layered terrain version %d: %w", i, layerErr)
+				return
+			}
+			layerExpectedVersion = layerChunk.Version
 		}
 	}()
 
@@ -176,6 +190,38 @@ func TestTerrainWritesAndRuntimeSnapshotsRemainSequenceConsistent(t *testing.T) 
 					snapshot.ThroughSequence, actualVersion, expectedVersion)
 				return
 			}
+
+			var expectedLayerVersion int64
+			err = db.QueryRowContext(ctx, `
+				SELECT COALESCE((
+					SELECT (payload->>'resource_version')::bigint
+					FROM world_instance_events
+					WHERE instance_id=$1 AND sequence<=$2
+					  AND event_type='terrain.layer.chunk.updated'
+					  AND payload->>'layer_id'=$3
+					  AND (payload->>'chunk_x')::integer=3
+					  AND (payload->>'chunk_y')::integer=-2
+					ORDER BY sequence DESC LIMIT 1
+				), 0)
+			`, entry.WorldInstanceID, snapshot.ThroughSequence, upperLayer.ID).Scan(&expectedLayerVersion)
+			if err != nil {
+				errs <- fmt.Errorf("read layered terrain event at snapshot sequence %d: %w", snapshot.ThroughSequence, err)
+				return
+			}
+			actualLayerVersion := int64(0)
+			for _, layer := range payload.TerrainLayers {
+				if layer.ID != upperLayer.ID { continue }
+				for _, layerChunk := range layer.Chunks {
+					if layerChunk.ChunkX == 3 && layerChunk.ChunkY == -2 {
+						actualLayerVersion = layerChunk.Version
+					}
+				}
+			}
+			if actualLayerVersion != expectedLayerVersion {
+				errs <- fmt.Errorf("snapshot layered terrain/event mismatch at sequence %d: layer chunk version=%d, event version=%d",
+					snapshot.ThroughSequence, actualLayerVersion, expectedLayerVersion)
+				return
+			}
 		}
 	}()
 
@@ -211,6 +257,9 @@ func TestTerrainWritesAndRuntimeSnapshotsRemainSequenceConsistent(t *testing.T) 
 	}
 	if snapshotLayer == nil {
 		t.Fatalf("upper terrain layer %s missing from runtime snapshot: %+v", upperLayer.ID, finalPayload.TerrainLayers)
+	}
+	if len(snapshotLayer.Chunks) != 1 || snapshotLayer.Chunks[0].Version != int64(upperChunk.Version+writes) {
+		t.Fatalf("final layered terrain snapshot version = %+v, want %d", snapshotLayer.Chunks, upperChunk.Version+writes)
 	}
 	if snapshotLayer.ReferenceElevationM != 200 || uint64(snapshotLayer.Version) != upperLayer.Version {
 		t.Fatalf("unexpected upper layer metadata in snapshot: %+v", snapshotLayer)
