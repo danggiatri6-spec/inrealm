@@ -1,17 +1,17 @@
 # InRealm World Runtime v1 — Contract
 
-**Status:** Draft for implementation. Shared instances, authoritative free movement, multiplayer replication and persistent object editing are all first-release requirements.
+**Status:** Draft for implementation. Shared instances, presence, durable scene entities, terrain/water state and room audio are InRealm responsibilities. Avatar movement and presentation remain Second Life responsibilities for this phase.
 
 ## 1. Authority boundaries
 
 | System | Authority |
 |---|---|
-| Second Life | Native SL account/avatar/appearance, clothing, HUD, inventory, IM, friends and SL-native world state |
-| InRealm | Stable platform identity, world access, instances, sessions, authoritative movement, InRealm entities, permissions, persistence and replication |
-| HybridWorld Viewer | Rendering, camera, input sampling, local prediction, interpolation, editor UI and network client |
+| Second Life | Native SL account/avatar identity, appearance, clothing, HUD, inventory, IM, friends, avatar transform, locomotion, animation and SL-native world state |
+| InRealm | Stable platform identity, world access, instances, sessions, online presence, InRealm entities, terrain/water, room audio, permissions, persistence and durable replication. No Avatar transform, locomotion, physics, animation or Avatar-state replication. |
+| InRealm-capable Viewer | InRealm mode switch, terrain/water rendering, scene/entity rendering and network client. All other avatar controls and SL-native features remain on the SL Viewer path. |
 | Object storage | Immutable scene and asset bytes |
 
-Viewer sends intent, not trusted final state. SL UUID may be linked as a verified external identity subject. SL local object IDs, circuit/session IDs and transient avatar object IDs are never InRealm primary keys. InRealm movement never writes SL authoritative Agent transforms.
+InRealm does not own or replicate Avatar transforms. Avatar movement, camera-relative controls, flight, animation and appearance remain on the SL-native Viewer/Simulator path. SL UUID may be linked as a verified external identity subject. SL local object IDs, circuit/session IDs and transient avatar object IDs are never InRealm primary keys.
 
 ## 2. Domain model
 
@@ -68,7 +68,7 @@ Server messages also carry server_seq, server_tick and runtime_epoch. IDs in the
 | Type | Payload and rules |
 |---|---|
 | client.ready | last_server_seq, optional cached scene version; server sends snapshot or deltas |
-| movement.input | input_seq, move_x/move_y, look_yaw, jump_pressed, sprint_requested, crouch_requested; intent only, bounded values and monotonic sequence |
+
 | entity.create | op_id, asset_id, entity_type, initial transform and allowlisted properties |
 | entity.transform.preview | op_id, entity_id, base_revision, proposed transform; ephemeral only |
 | entity.transform.commit | op_id, entity_id, base_revision, transform; permission + revision check, persist before broadcast |
@@ -84,8 +84,8 @@ Server messages also carry server_seq, server_tick and runtime_epoch. IDs in the
 | session.accepted | Session/instance/epoch accepted |
 | room.audio.state | Full authoritative audio_url/playing/seek_ms/volume/revision/updated_at state; sent in initial snapshot and broadcast after accepted changes |
 | world.snapshot.begin/chunk/end | Atomic initial/recovery snapshot and cursor |
-| presence.joined/left/updated | User/session and avatar presentation reference |
-| movement.state | Authoritative transform, velocity, locomotion state and input ack |
+| presence.joined/left/heartbeat | User/session online status only; contains no Avatar transform or presentation frame |
+
 | entity.created/updated/deleted | Durable entity state/tombstone, revision and instance sequence |
 | entity.preview | Ephemeral collaborative transform preview with expiry |
 | command.accepted/rejected | Idempotent operation result or stable error/revision |
@@ -96,13 +96,13 @@ Server messages also carry server_seq, server_tick and runtime_epoch. IDs in the
 
 Unknown types/fields in strict commands, oversized payloads and unsupported versions are rejected. Protocol changes require explicit compatibility policy.
 
-## 5. Movement authority
+## 5. Avatar boundary for this release
 
-Viewer predicts locally and sends input intent; it never submits a trusted final position. It tracks acknowledged input sequence and reconciles to server state.
+Second Life remains the sole authority for Avatar identity, transform, locomotion, physics, animation, appearance and Avatar-to-Avatar movement/presentation. The SL Viewer continues to handle native walking, running, flying, camera controls and all existing SL interaction paths.
 
-Initial server controller is a kinematic character controller, not general rigid-body physics. Target 20 Hz fixed simulation tick, validated by benchmarks. Server validates input range/sequence, speed and acceleration caps, jump/cooldown, movement mode, bounds, session state and collision, then computes position, velocity, grounded and locomotion state. It broadcasts authoritative state at bounded cadence. Clients interpolate remote avatars and reconcile their own prediction.
+InRealm stores only authenticated world-session membership and online presence (`presence.joined`, `presence.left`, `presence.heartbeat`). It must not accept `avatar.state`, `movement.input` or equivalent Avatar transform/locomotion commands; must not retain per-session Avatar frames in the PresenceHub; and must not relay Avatar transform, rotation, velocity, grounded or animation state through PostgreSQL NOTIFY or another transient fanout channel. Unknown WebSocket message types are rejected with `command.rejected`.
 
-Collision must use a server-readable, versioned collision artifact pinned to the exact scene version and shared semantically with Viewer. A client-only collision mesh is not authoritative. Coordinate system must declare units, handedness and up-axis; never assume Viewer/server defaults match.
+This boundary is intentional, not a temporary fallback. A future SL–InRealm Avatar compatibility design must be specified separately and must not silently reintroduce Avatar ownership into the current runtime contract.
 
 ## 6. Entity authority and editing
 
@@ -144,7 +144,7 @@ Existing external identity linking tables/repositories remain canonical; do not 
 world_session_tickets: ticket_hash, session_id, instance_id, user_id, runtime_epoch, expires_at, consumed_at; consume atomically. world_sessions also records runtime_epoch; a ticket is accepted only when both match world_instances.runtime_epoch. A wake revokes prior-generation active/suspended sessions.
 Existing world_memberships and authorization_grants remain role/capability foundations. Define explicit capabilities: world.enter, world.move, world.audio.manage, entity.create, entity.edit, entity.delete, scene.publish, world.admin.
 
-Presence/socket maps are in memory initially. Redis is optional until multiple gateway/runtime processes need shared leases/fanout. Do not persist every movement frame. Persist entity edits immediately; checkpoint player transforms periodically and on clean leave.
+Presence/socket maps are in memory initially. Redis is optional until multiple gateway/runtime processes need shared leases/fanout. Do not persist every movement frame. Persist entity edits immediately. Do not checkpoint Avatar transforms in this release.
 
 ## 8. AOI, persistence and recovery
 
@@ -160,15 +160,15 @@ Every command checks authenticated session, current membership and capability. E
 
 1. Two authenticated users entering the same world + scene package + room key receive the same instance ID.
 2. Different private room keys produce separate instances.
-3. Both can walk, turn, jump and collide using the same pinned collision version.
-4. Teleport/overspeed/wall-crossing attempts are rejected or corrected.
-5. Users see each other's presence, authoritative movement and locomotion state.
-6. One user creates an entity and the other receives it.
-7. Transform preview is visible to authorized peers; commit persists a new revision.
-8. Unauthorized create/edit/delete is rejected by server.
-9. Replayed op_id does not duplicate; stale base_revision is rejected.
-10. After leave and sleep, later entry restores entity state.
+3. Users receive each other's online/offline session presence without InRealm Avatar transform or locomotion replication.
+4. `avatar.state`, `movement.input` and equivalent Avatar-state messages are rejected and are never fanned out.
+5. One user creates an entity and the other receives it.
+6. Transform preview is visible to authorized peers; commit persists a new revision.
+7. Unauthorized create/edit/delete is rejected by server.
+8. Replayed op_id does not duplicate; stale base_revision is rejected.
+9. Terrain and water mutations persist with ordered durable events.
+10. After leave and sleep, later entry restores durable scene state.
 11. Disconnect/reconnect and runtime restart resync without state divergence.
-12. Switching to SL leaves SL-native movement and object state untouched.
+12. Switching to SL leaves SL-native movement, camera, Avatar and object state untouched.
 
 These are target tests, not claims of current implementation.
