@@ -126,6 +126,17 @@ func TestRuntimeDispatcherDoesNotReplayEventsAccumulatedWhileSleeping(t *testing
 	if woken.LastAckServerSequence != 0 {
 		t.Fatalf("new runtime session must not inherit the previous session ACK: got %d want 0", woken.LastAckServerSequence)
 	}
+	if _, err := store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, oldSequence); !errors.Is(err, ErrRuntimeSessionExpired) {
+		t.Fatalf("old-epoch ACK must be rejected: %v", err)
+	}
+	if _, err := store.ReplayRuntimeEvents(ctx, entry.SessionID, userID, 0, 10); !errors.Is(err, ErrRuntimeSessionExpired) {
+		t.Fatalf("old-epoch replay must be rejected: %v", err)
+	}
+	freshReplay, err := store.ReplayRuntimeEvents(ctx, woken.SessionID, userID, 0, 10)
+	if err != nil { t.Fatalf("replay durable history in new epoch: %v", err) }
+	if freshReplay.LatestSequence != oldSequence || len(freshReplay.Events) != 1 {
+		t.Fatalf("new epoch must retain durable event history: latest=%d events=%d want latest=%d events=1", freshReplay.LatestSequence, len(freshReplay.Events), oldSequence)
+	}
 	if _, err := store.ConsumeWorldSessionTicket(ctx, entry.WSTicket, entry.WorldInstanceID); !errors.Is(err, ErrRuntimeTicket) {
 		t.Fatalf("pre-wake ticket must be rejected after epoch change: %v", err)
 	}
