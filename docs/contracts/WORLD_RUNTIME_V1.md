@@ -60,7 +60,7 @@ Endpoint: wss://host/api/v1/realtime. First frame authenticates the single-use t
 
 Common envelope:
 ```json
-{"v":1,"type":"movement.input","message_id":"uuid","world_id":"uuid","instance_id":"uuid","session_id":"uuid","client_seq":42,"sent_at":"RFC3339","payload":{}}
+{"v":1,"type":"client.ready","message_id":"uuid","world_id":"uuid","instance_id":"uuid","session_id":"uuid","sent_at":"RFC3339","payload":{"last_server_seq":1250}}
 ```
 Server messages also carry server_seq, server_tick and runtime_epoch. IDs in the envelope are checked against the authenticated ticket; client cannot switch scope by editing them. Server sequence/time are authoritative; client timestamp is diagnostic only.
 
@@ -68,7 +68,6 @@ Server messages also carry server_seq, server_tick and runtime_epoch. IDs in the
 | Type | Payload and rules |
 |---|---|
 | client.ready | last_server_seq, optional cached scene version; server sends snapshot or deltas |
-
 | entity.create | op_id, asset_id, entity_type, initial transform and allowlisted properties |
 | entity.transform.preview | op_id, entity_id, base_revision, proposed transform; ephemeral only |
 | entity.transform.commit | op_id, entity_id, base_revision, transform; permission + revision check, persist before broadcast |
@@ -85,7 +84,6 @@ Server messages also carry server_seq, server_tick and runtime_epoch. IDs in the
 | room.audio.state | Full authoritative audio_url/playing/seek_ms/volume/revision/updated_at state; sent in initial snapshot and broadcast after accepted changes |
 | world.snapshot.begin/chunk/end | Atomic initial/recovery snapshot and cursor |
 | presence.joined/left/heartbeat | User/session online status only; contains no Avatar transform or presentation frame |
-
 | entity.created/updated/deleted | Durable entity state/tombstone, revision and instance sequence |
 | entity.preview | Ephemeral collaborative transform preview with expiry |
 | command.accepted/rejected | Idempotent operation result or stable error/revision |
