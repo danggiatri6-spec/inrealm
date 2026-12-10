@@ -311,6 +311,7 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 		t.Fatalf("default-layer chunk changed despite rejected bridge write: got %d, want 2", persistedLayerVersion)
 	}
 
+	input.ExpectedVersion = 0 // The existing legacy chunk is version 1.
 	if _, err := store.PutChunk(ctx, ownerID, created.ID, -1, 2, input); err != ErrVersionConflict {
 		t.Fatalf("stale terrain write error = %v, want ErrVersionConflict", err)
 	}
