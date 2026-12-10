@@ -99,9 +99,19 @@ func (d RuntimeEventDispatcher) Run(ctx context.Context) error {
 
 	ticker := time.NewTicker(d.PollInterval)
 	defer ticker.Stop()
+	// A crashed node can leave cursor rows behind indefinitely if cleanup runs
+	// only during another node's startup. Recheck periodically so abandoned
+	// cursors stop pinning event retention without requiring a fleet restart.
+	nextCursorCleanup := time.Now().Add(10 * time.Minute)
 	for {
 		if err := d.dispatchBatch(ctx, conn); err != nil {
 			return err
+		}
+		if !time.Now().Before(nextCursorCleanup) {
+			if err := cleanupStaleRuntimeDispatchCursors(ctx, conn, d.NodeID); err != nil {
+				return fmt.Errorf("periodic cleanup stale runtime dispatcher cursors: %w", err)
+			}
+			nextCursorCleanup = time.Now().Add(10 * time.Minute)
 		}
 		select {
 		case <-ctx.Done():
