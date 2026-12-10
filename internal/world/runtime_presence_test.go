@@ -639,21 +639,19 @@ func TestDurableTerrainEventUsesDispatcherOnly(t *testing.T) {
 		Payload: json.RawMessage(`{"layer_id":"layer-1","resource_version":3,"fetch_required":true}`),
 		At: time.Now().UTC(),
 	}
+	// The request-handler fast path is suppressed for durable events. The
+	// dispatcher then publishes the committed event exactly once.
 	hub.publish(event)
-	_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-	var unexpected PresenceEvent
-	if err := conn.ReadJSON(&unexpected); err == nil {
-		t.Fatalf("request-handler fast path duplicated durable event: %+v", unexpected)
-	}
-
-	// The durable dispatcher is the sole publisher for persisted events.
 	hub.publishFromDispatcher(event)
 	got := readPresence(t, conn)
 	if got.Type != event.Type || got.Sequence != event.Sequence || got.WorldInstanceID != instanceID {
 		t.Fatalf("dispatcher event mismatch: got %+v want %+v", got, event)
 	}
 
+	// A read deadline is used only for the final assertion; after a websocket
+	// read timeout Gorilla considers the connection unusable.
 	_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	var unexpected PresenceEvent
 	if err := conn.ReadJSON(&unexpected); err == nil {
 		t.Fatalf("durable event was delivered more than once: %+v", unexpected)
 	}
