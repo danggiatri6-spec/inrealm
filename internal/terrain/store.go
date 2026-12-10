@@ -180,6 +180,39 @@ func (s SQLStore) PutChunkWithEvent(
 	if err != nil {
 		return Chunk{}, fmt.Errorf("save terrain chunk: %w", err)
 	}
+
+	// Keep the legacy Terrain endpoint and the new layer-aware model consistent.
+	// Until the Viewer/API migration is complete, legacy writes target the World's
+	// default layer (reference elevation 0 m) in the same transaction.
+	layerResult, err := tx.ExecContext(ctx, `
+		INSERT INTO world_terrain_layer_chunks (
+			world_id, layer_id, chunk_x, chunk_y, samples_per_side,
+			chunk_world_size, sample_spacing, height_offsets, version, updated_by, updated_at
+		)
+		SELECT $1, l.id, $3, $4, $5, $6, $7, $8::jsonb, $10, $9, now()
+		FROM world_terrain_layers l
+		WHERE l.world_id = $1
+		ORDER BY l.created_at, l.id
+		LIMIT 1
+		ON CONFLICT (world_id, layer_id, chunk_x, chunk_y) DO UPDATE SET
+			samples_per_side = EXCLUDED.samples_per_side,
+			chunk_world_size = EXCLUDED.chunk_world_size,
+			sample_spacing = EXCLUDED.sample_spacing,
+			height_offsets = EXCLUDED.height_offsets,
+			version = EXCLUDED.version,
+			updated_by = EXCLUDED.updated_by,
+			updated_at = now()
+	`, worldID, userID, chunkX, chunkY, input.SamplesPerSide,
+		input.ChunkWorldSize, input.SampleSpacing, string(elevationsJSON), userID, chunk.Version)
+	if err != nil {
+		return Chunk{}, fmt.Errorf("mirror legacy terrain chunk into default layer: %w", err)
+	}
+	if affected, rowsErr := layerResult.RowsAffected(); rowsErr != nil {
+		return Chunk{}, fmt.Errorf("check default-layer terrain mirror: %w", rowsErr)
+	} else if affected != 1 {
+		return Chunk{}, fmt.Errorf("default terrain layer is missing for world %s", worldID)
+	}
+
 	var afterCommit func()
 	if writer != nil {
 		afterCommit, err = writer.PersistTerrainChunkUpdated(ctx, tx, userID, chunk.WorldID, chunk.ChunkX, chunk.ChunkY, chunk.Version, chunk.SamplesPerSide, chunk.ChunkWorldSize, chunk.SampleSpacing)
