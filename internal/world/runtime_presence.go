@@ -419,8 +419,6 @@ func (h *PresenceHub) publishRemoteTransient(event PresenceEvent) {
 			accepted = false
 		} else {
 			bySession[event.SessionID] = event
-			if event.Type == "presence.left" {
-			}
 		}
 	}
 	h.mu.Unlock()
