@@ -70,7 +70,7 @@ func TestWaterBodyPermissionsAndEventAtomicity(t *testing.T) {
 		t.Fatalf("owner create water body: %v", err)
 	}
 
-	if _, err := store.ListWaterBodies(ctx, strangerID, createdWorld.ID, layerID); !errors.Is(err, ErrForbidden) {
+	if _, _, err := store.ListWaterBodies(ctx, strangerID, createdWorld.ID, layerID, "", 50); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("private-world stranger list error=%v, want ErrForbidden", err)
 	}
 	if _, err := store.CreateWaterBody(ctx, strangerID, createdWorld.ID, layerID, CreateWaterBodyInput{
@@ -86,7 +86,7 @@ func TestWaterBodyPermissionsAndEventAtomicity(t *testing.T) {
 	if err := store.DeleteWaterBody(ctx, strangerID, createdWorld.ID, layerID, body.ID, 1); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("private-world stranger delete error=%v, want ErrForbidden", err)
 	}
-	ownerBodies, err := store.ListWaterBodies(ctx, ownerID, createdWorld.ID, layerID)
+	ownerBodies, _, err := store.ListWaterBodies(ctx, ownerID, createdWorld.ID, layerID, "", 50)
 	if err != nil || len(ownerBodies) != 1 || ownerBodies[0].ID != body.ID || ownerBodies[0].Version != 1 {
 		t.Fatalf("unauthorized operations changed owner water body: items=%+v err=%v", ownerBodies, err)
 	}
@@ -105,7 +105,7 @@ func TestWaterBodyPermissionsAndEventAtomicity(t *testing.T) {
 	if err := failingStore.DeleteWaterBody(ctx, ownerID, createdWorld.ID, layerID, body.ID, 1); err == nil {
 		t.Fatal("expected delete event failure")
 	}
-	ownerBodies, err = store.ListWaterBodies(ctx, ownerID, createdWorld.ID, layerID)
+	ownerBodies, _, err = store.ListWaterBodies(ctx, ownerID, createdWorld.ID, layerID, "", 50)
 	if err != nil || len(ownerBodies) != 1 || ownerBodies[0].ID != body.ID ||
 		ownerBodies[0].Version != 1 || ownerBodies[0].Name != "Owner river" {
 		t.Fatalf("water body mutation escaped failed event transaction: items=%+v err=%v", ownerBodies, err)
