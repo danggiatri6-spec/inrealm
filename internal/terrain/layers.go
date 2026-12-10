@@ -108,6 +108,34 @@ func ValidateWaterConfig(in WaterConfig) error {
 	return nil
 }
 
+// WorldElevationM converts a layer-relative terrain sample into absolute Scene elevation.
+func (layer Layer) WorldElevationM(heightOffsetM float64) (float64, error) {
+	if !finite(layer.ReferenceElevationM) || !finite(heightOffsetM) {
+		return 0, errors.New("layer reference elevation and height offset must be finite")
+	}
+	if heightOffsetM < layer.MinHeightOffsetM || heightOffsetM > layer.MaxHeightOffsetM {
+		return 0, errors.New("height offset is outside the layer's configured range")
+	}
+	elevation := layer.ReferenceElevationM + heightOffsetM
+	if !finite(elevation) {
+		return 0, errors.New("absolute terrain elevation must be finite")
+	}
+	return elevation, nil
+}
+
+// WaterDepthAtOffset derives wet/dry state from a layer-relative terrain sample
+// and that layer's absolute water-surface elevation. A zero depth is dry.
+func (layer Layer) WaterDepthAtOffset(heightOffsetM, waterSurfaceElevationM float64) (float64, error) {
+	terrainElevation, err := layer.WorldElevationM(heightOffsetM)
+	if err != nil {
+		return 0, err
+	}
+	if !finite(waterSurfaceElevationM) {
+		return 0, errors.New("water surface elevation must be finite")
+	}
+	return WaterDepth(terrainElevation, waterSurfaceElevationM), nil
+}
+
 func WaterDepth(terrainWorldElevationM, waterSurfaceElevationM float64) float64 {
 	if !finite(terrainWorldElevationM) || !finite(waterSurfaceElevationM) {
 		return 0
