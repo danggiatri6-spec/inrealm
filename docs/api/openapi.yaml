@@ -1650,6 +1650,8 @@ paths:
           description: Caller cannot edit water bodies
         "404":
           description: Layer not found
+        "409":
+          description: Layer has reached its 10,000 water body limit
   /api/v1/worlds/{worldID}/terrain/layers/{layerID}/water-bodies/{bodyID}:
     parameters:
       - in: path
