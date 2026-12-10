@@ -36,3 +36,25 @@ func TestWaterTypeValidation(t *testing.T) {
 	}
 	if err := ValidateWaterType("pond"); err == nil { t.Fatal("unknown water type must be rejected") }
 }
+
+func TestLayerRelativeElevationAndWaterDepth(t *testing.T) {
+	layer := Layer{
+		ID: "upper", WorldID: "world", ReferenceElevationM: 200,
+		MinHeightOffsetM: -30, MaxHeightOffsetM: 80,
+	}
+	elevation, err := layer.WorldElevationM(-30)
+	if err != nil || elevation != 170 {
+		t.Fatalf("WorldElevationM(-30) = %v, %v; want 170, nil", elevation, err)
+	}
+	depth, err := layer.WaterDepthAtOffset(-30, 200)
+	if err != nil || depth != 30 {
+		t.Fatalf("WaterDepthAtOffset(-30, 200) = %v, %v; want 30, nil", depth, err)
+	}
+	depth, err = layer.WaterDepthAtOffset(80, 200)
+	if err != nil || depth != 0 {
+		t.Fatalf("above-water terrain depth = %v, %v; want 0, nil", depth, err)
+	}
+	if _, err := layer.WorldElevationM(81); err == nil {
+		t.Fatal("height offset outside the layer range was accepted")
+	}
+}
