@@ -67,6 +67,18 @@ func TestDeleteTerrainLayerRuntimeSnapshotAndReplay(t *testing.T) {
 		t.Fatalf("enter runtime: %v", err)
 	}
 
+	// A second running room must receive its own durable deletion event and
+	// maintain an independent sequence/snapshot recovery boundary.
+	secondEntry, err := worldStore.EnterWorld(ctx, ownerID, createdWorld.ID, world.EnterWorldInput{
+		ScenePackageID: pkg.ID, RoomKey: "side", ProtocolVersion: 1,
+	})
+	if err != nil {
+		t.Fatalf("enter second runtime room: %v", err)
+	}
+	if secondEntry.WorldInstanceID == entry.WorldInstanceID {
+		t.Fatal("different room keys must create independent runtime instances")
+	}
+
 	store := SQLStore{DB: db, LayerEvents: world.TerrainReplication{DB: db}}
 	layer, err := store.CreateLayer(ctx, ownerID, createdWorld.ID, CreateLayerInput{
 		Name: "Recovery layer", ReferenceElevationM: 200, MinHeightOffsetM: -30, MaxHeightOffsetM: 80,
@@ -87,6 +99,18 @@ func TestDeleteTerrainLayerRuntimeSnapshotAndReplay(t *testing.T) {
 		t.Fatalf("pre-delete snapshot through sequence %d does not contain layer %s", before.ThroughSequence, layer.ID)
 	}
 
+	secondBefore, err := worldStore.CreateRuntimeSnapshot(ctx, ownerID, secondEntry.WorldInstanceID)
+	if err != nil {
+		t.Fatalf("create second-room pre-delete snapshot: %v", err)
+	}
+	var secondBeforePayload world.RuntimeSnapshotPayload
+	if err := json.Unmarshal(secondBefore.SnapshotPayload, &secondBeforePayload); err != nil {
+		t.Fatalf("decode second-room pre-delete snapshot: %v", err)
+	}
+	if !snapshotHasTerrainLayer(secondBeforePayload, layer.ID) {
+		t.Fatalf("second-room pre-delete snapshot does not contain layer %s", layer.ID)
+	}
+
 	if err := store.DeleteLayer(ctx, ownerID, createdWorld.ID, layer.ID, layer.Version); err != nil {
 		t.Fatalf("delete terrain layer: %v", err)
 	}
@@ -102,6 +126,19 @@ func TestDeleteTerrainLayerRuntimeSnapshotAndReplay(t *testing.T) {
 	if eventSequence != before.ThroughSequence+1 {
 		t.Fatalf("deletion event sequence=%d, pre-delete snapshot through=%d; want contiguous next sequence",
 			eventSequence, before.ThroughSequence)
+	}
+
+	var secondEventSequence int64
+	if err := db.QueryRowContext(ctx, `
+		SELECT sequence FROM world_instance_events
+		WHERE instance_id=$1 AND event_type='terrain.layer.deleted'
+		ORDER BY sequence DESC LIMIT 1
+	`, secondEntry.WorldInstanceID).Scan(&secondEventSequence); err != nil {
+		t.Fatalf("read second-room layer deletion event: %v", err)
+	}
+	if secondEventSequence != secondBefore.ThroughSequence+1 {
+		t.Fatalf("second-room deletion sequence=%d, snapshot through=%d",
+			secondEventSequence, secondBefore.ThroughSequence)
 	}
 	var deletion struct {
 		WorldID string `json:"world_id"`
@@ -138,6 +175,20 @@ func TestDeleteTerrainLayerRuntimeSnapshotAndReplay(t *testing.T) {
 		t.Fatalf("deletion event sequence %d was not replayed after snapshot: %+v", eventSequence, replay.Events)
 	}
 
+	secondReplay, err := worldStore.ReplayRuntimeEvents(ctx, secondEntry.SessionID, ownerID, secondBefore.ThroughSequence, 20)
+	if err != nil {
+		t.Fatalf("replay second-room events after pre-delete snapshot: %v", err)
+	}
+	secondFoundDeletion := false
+	for _, event := range secondReplay.Events {
+		if event.Sequence == secondEventSequence && event.EventType == "terrain.layer.deleted" {
+			secondFoundDeletion = true
+		}
+	}
+	if !secondFoundDeletion {
+		t.Fatalf("second-room deletion event sequence %d was not replayed: %+v", secondEventSequence, secondReplay.Events)
+	}
+
 	after, err := worldStore.CreateRuntimeSnapshot(ctx, ownerID, entry.WorldInstanceID)
 	if err != nil {
 		t.Fatalf("create post-delete runtime snapshot: %v", err)
@@ -154,6 +205,18 @@ func TestDeleteTerrainLayerRuntimeSnapshotAndReplay(t *testing.T) {
 	}
 	if len(afterPayload.TerrainLayers) == 0 {
 		t.Fatal("post-delete snapshot unexpectedly omitted all terrain layers")
+	}
+
+	secondAfter, err := worldStore.CreateRuntimeSnapshot(ctx, ownerID, secondEntry.WorldInstanceID)
+	if err != nil {
+		t.Fatalf("create second-room post-delete snapshot: %v", err)
+	}
+	var secondAfterPayload world.RuntimeSnapshotPayload
+	if err := json.Unmarshal(secondAfter.SnapshotPayload, &secondAfterPayload); err != nil {
+		t.Fatalf("decode second-room post-delete snapshot: %v", err)
+	}
+	if snapshotHasTerrainLayer(secondAfterPayload, layer.ID) {
+		t.Fatalf("second-room post-delete snapshot still contains deleted layer %s", layer.ID)
 	}
 }
 
