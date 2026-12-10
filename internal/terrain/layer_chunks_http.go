@@ -13,6 +13,7 @@ import (
 func (h Handler) registerLayerChunkRoutes(mux *http.ServeMux, auth identity.Authenticator) {
 	mux.Handle("GET /api/v1/worlds/{worldID}/terrain/layers/{layerID}/chunks/{chunkX}/{chunkY}", auth.Middleware(http.HandlerFunc(h.getLayerChunk)))
 	mux.Handle("PUT /api/v1/worlds/{worldID}/terrain/layers/{layerID}/chunks/{chunkX}/{chunkY}", auth.Middleware(http.HandlerFunc(h.putLayerChunk)))
+	h.registerWaterBodyRoutes(mux, auth)
 }
 
 func (h Handler) layerChunkStore(w http.ResponseWriter) (LayerChunkStore, bool) {
