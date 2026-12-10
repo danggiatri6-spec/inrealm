@@ -185,12 +185,17 @@ func (s SQLStore) PutChunkWithEvent(
 	// Keep the legacy Terrain endpoint and the new layer-aware model consistent.
 	// Until the Viewer/API migration is complete, legacy writes target the World's
 	// default layer (reference elevation 0 m) in the same transaction.
-	layerResult, err := tx.ExecContext(ctx, `
+	// The legacy table and layer-aware table have independent version domains.
+	// Never copy the legacy version into the layer row: a Viewer may have edited
+	// the default layer through the new API since the last legacy write.
+	var defaultLayerID string
+	var defaultLayerChunkVersion uint64
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO world_terrain_layer_chunks (
 			world_id, layer_id, chunk_x, chunk_y, samples_per_side,
 			chunk_world_size, sample_spacing, height_offsets, version, updated_by, updated_at
 		)
-		SELECT $1, l.id, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, now()
+		SELECT $1, l.id, $2, $3, $4, $5, $6, $7::jsonb, 1, $8, now()
 		FROM world_terrain_layers l
 		WHERE l.world_id = $1
 		ORDER BY l.created_at, l.id
@@ -200,18 +205,32 @@ func (s SQLStore) PutChunkWithEvent(
 			chunk_world_size = EXCLUDED.chunk_world_size,
 			sample_spacing = EXCLUDED.sample_spacing,
 			height_offsets = EXCLUDED.height_offsets,
-			version = EXCLUDED.version,
+			version = world_terrain_layer_chunks.version + 1,
 			updated_by = EXCLUDED.updated_by,
 			updated_at = now()
+		RETURNING layer_id::text, version
 	`, worldID, chunkX, chunkY, input.SamplesPerSide,
-		input.ChunkWorldSize, input.SampleSpacing, string(elevationsJSON), chunk.Version, userID)
+		input.ChunkWorldSize, input.SampleSpacing, string(elevationsJSON), userID).
+		Scan(&defaultLayerID, &defaultLayerChunkVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Chunk{}, fmt.Errorf("default terrain layer is missing for world %s", worldID)
+	}
 	if err != nil {
 		return Chunk{}, fmt.Errorf("mirror legacy terrain chunk into default layer: %w", err)
 	}
-	if affected, rowsErr := layerResult.RowsAffected(); rowsErr != nil {
-		return Chunk{}, fmt.Errorf("check default-layer terrain mirror: %w", rowsErr)
-	} else if affected != 1 {
-		return Chunk{}, fmt.Errorf("default terrain layer is missing for world %s", worldID)
+
+	// Keep layer-aware clients coherent even when a legacy SL endpoint performs
+	// the mutation. The invalidation event shares this transaction with both
+	// terrain representations and uses the layer-specific monotonic version.
+	var layerAfterCommit func()
+	if s.LayerEvents != nil {
+		layerAfterCommit, err = s.LayerEvents.PersistTerrainLayerMutation(
+			ctx, tx, userID, worldID, defaultLayerID,
+			"terrain.layer.chunk.updated", "", defaultLayerChunkVersion, chunkX, chunkY,
+		)
+		if err != nil {
+			return Chunk{}, fmt.Errorf("persist default-layer terrain invalidation event: %w", err)
+		}
 	}
 
 	var afterCommit func()
