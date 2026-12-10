@@ -365,7 +365,7 @@ func (s SQLStore) GetLatestRuntimeSnapshot(ctx context.Context, sessionID, userI
 		JOIN world_sessions ws ON ws.instance_id=snap.instance_id
 		JOIN world_instances i ON i.id=snap.instance_id
 		WHERE ws.id=$1 AND ws.user_id=$2 AND ws.status='active'
-		  AND ws.lease_expires_at>now() AND i.status='running'
+		  AND ws.lease_expires_at>now() AND ws.runtime_epoch=i.runtime_epoch AND i.status='running'
 		ORDER BY snap.through_sequence DESC
 	`, sessionID, userID)
 	if err != nil { return RuntimeSnapshot{}, fmt.Errorf("query runtime snapshots: %w", err) }
