@@ -58,6 +58,11 @@ func TestRuntimeDispatcherDoesNotReplayEventsAccumulatedWhileSleeping(t *testing
 	if joined.RuntimeEpoch != entry.RuntimeEpoch {
 		t.Fatalf("joining a running instance must not change its epoch: got %d want %d", joined.RuntimeEpoch, entry.RuntimeEpoch)
 	}
+	connectedPrincipal, err := store.ConsumeWorldSessionTicket(ctx, joined.WSTicket, joined.WorldInstanceID)
+	if err != nil { t.Fatalf("consume pre-sleep websocket ticket: %v", err) }
+	if connectedPrincipal.RuntimeEpoch != entry.RuntimeEpoch {
+		t.Fatalf("websocket principal epoch=%d want=%d", connectedPrincipal.RuntimeEpoch, entry.RuntimeEpoch)
+	}
 
 	// Accumulate an event, then sleep the instance before this node discovers it.
 	tx, err := db.BeginTx(ctx, nil)
@@ -123,6 +128,9 @@ func TestRuntimeDispatcherDoesNotReplayEventsAccumulatedWhileSleeping(t *testing
 	}
 	if _, err := store.ConsumeWorldSessionTicket(ctx, entry.WSTicket, entry.WorldInstanceID); !errors.Is(err, ErrRuntimeTicket) {
 		t.Fatalf("pre-wake ticket must be rejected after epoch change: %v", err)
+	}
+	if err := store.RenewWorldSession(ctx, connectedPrincipal); !errors.Is(err, ErrRuntimeSessionExpired) {
+		t.Fatalf("pre-wake connected session heartbeat must be rejected: %v", err)
 	}
 	if _, err := store.ResumeWorldSession(ctx, entry.SessionID, userID); !errors.Is(err, ErrRuntimeAccess) {
 		t.Fatalf("pre-wake session must not resume after epoch change: %v", err)
