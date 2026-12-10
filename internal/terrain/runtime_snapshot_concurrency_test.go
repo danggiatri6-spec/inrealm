@@ -264,9 +264,10 @@ func TestTerrainWritesAndRuntimeSnapshotsRemainSequenceConsistent(t *testing.T) 
 	if snapshotLayer.ReferenceElevationM != 200 || uint64(snapshotLayer.Version) != upperLayer.Version {
 		t.Fatalf("unexpected upper layer metadata in snapshot: %+v", snapshotLayer)
 	}
-	if len(snapshotLayer.Chunks) != 1 || uint64(snapshotLayer.Chunks[0].Version) != upperChunk.Version ||
-		string(snapshotLayer.Chunks[0].HeightOffsets) != "[10, 10, 20, 20]" {
-		t.Fatalf("upper layer chunk missing or incorrect in snapshot: %+v", snapshotLayer.Chunks)
+	if len(snapshotLayer.Chunks) != 1 ||
+		snapshotLayer.Chunks[0].Version != int64(upperChunk.Version+writes) ||
+		string(snapshotLayer.Chunks[0].HeightOffsets) != "[40, 40, 40, 40]" {
+		t.Fatalf("upper layer chunk missing or incorrect in final snapshot: %+v", snapshotLayer.Chunks)
 	}
 	if snapshotLayer.WaterConfig.SurfaceElevationM != 205 ||
 		uint64(snapshotLayer.WaterConfig.WaterConfigVersion) != waterConfig.WaterConfigVersion {
