@@ -103,6 +103,7 @@ Durable events are written in the same PostgreSQL transaction as each mutation:
 - `terrain.layer.water_body.created`
 - `terrain.layer.water_body.updated`
 - `terrain.layer.water_body.deleted`
+- `terrain.layer.deleted`
 
 Events carry World ID, layer ID, resource identity, and the new resource
 version. Chunk samples and geometry are fetched through authenticated APIs;
@@ -110,6 +111,14 @@ events are invalidation/refresh hints, not unbounded payload replication.
 Clients discard stale cache entries and ignore events older than the cached
 resource version. A missed event is recoverable by fetching the current
 versioned resource.
+
+Terrain Layer mutations are persisted for both running and sleeping runtime
+instances. Only running instances receive an immediate WebSocket notification;
+a sleeping instance keeps the durable event in its existing sequence and
+replays it after wake/re-entry. Event retention must not prune beyond the last
+checksum-valid snapshot, the minimum unexpired session acknowledgement, and
+the minimum registered dispatcher cursor. This ensures a deletion made while
+a room sleeps cannot be resurrected by its pre-sleep snapshot.
 
 ## Current implementation status
 
