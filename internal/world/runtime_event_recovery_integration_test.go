@@ -258,6 +258,11 @@ func TestSQLStoreRuntimeEventAckAndReplay(t *testing.T) {
 		t.Fatalf("retention diagnostics must reject unsupported snapshot format: got=%d want=%d",
 			formatWatermark.LatestSnapshotSequence, loadedSnapshot.ThroughSequence)
 	}
+	_, formatSafeThrough, err := store.PruneRuntimeEvents(ctx, entry.WorldInstanceID)
+	if err != nil || formatSafeThrough != loadedSnapshot.ThroughSequence {
+		t.Fatalf("destructive retention must use older compatible snapshot: safe=%d want=%d err=%v",
+			formatSafeThrough, loadedSnapshot.ThroughSequence, err)
+	}
 	if _, err := db.ExecContext(ctx, `UPDATE world_instance_snapshots
 		SET snapshot_format_version=$2 WHERE id=$1`, snapshot.ID, snapshot.SnapshotFormatVersion); err != nil {
 		t.Fatalf("restore newest runtime snapshot format version: %v", err)
