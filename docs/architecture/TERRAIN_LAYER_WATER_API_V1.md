@@ -141,7 +141,9 @@ contract above:
 - Implemented in Go: River/Lake/Ocean Water Body list/create/update/delete.
   Rivers accept LineString/MultiLineString geometry; lakes and oceans accept
   Polygon/MultiPolygon geometry. Coordinates are finite, bounded, 2D Scene-local
-  XY values; polygon rings must be closed.
+  XY values. Polygon rings must be closed, non-zero-area and non-self-intersecting;
+  holes and MultiPolygon components must satisfy non-overlap topology rules.
+  Water Body listing uses UUID keyset pagination with a 4 MiB page geometry cap.
 - Implemented in migrations: one default water-surface row for every existing
   and newly created Terrain Layer.
 - Implemented transactionally with durable runtime invalidation events:
