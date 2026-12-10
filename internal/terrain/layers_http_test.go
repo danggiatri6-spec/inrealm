@@ -34,7 +34,7 @@ type fakeLayerStore struct {
 	putWaterErr error
 }
 
-func (f *fakeLayerStore) ListLayers(_ context.Context, userID, worldID string) ([]Layer, error) {
+func (f *fakeLayerStore) GetTerrainManifest(_ context.Context, userID, worldID string) (TerrainManifest, error) {\n\tf.manifestUserID = userID\n\treturn f.manifest, f.manifestErr\n}\nfunc (f *fakeLayerStore) ListLayers(_ context.Context, userID, worldID string) ([]Layer, error) {
 	f.createUserID = userID
 	return f.layers, f.listErr
 }
@@ -154,4 +154,35 @@ func TestUpdateTerrainLayerReturnsConflictWhenRangeWouldExcludeSamples(t *testin
 	req:=httptest.NewRequest(http.MethodPatch,"/api/v1/worlds/"+testWorldID+"/terrain/layers/"+testWorldID,strings.NewReader(body))
 	rec:=httptest.NewRecorder();layerTestHandler(store).ServeHTTP(rec,req)
 	if rec.Code!=http.StatusConflict{t.Fatalf("expected 409, got %d: %s",rec.Code,rec.Body.String())}
+}
+
+func TestGetTerrainManifestUsesAuthenticatedUserAndNoStore(t *testing.T) {
+	store := &fakeLayerStore{fakeStore: &fakeStore{}, manifest: TerrainManifest{
+		WorldID: testWorldID,
+		Layers: []TerrainLayerManifest{{
+			Layer: Layer{ID: testWorldID, WorldID: testWorldID, Name: "Ground", Version: 4},
+			WaterConfig: WaterConfig{WorldID: testWorldID, LayerID: testWorldID, SurfaceElevationM: 200, WaterConfigVersion: 3},
+			Chunks: []TerrainChunkManifest{{ChunkX: -1, ChunkY: 2, Version: 9}},
+			WaterBodies: []TerrainWaterBodyManifest{{ID: testWorldID, Type: WaterLake, Name: "Lake", Version: 5}},
+		}},
+	}}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/worlds/"+testWorldID+"/terrain/manifest", nil)
+	rec := httptest.NewRecorder()
+	layerTestHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK { t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String()) }
+	if store.manifestUserID != testUserID { t.Fatalf("manifest used principal %q", store.manifestUserID) }
+	if rec.Header().Get("Cache-Control") != "private, no-store" { t.Fatal("manifest must not be shared-cacheable") }
+	if !strings.Contains(rec.Body.String(), "\"water_config_version\":3") ||
+		!strings.Contains(rec.Body.String(), "\"chunk_x\":-1") ||
+		!strings.Contains(rec.Body.String(), "\"water_type\":\"lake\"") {
+		t.Fatalf("manifest response omitted version metadata: %s", rec.Body.String())
+	}
+}
+
+func TestGetTerrainManifestRejectsOversizedSnapshot(t *testing.T) {
+	store := &fakeLayerStore{fakeStore: &fakeStore{}, manifestErr: ErrTerrainManifestTooLarge}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/worlds/"+testWorldID+"/terrain/manifest", nil)
+	rec := httptest.NewRecorder()
+	layerTestHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge { t.Fatalf("expected 413, got %d: %s", rec.Code, rec.Body.String()) }
 }
