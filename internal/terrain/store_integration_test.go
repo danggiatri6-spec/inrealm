@@ -129,6 +129,19 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 	if upperChunk.Version != 1 || upperChunk.HeightOffsets[2] != 20 {
 		t.Fatalf("unexpected upper layer chunk: %+v", upperChunk)
 	}
+
+	updatedUpper, err := store.UpdateLayer(ctx, ownerID, created.ID, upper.ID, UpdateLayerInput{
+		ExpectedVersion:1, Name:"Upper Revised", ReferenceElevationM:210,
+		MinHeightOffsetM:-40, MaxHeightOffsetM:90,
+	})
+	if err != nil { t.Fatalf("update terrain layer configuration: %v",err) }
+	if updatedUpper.Version!=2 || updatedUpper.ReferenceElevationM!=210 { t.Fatalf("unexpected updated layer: %+v",updatedUpper) }
+	if _,err:=store.UpdateLayer(ctx,ownerID,created.ID,upper.ID,UpdateLayerInput{
+		ExpectedVersion:2,Name:"Upper Narrow",ReferenceElevationM:210,MinHeightOffsetM:-40,MaxHeightOffsetM:15,
+	});err!=ErrLayerRangeConflict { t.Fatalf("range-conflicting layer update error=%v, want ErrLayerRangeConflict",err) }
+	if _,err:=store.UpdateLayer(ctx,ownerID,created.ID,upper.ID,UpdateLayerInput{
+		ExpectedVersion:1,Name:"Stale",ReferenceElevationM:200,MinHeightOffsetM:-30,MaxHeightOffsetM:80,
+	});err!=ErrVersionConflict { t.Fatalf("stale layer update error=%v, want ErrVersionConflict",err) }
 	upperRead, err := store.GetLayerChunk(ctx, editorID, created.ID, upper.ID, -1, 2)
 	if err != nil { t.Fatalf("read upper layer chunk as editor: %v", err) }
 	if upperRead.HeightOffsets[2] != 20 { t.Fatalf("upper layer offset was not persisted: %+v", upperRead) }
