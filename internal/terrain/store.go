@@ -12,6 +12,7 @@ var (
 	ErrNotFound  = errors.New("terrain chunk not found")
 	ErrForbidden = errors.New("terrain chunk access denied")
 	ErrVersionConflict = errors.New("terrain chunk version conflict")
+	ErrLegacyLayerConflict = errors.New("legacy terrain write conflicts with a newer layer-aware edit")
 )
 
 type SQLStore struct {
@@ -193,9 +194,9 @@ func (s SQLStore) PutChunkWithEvent(
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO world_terrain_layer_chunks (
 			world_id, layer_id, chunk_x, chunk_y, samples_per_side,
-			chunk_world_size, sample_spacing, height_offsets, version, updated_by, updated_at
+			chunk_world_size, sample_spacing, height_offsets, version, legacy_source_version, updated_by, updated_at
 		)
-		SELECT $1, l.id, $2, $3, $4, $5, $6, $7::jsonb, 1, $8, now()
+		SELECT $1, l.id, $2, $3, $4, $5, $6, $7::jsonb, 1, $8, $9, now()
 		FROM world_terrain_layers l
 		WHERE l.world_id = $1
 		ORDER BY l.created_at, l.id
@@ -206,14 +207,30 @@ func (s SQLStore) PutChunkWithEvent(
 			sample_spacing = EXCLUDED.sample_spacing,
 			height_offsets = EXCLUDED.height_offsets,
 			version = world_terrain_layer_chunks.version + 1,
+			legacy_source_version = EXCLUDED.legacy_source_version,
 			updated_by = EXCLUDED.updated_by,
 			updated_at = now()
+		WHERE world_terrain_layer_chunks.legacy_source_version = world_terrain_layer_chunks.version
 		RETURNING layer_id::text, version
 	`, worldID, chunkX, chunkY, input.SamplesPerSide,
-		input.ChunkWorldSize, input.SampleSpacing, string(elevationsJSON), userID).
+		input.ChunkWorldSize, input.SampleSpacing, string(elevationsJSON), chunk.Version, userID).
 		Scan(&defaultLayerID, &defaultLayerChunkVersion)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Chunk{}, fmt.Errorf("default terrain layer is missing for world %s", worldID)
+		var layerExists bool
+		if checkErr := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM world_terrain_layers
+				WHERE world_id = $1
+				ORDER BY created_at, id
+				LIMIT 1
+			)
+		`, worldID).Scan(&layerExists); checkErr != nil {
+			return Chunk{}, fmt.Errorf("check default terrain layer after bridge conflict: %w", checkErr)
+		}
+		if !layerExists {
+			return Chunk{}, fmt.Errorf("default terrain layer is missing for world %s", worldID)
+		}
+		return Chunk{}, ErrLegacyLayerConflict
 	}
 	if err != nil {
 		return Chunk{}, fmt.Errorf("mirror legacy terrain chunk into default layer: %w", err)
