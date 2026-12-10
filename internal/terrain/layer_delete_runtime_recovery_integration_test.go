@@ -175,6 +175,26 @@ func TestDeleteTerrainLayerRuntimeSnapshotAndReplay(t *testing.T) {
 		t.Fatalf("sleeping-room deletion sequence=%d, snapshot through=%d",
 			sleepingEventSequence, sleepingBefore.ThroughSequence)
 	}
+	// Retention may prune only through the last valid snapshot. The deletion
+	// tombstone is newer than that snapshot and must survive until replay.
+	_, safeThrough, err := worldStore.PruneRuntimeEvents(ctx, sleepingEntry.WorldInstanceID)
+	if err != nil {
+		t.Fatalf("prune sleeping-room runtime events: %v", err)
+	}
+	if safeThrough >= sleepingEventSequence {
+		t.Fatalf("retention advanced through %d and would remove sleeping deletion event %d",
+			safeThrough, sleepingEventSequence)
+	}
+	var retainedDeletionCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM world_instance_events
+		WHERE instance_id=$1 AND sequence=$2 AND event_type='terrain.layer.deleted'
+	`, sleepingEntry.WorldInstanceID, sleepingEventSequence).Scan(&retainedDeletionCount); err != nil {
+		t.Fatalf("verify sleeping deletion event retention: %v", err)
+	}
+	if retainedDeletionCount != 1 {
+		t.Fatalf("sleeping deletion event was not retained; count=%d", retainedDeletionCount)
+	}
 	if _, err := db.ExecContext(ctx, "UPDATE world_instances SET status='running' WHERE id=$1", sleepingEntry.WorldInstanceID); err != nil {
 		t.Fatalf("wake runtime instance: %v", err)
 	}
