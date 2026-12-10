@@ -20,6 +20,12 @@ func (failingChunkEventWriter) PersistTerrainChunkUpdated(context.Context, *sql.
 	return nil, errors.New("simulated event persistence failure")
 }
 
+type failingLayerEventWriter struct{}
+
+func (failingLayerEventWriter) PersistTerrainLayerMutation(context.Context, *sql.Tx, string, string, string, string, string, uint64, int32, int32) (func(), error) {
+	return nil, errors.New("simulated layer event persistence failure")
+}
+
 func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
@@ -193,6 +199,19 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 	}
 	if _, err := store.PutWaterConfig(ctx, ownerID, created.ID, upper.ID, 0, 220); err != ErrVersionConflict {
 		t.Fatalf("zero-version water config insert over existing row error = %v, want ErrVersionConflict", err)
+	}
+	// Water configuration and its durable invalidation event must commit atomically.
+	// A failed event write must roll back the configuration version and value.
+	failingEventStore := SQLStore{DB: db, LayerEvents: failingLayerEventWriter{}}
+	if _, err := failingEventStore.PutWaterConfig(ctx, ownerID, created.ID, upper.ID, 1, 213); err == nil {
+		t.Fatal("expected simulated layer event persistence failure")
+	}
+	waterAfterRollback, err := store.GetWaterConfig(ctx, ownerID, created.ID, upper.ID)
+	if err != nil {
+		t.Fatalf("read water config after event rollback: %v", err)
+	}
+	if waterAfterRollback.WaterConfigVersion != 1 || waterAfterRollback.SurfaceElevationM != 0 {
+		t.Fatalf("water config changed despite event transaction rollback: %+v", waterAfterRollback)
 	}
 	updatedWater, err := store.PutWaterConfig(ctx, editorID, created.ID, upper.ID, 1, 215)
 	if err != nil { t.Fatalf("update layer water config: %v", err) }
