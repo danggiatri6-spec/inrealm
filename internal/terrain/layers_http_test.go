@@ -38,8 +38,8 @@ type fakeLayerStore struct {
 }
 
 func (f *fakeLayerStore) GetTerrainManifest(_ context.Context, userID, worldID string) (TerrainManifest, error) {
-\tf.manifestUserID = userID
-\treturn f.manifest, f.manifestErr
+	f.manifestUserID = userID
+	return f.manifest, f.manifestErr
 }
 func (f *fakeLayerStore) ListLayers(_ context.Context, userID, worldID string) ([]Layer, error) {
 	f.createUserID = userID
