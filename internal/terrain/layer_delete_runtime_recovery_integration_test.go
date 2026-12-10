@@ -134,6 +134,33 @@ func TestDeleteTerrainLayerRuntimeSnapshotAndReplay(t *testing.T) {
 		t.Fatalf("put runtime instance to sleep: %v", err)
 	}
 
+	// Legacy terrain writes mirror into the default layer. They must also
+	// advance the sleeping instance's durable event sequence, even though no
+	// live socket notification is sent until the instance wakes.
+	legacyStore := SQLStore{DB: db}
+	legacyChunk, err := legacyStore.PutChunkWithEvent(ctx, ownerID, createdWorld.ID, 0, 0, PutChunkInput{
+		ExpectedVersion: 0, SamplesPerSide: 2, ChunkWorldSize: 16, SampleSpacing: 16,
+		Elevations: []float64{0, 1, 2, 3},
+	}, world.TerrainReplication{DB: db})
+	if err != nil {
+		t.Fatalf("write legacy terrain chunk while instance sleeps: %v", err)
+	}
+	var sleepingChunkEventSequence int64
+	if err := db.QueryRowContext(ctx, `
+		SELECT sequence FROM world_instance_events
+		WHERE instance_id=$1 AND event_type='terrain.chunk.updated'
+		ORDER BY sequence DESC LIMIT 1
+	`, sleepingEntry.WorldInstanceID).Scan(&sleepingChunkEventSequence); err != nil {
+		t.Fatalf("read sleeping legacy terrain event: %v", err)
+	}
+	if sleepingChunkEventSequence != sleepingBefore.ThroughSequence+1 {
+		t.Fatalf("sleeping legacy terrain event sequence=%d, snapshot through=%d",
+			sleepingChunkEventSequence, sleepingBefore.ThroughSequence)
+	}
+	if legacyChunk.Version != 1 {
+		t.Fatalf("legacy terrain chunk version=%d, want 1", legacyChunk.Version)
+	}
+
 	if err := store.DeleteLayer(ctx, ownerID, createdWorld.ID, layer.ID, layer.Version); err != nil {
 		t.Fatalf("delete terrain layer: %v", err)
 	}
