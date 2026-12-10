@@ -62,12 +62,12 @@ func TestTerrainManifestSnapshotAndPermissions(t *testing.T) {
 	})
 	if err != nil { t.Fatalf("create water body: %v", err) }
 
-	batch, err := store.GetLayerChunks(ctx, ownerID, created.ID, layer.ID, -4, 4, 0, 6)
+	batch, err := store.GetLayerChunks(ctx, ownerID, created.ID, layer.ID, -3, 4, 0, 6)
 	if err != nil { t.Fatalf("read terrain chunk batch: %v", err) }
 	if len(batch) != 1 || batch[0].Version != chunk.Version || batch[0].HeightOffsets[3] != 3 {
 		t.Fatalf("unexpected batch terrain chunk result: %+v", batch)
 	}
-	if _, err := store.GetLayerChunks(ctx, strangerID, created.ID, layer.ID, -4, 4, 0, 6); !errors.Is(err, ErrForbidden) {
+	if _, err := store.GetLayerChunks(ctx, strangerID, created.ID, layer.ID, -3, 4, 0, 6); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("private-world stranger batch read error=%v, want ErrForbidden", err)
 	}
 	manifest, err := store.GetTerrainManifest(ctx, ownerID, created.ID)
