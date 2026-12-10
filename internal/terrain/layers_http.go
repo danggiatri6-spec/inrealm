@@ -27,6 +27,7 @@ func (h Handler) registerLayerRoutes(mux *http.ServeMux, auth identity.Authentic
 	mux.Handle("POST /api/v1/worlds/{worldID}/terrain/layers", auth.Middleware(http.HandlerFunc(h.createLayer)))
 	mux.Handle("GET /api/v1/worlds/{worldID}/terrain/layers/{layerID}/water", auth.Middleware(http.HandlerFunc(h.getWaterConfig)))
 	mux.Handle("PUT /api/v1/worlds/{worldID}/terrain/layers/{layerID}/water", auth.Middleware(http.HandlerFunc(h.putWaterConfig)))
+	h.registerLayerChunkRoutes(mux, auth)
 }
 
 func (h Handler) layerStore(w http.ResponseWriter) (LayerStore, bool) {
