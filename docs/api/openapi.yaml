@@ -1401,6 +1401,31 @@ paths:
           description: Layer not found
         "409":
           description: Version conflict or new height range excludes existing samples
+    delete:
+      summary: Delete a non-default terrain layer and its layer-owned data
+      description: The default terrain layer cannot be deleted. expected_version must match the current layer version. Deletion cascades to layer chunks, water configuration and water bodies, and writes a terrain.layer.deleted runtime event atomically so connected clients can invalidate cached resources.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeleteTerrainLayer"
+      responses:
+        "204":
+          description: Layer and dependent data deleted; deletion event committed
+        "400":
+          description: Invalid expected version
+        "401":
+          description: Authentication required
+        "403":
+          description: Caller cannot delete terrain layers
+        "404":
+          description: Layer not found
+        "409":
+          description: Default layer deletion is forbidden or layer version conflicts
   /api/v1/worlds/{worldID}/terrain/layers/{layerID}/chunks/{chunkX}/{chunkY}:
     parameters:
       - in: path
@@ -1916,6 +1941,16 @@ components:
         max_height_offset_m:
           type: number
           description: Maximum permitted terrain sample offset relative to reference_elevation_m.
+    DeleteTerrainLayer:
+      type: object
+      additionalProperties: false
+      required:
+        - expected_version
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
     UpdateTerrainLayer:
       allOf:
         - $ref: "#/components/schemas/CreateTerrainLayer"
