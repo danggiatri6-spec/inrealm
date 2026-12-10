@@ -198,6 +198,23 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 		t.Fatalf("terrain version = %d, want 1", terrainVersion)
 	}
 
+	// Legacy Terrain HTTP writes must be mirrored transactionally into the
+	// new default-layer representation until layer-aware endpoints are enabled.
+	var mirroredCount int
+	var mirroredHeightOffsets string
+	if err := db.QueryRowContext(ctx, `
+		SELECT count(*), (array_agg(c.height_offsets::text))[1]
+		FROM world_terrain_layer_chunks c
+		JOIN world_terrain_layers l ON l.world_id = c.world_id AND l.id = c.layer_id
+		WHERE c.world_id = $1 AND c.chunk_x = -3 AND c.chunk_y = 4
+		  AND l.reference_elevation_m = 0
+	`, w.ID).Scan(&mirroredCount, &mirroredHeightOffsets); err != nil {
+		t.Fatalf("read default-layer terrain mirror: %v", err)
+	}
+	if mirroredCount != 1 || mirroredHeightOffsets != "[-12,-12,-8,-8]" {
+		t.Fatalf("legacy terrain was not mirrored into the default layer: count=%d offsets=%s", mirroredCount, mirroredHeightOffsets)
+	}
+
 	var eventCount int
 	var payload string
 	if err := db.QueryRowContext(ctx, `SELECT count(*), (array_agg(payload::text))[1]
