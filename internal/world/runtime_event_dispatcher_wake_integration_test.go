@@ -23,7 +23,7 @@ func TestRuntimeDispatcherDoesNotReplayEventsAccumulatedWhileSleeping(t *testing
 	defer db.Close()
 	if err := platform.Migrate(ctx, db); err != nil { t.Fatalf("migrate: %v", err) }
 
-	suffix := time.Now().UTC().Format("20060102150405")
+	suffix := time.Now().UTC().Format("20060102150405000000000")
 	var userID string
 	if err := db.QueryRowContext(ctx,
 		"INSERT INTO users(email,display_name) VALUES($1,$2) RETURNING id::text",
