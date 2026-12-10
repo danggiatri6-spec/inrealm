@@ -2,10 +2,7 @@ package world
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -79,20 +76,44 @@ func TestRuntimeEventDispatcherNodesConsumeIndependently(t *testing.T) {
 	}
 	if err := tx.Commit(); err != nil { t.Fatalf("commit durable event: %v", err) }
 
-	newSocket := func(ticket string) (*httptest.Server, *httpConn) {
-		// This helper is replaced below by the concrete websocket connection
-		// type to keep both node hubs completely independent.
-		return nil, nil
+	connA, err := db.Conn(ctx)
+	if err != nil { t.Fatalf("acquire node A dispatcher connection: %v", err) }
+	defer connA.Close()
+	connB, err := db.Conn(ctx)
+	if err != nil { t.Fatalf("acquire node B dispatcher connection: %v", err) }
+	defer connB.Close()
+
+	dispatcherA := RuntimeEventDispatcher{DB: db, Hub: NewPresenceHub(), NodeID: nodeA, BatchSize: 32}
+	dispatcherB := RuntimeEventDispatcher{DB: db, Hub: NewPresenceHub(), NodeID: nodeB, BatchSize: 32}
+	if err := dispatcherA.dispatchBatch(ctx, connA); err != nil {
+		t.Fatalf("dispatch node A batch: %v", err)
 	}
-	_ = newSocket
-	_ = sql.ErrNoRows
-	_ = http.MethodGet
-	_ = http.NewServeMux
-	_ = httptest.NewServer
-	_ = strings.TrimPrefix
-	_ = readPresence
-	_ = testTicketStore
-	_ = NewPresenceHub
-	_ = RuntimeHandler
-	_ = RuntimeEventDispatcher
+	var cursorA, cursorB int64
+	if err := db.QueryRowContext(ctx, `SELECT last_sequence FROM world_runtime_dispatch_cursors WHERE node_id=$1 AND instance_id=$2`, nodeA, entry.WorldInstanceID).Scan(&cursorA); err != nil {
+		t.Fatalf("read node A cursor after first dispatch: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT last_sequence FROM world_runtime_dispatch_cursors WHERE node_id=$1 AND instance_id=$2`, nodeB, entry.WorldInstanceID).Scan(&cursorB); err != nil {
+		t.Fatalf("read node B cursor before its dispatch: %v", err)
+	}
+	if cursorA != sequence || cursorB != 0 {
+		t.Fatalf("node A advanced a shared cursor: nodeA=%d nodeB=%d want %d and 0", cursorA, cursorB, sequence)
+	}
+
+	if err := dispatcherB.dispatchBatch(ctx, connB); err != nil {
+		t.Fatalf("dispatch node B batch: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT last_sequence FROM world_runtime_dispatch_cursors WHERE node_id=$1 AND instance_id=$2`, nodeA, entry.WorldInstanceID).Scan(&cursorA); err != nil {
+		t.Fatalf("read node A cursor after node B dispatch: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT last_sequence FROM world_runtime_dispatch_cursors WHERE node_id=$1 AND instance_id=$2`, nodeB, entry.WorldInstanceID).Scan(&cursorB); err != nil {
+		t.Fatalf("read node B cursor after dispatch: %v", err)
+	}
+	if cursorA != sequence || cursorB != sequence {
+		t.Fatalf("both nodes did not independently consume the durable event: nodeA=%d nodeB=%d want %d", cursorA, cursorB, sequence)
+	}
+	var eventCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM world_instance_events WHERE instance_id=$1 AND sequence=$2`, entry.WorldInstanceID, sequence).Scan(&eventCount); err != nil {
+		t.Fatalf("verify durable event remains available: %v", err)
+	}
+	if eventCount != 1 { t.Fatalf("durable event count=%d, want 1", eventCount) }
 }
