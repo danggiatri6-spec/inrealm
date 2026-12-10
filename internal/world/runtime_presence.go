@@ -48,6 +48,7 @@ type PresencePrincipal struct {
 	WorldInstanceID string
 	SessionID string
 	UserID string
+	RuntimeEpoch int64
 }
 
 type RuntimeStore interface {
@@ -118,24 +119,34 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 				THEN NULL ELSE world_instances.runtime_lease_expires_at END
 		RETURNING id::text, runtime_epoch`, worldID, in.ScenePackageID, in.RoomKey).Scan(&instanceID, &epoch)
 	if err != nil { return EnterWorldResult{}, fmt.Errorf("resolve world instance: %w", err) }
+	// A new runtime generation invalidates old live sessions and unconsumed tickets.
+	// Durable instance state and event history are intentionally preserved.
+	if _, err := tx.ExecContext(ctx, `UPDATE world_sessions SET status='revoked', last_seen_at=now()
+		WHERE instance_id=$1 AND runtime_epoch<>$2 AND status IN ('active','suspended')`, instanceID, epoch); err != nil {
+		return EnterWorldResult{}, fmt.Errorf("revoke stale runtime sessions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE world_session_tickets SET revoked_at=now()
+		WHERE instance_id=$1 AND runtime_epoch<>$2 AND consumed_at IS NULL AND revoked_at IS NULL`, instanceID, epoch); err != nil {
+		return EnterWorldResult{}, fmt.Errorf("revoke stale runtime tickets: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO world_instance_audio_state(instance_id) VALUES($1) ON CONFLICT (instance_id) DO NOTHING`, instanceID); err != nil { return EnterWorldResult{}, fmt.Errorf("initialize room audio state: %w", err) }
 
 	var result EnterWorldResult
 	var sessionID string
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO world_sessions(world_id, instance_id, user_id, status, lease_expires_at, protocol_version, client_build)
-		VALUES($1, $2, $3, 'active', now() + interval '90 seconds', $4, $5)
+		INSERT INTO world_sessions(world_id, instance_id, user_id, runtime_epoch, status, lease_expires_at, protocol_version, client_build)
+		VALUES($1, $2, $3, $4, 'active', now() + interval '90 seconds', $5, $6)
 		ON CONFLICT(instance_id, user_id) WHERE status IN ('active', 'suspended')
 		DO UPDATE SET status = 'active', last_seen_at = now(),
-			lease_expires_at = now() + interval '90 seconds',
+			lease_expires_at = now() + interval '90 seconds', runtime_epoch = EXCLUDED.runtime_epoch,
 			protocol_version = EXCLUDED.protocol_version, client_build = EXCLUDED.client_build
-		RETURNING id::text, last_ack_server_sequence`, worldID, instanceID, userID, in.ProtocolVersion, in.ClientBuild).Scan(&sessionID, &result.LastAckServerSequence)
+		RETURNING id::text, last_ack_server_sequence`, worldID, instanceID, userID, epoch, in.ProtocolVersion, in.ClientBuild).Scan(&sessionID, &result.LastAckServerSequence)
 	if err != nil { return EnterWorldResult{}, fmt.Errorf("create world session: %w", err) }
 
 	expiresAt := time.Now().UTC().Add(30 * time.Second)
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO world_session_tickets(token_hash, session_id, user_id, world_id, instance_id, protocol_version, expires_at)
-		VALUES($1, $2, $3, $4, $5, $6, $7)`, hash[:], sessionID, userID, worldID, instanceID, in.ProtocolVersion, expiresAt); err != nil {
+		INSERT INTO world_session_tickets(token_hash, session_id, user_id, world_id, instance_id, runtime_epoch, protocol_version, expires_at)
+		VALUES($1, $2, $3, $4, $5, $6, $7, $8)`, hash[:], sessionID, userID, worldID, instanceID, epoch, in.ProtocolVersion, expiresAt); err != nil {
 		return EnterWorldResult{}, fmt.Errorf("create websocket ticket: %w", err)
 	}
 	if err := tx.Commit(); err != nil { return EnterWorldResult{}, fmt.Errorf("commit world enter: %w", err) }
@@ -174,11 +185,13 @@ func (s SQLStore) LeaveWorldSession(ctx context.Context, sessionID, userID strin
 
 func (s SQLStore) RenewWorldSession(ctx context.Context, principal PresencePrincipal) error {
 	if err := s.checkRuntimeSessionAccess(ctx, principal.SessionID, principal.UserID); err != nil { return ErrRuntimeAccess }
-	result, err := s.DB.ExecContext(ctx, `UPDATE world_sessions
+	result, err := s.DB.ExecContext(ctx, `UPDATE world_sessions s
 		SET last_seen_at = now(), lease_expires_at = now() + interval '90 seconds'
-		WHERE id = $1 AND instance_id = $2 AND user_id = $3
-		  AND status = 'active' AND lease_expires_at > now()`,
-		principal.SessionID, principal.WorldInstanceID, principal.UserID)
+		FROM world_instances i
+		WHERE s.id = $1 AND s.instance_id = $2 AND s.user_id = $3
+		  AND s.runtime_epoch = $4 AND s.runtime_epoch = i.runtime_epoch AND i.id = s.instance_id
+		  AND i.status = 'running' AND s.status = 'active' AND s.lease_expires_at > now()`,
+		principal.SessionID, principal.WorldInstanceID, principal.UserID, principal.RuntimeEpoch)
 	if err != nil { return fmt.Errorf("renew world session: %w", err) }
 	count, err := result.RowsAffected()
 	if err != nil { return fmt.Errorf("read renewed world session count: %w", err) }
@@ -196,19 +209,22 @@ func (s SQLStore) ConsumeWorldSessionTicket(ctx context.Context, token, expected
 	err = tx.QueryRowContext(ctx, `
 		UPDATE world_session_tickets t
 		SET consumed_at = now()
-		FROM world_sessions s
+		FROM world_sessions s, world_instances i
 		WHERE t.token_hash = $1 AND t.instance_id = $2 AND t.consumed_at IS NULL AND t.revoked_at IS NULL
 		  AND t.expires_at > now() AND s.id = t.session_id AND s.status = 'active'
-		  AND s.lease_expires_at > now()
-		RETURNING t.instance_id::text, t.session_id::text, t.user_id::text`, hash[:], expectedInstanceID).Scan(
-		&p.WorldInstanceID, &p.SessionID, &p.UserID)
+		  AND s.lease_expires_at > now() AND i.id=t.instance_id AND i.status='running'
+		  AND t.runtime_epoch=i.runtime_epoch AND s.runtime_epoch=i.runtime_epoch
+		RETURNING t.instance_id::text, t.session_id::text, t.user_id::text, i.runtime_epoch`, hash[:], expectedInstanceID).Scan(
+		&p.WorldInstanceID, &p.SessionID, &p.UserID, &p.RuntimeEpoch)
 	if errors.Is(err, sql.ErrNoRows) { return PresencePrincipal{}, ErrRuntimeTicket }
 	if err != nil { return PresencePrincipal{}, fmt.Errorf("consume websocket ticket: %w", err) }
-	renewed, err := tx.ExecContext(ctx, `UPDATE world_sessions SET last_seen_at = now(),
+	renewed, err := tx.ExecContext(ctx, `UPDATE world_sessions s SET last_seen_at = now(),
 		lease_expires_at = now() + interval '90 seconds'
-		WHERE id = $1 AND instance_id = $2 AND user_id = $3
-		  AND status = 'active' AND lease_expires_at > now()`,
-		p.SessionID, p.WorldInstanceID, p.UserID)
+		FROM world_instances i
+		WHERE s.id = $1 AND s.instance_id = $2 AND s.user_id = $3
+		  AND s.runtime_epoch = $4 AND s.runtime_epoch = i.runtime_epoch AND i.id = s.instance_id
+		  AND i.status = 'running' AND s.status = 'active' AND s.lease_expires_at > now()`,
+		p.SessionID, p.WorldInstanceID, p.UserID, p.RuntimeEpoch)
 	if err != nil { return PresencePrincipal{}, fmt.Errorf("renew world session: %w", err) }
 	if count, err := renewed.RowsAffected(); err != nil { return PresencePrincipal{}, err } else if count != 1 { return PresencePrincipal{}, ErrRuntimeTicket }
 	if err := tx.Commit(); err != nil { return PresencePrincipal{}, err }
