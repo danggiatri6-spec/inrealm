@@ -111,7 +111,14 @@ func (s SQLStore) PutLayerChunk(ctx context.Context,userID,worldID,layerID strin
 	// The height offsets are already the validated request values. Keep the response
 	// independent from PostgreSQL's JSONB whitespace serialization.
 	chunk.HeightOffsets=append([]float64(nil),input.HeightOffsets...)
-	if err:=tx.Commit();err!=nil{return LayerChunk{},fmt.Errorf("commit layer terrain chunk: %w",err)}
+	var afterCommit func()
+	if s.LayerEvents != nil {
+		afterCommit, err = s.LayerEvents.PersistTerrainLayerMutation(ctx, tx, userID, worldID, layerID,
+			"terrain.layer.chunk.updated", "", chunk.Version, chunkX, chunkY)
+		if err != nil { return LayerChunk{}, fmt.Errorf("persist layer terrain invalidation event: %w", err) }
+	}
+	if err:=tx.Commit();err!=nil{return LayerChunk{},fmt.Errorf("commit layer terrain chunk and event: %w",err)}
+	if afterCommit != nil { afterCommit() }
 	return chunk,nil
 }
 
