@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/danggiatri6-spec/inrealm/internal/identity"
 )
@@ -28,12 +29,31 @@ func(h Handler)listWaterBodies(w http.ResponseWriter,r *http.Request){
 	w.Header().Set("Cache-Control","private, no-store");w.Header().Set("Vary","Authorization")
 	store,ok:=h.waterBodyStore(w);if !ok{return}
 	worldID,layerID,valid:=parseLayerPath(r);if !valid{writeError(w,http.StatusBadRequest,"invalid_layer_path","worldID and layerID must be UUIDs");return}
+	query := r.URL.Query()
+	afterID := query.Get("after")
+	if afterID != "" && !worldIDPattern.MatchString(afterID) {
+		writeError(w, http.StatusBadRequest, "invalid_cursor", "after must be a water body UUID cursor")
+		return
+	}
+	limit := 50
+	if rawLimit := query.Get("limit"); rawLimit != "" {
+		parsed, parseErr := strconv.Atoi(rawLimit)
+		if parseErr != nil || parsed < 1 || parsed > 100 {
+			writeError(w, http.StatusBadRequest, "invalid_limit", "limit must be an integer between 1 and 100")
+			return
+		}
+		limit = parsed
+	}
 	principal,_:=identity.FromContext(r.Context())
-	items,err:=store.ListWaterBodies(r.Context(),principal.UserID,worldID,layerID)
+	items,nextCursor,err:=store.ListWaterBodies(r.Context(),principal.UserID,worldID,layerID,afterID,limit)
 	switch{case errors.Is(err,ErrNotFound):writeError(w,http.StatusNotFound,"not_found","terrain layer not found")
 	case errors.Is(err,ErrForbidden):writeError(w,http.StatusForbidden,"forbidden","water body access denied")
 	case err!=nil:writeError(w,http.StatusInternalServerError,"internal_error","could not list water bodies")
-	default:writeJSON(w,http.StatusOK,map[string]any{"items":items})}
+	default:
+		response := map[string]any{"items":items}
+		if nextCursor != "" { response["next_cursor"] = nextCursor }
+		writeJSON(w,http.StatusOK,response)
+	}
 }
 
 func(h Handler)createWaterBody(w http.ResponseWriter,r *http.Request){
