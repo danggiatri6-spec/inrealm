@@ -91,7 +91,10 @@ func (s SQLStore) PutLayerChunk(ctx context.Context,userID,worldID,layerID strin
 	err=tx.QueryRowContext(ctx,`INSERT INTO world_terrain_layer_chunks(
 		world_id,layer_id,chunk_x,chunk_y,samples_per_side,chunk_world_size,sample_spacing,
 		height_offsets,version,updated_by,updated_at)
-		SELECT $1,$2,$3,$4,$5,$6,$7,$8::jsonb,1,$9,now() WHERE $10=0
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8::jsonb,1,$9,now()
+		WHERE ($10=0 OR EXISTS(SELECT 1 FROM world_terrain_layer_chunks current_chunk
+		  WHERE current_chunk.world_id=$1 AND current_chunk.layer_id=$2
+		    AND current_chunk.chunk_x=$3 AND current_chunk.chunk_y=$4))
 		ON CONFLICT(world_id,layer_id,chunk_x,chunk_y) DO UPDATE SET
 			samples_per_side=EXCLUDED.samples_per_side,
 			chunk_world_size=EXCLUDED.chunk_world_size,
