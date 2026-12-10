@@ -62,6 +62,30 @@ func TestRuntimeDispatcherDoesNotReplayEventsAccumulatedWhileSleeping(t *testing
 		t.Fatalf("put instance to sleep: %v", err)
 	}
 
+	// A node that already owns a cursor must pause fanout while the instance is
+	// sleeping. Its durable cursor must remain behind until the instance wakes.
+	existingNodeID := "dispatcher-sleeping-" + suffix
+	if _, err := db.ExecContext(ctx, "INSERT INTO world_runtime_dispatch_cursors(node_id,instance_id,last_sequence) VALUES($1,$2,0)", existingNodeID, entry.WorldInstanceID); err != nil {
+		t.Fatalf("seed existing sleeping-node cursor: %v", err)
+	}
+	defer func() {
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM world_runtime_dispatch_cursors WHERE node_id=$1", existingNodeID)
+	}()
+	sleepingConn, err := db.Conn(ctx)
+	if err != nil { t.Fatalf("acquire sleeping dispatcher connection: %v", err) }
+	defer sleepingConn.Close()
+	sleepingDispatcher := RuntimeEventDispatcher{DB: db, Hub: NewPresenceHub(), NodeID: existingNodeID, BatchSize: 64}
+	if err := sleepingDispatcher.dispatchBatch(ctx, sleepingConn); err != nil {
+		t.Fatalf("dispatch while instance sleeps: %v", err)
+	}
+	var sleepingCursor int64
+	if err := db.QueryRowContext(ctx, "SELECT last_sequence FROM world_runtime_dispatch_cursors WHERE node_id=$1 AND instance_id=$2", existingNodeID, entry.WorldInstanceID).Scan(&sleepingCursor); err != nil {
+		t.Fatalf("read sleeping dispatcher cursor: %v", err)
+	}
+	if sleepingCursor != 0 {
+		t.Fatalf("sleeping instance events must not be dispatched: cursor=%d want=0", sleepingCursor)
+	}
+
 	// EnterWorld performs the production sleeping -> running transition and
 	// must preserve the durable event high-water mark.
 	woken, err := store.EnterWorld(ctx, userID, world.ID, EnterWorldInput{
@@ -70,6 +94,15 @@ func TestRuntimeDispatcherDoesNotReplayEventsAccumulatedWhileSleeping(t *testing
 	if err != nil { t.Fatalf("wake instance through EnterWorld: %v", err) }
 	if woken.WorldInstanceID != entry.WorldInstanceID {
 		t.Fatalf("wake created a different instance: got %s want %s", woken.WorldInstanceID, entry.WorldInstanceID)
+	}
+	if err := sleepingDispatcher.dispatchBatch(ctx, sleepingConn); err != nil {
+		t.Fatalf("dispatch retained sleeping event after wake: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT last_sequence FROM world_runtime_dispatch_cursors WHERE node_id=$1 AND instance_id=$2", existingNodeID, entry.WorldInstanceID).Scan(&sleepingCursor); err != nil {
+		t.Fatalf("read awakened dispatcher cursor: %v", err)
+	}
+	if sleepingCursor != oldSequence {
+		t.Fatalf("existing dispatcher must resume durable delivery after wake: cursor=%d want=%d", sleepingCursor, oldSequence)
 	}
 
 	nodeID := "dispatcher-wake-" + suffix
