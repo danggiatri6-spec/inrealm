@@ -231,7 +231,7 @@ func (r TerrainReplication) PersistTerrainLayerMutation(
 	case "terrain.layer.created", "terrain.layer.updated",
 		"terrain.layer.chunk.updated", "terrain.layer.water.updated",
 		"terrain.layer.water_body.created", "terrain.layer.water_body.updated",
-		"terrain.layer.water_body.deleted":
+		"terrain.layer.water_body.deleted", "terrain.layer.deleted":
 	default:
 		return nil, fmt.Errorf("unsupported terrain layer event type %q", eventType)
 	}
