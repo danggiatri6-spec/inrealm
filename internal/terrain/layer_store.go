@@ -69,6 +69,16 @@ func (s SQLStore) CreateLayer(ctx context.Context, userID, worldID string, input
 	if err != nil { return Layer{}, fmt.Errorf("begin terrain layer create transaction: %w", err) }
 	defer tx.Rollback()
 
+	// Serialize layer creation per World so concurrent requests cannot both
+	// observe a count below the 32-layer limit and exceed it.
+	var lockedWorldID string
+	if err := tx.QueryRowContext(ctx, `SELECT id::text FROM worlds WHERE id=$1 FOR UPDATE`, worldID).Scan(&lockedWorldID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Layer{}, ErrNotFound
+		}
+		return Layer{}, fmt.Errorf("lock world for terrain layer creation: %w", err)
+	}
+
 	var item Layer
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO world_terrain_layers (
