@@ -109,7 +109,13 @@ func (s SQLStore) EnterWorld(ctx context.Context, userID, worldID string, in Ent
 		VALUES($1, $2, $3, 'running')
 		ON CONFLICT(world_id, scene_package_id, room_key)
 		DO UPDATE SET last_activity_at = now(), updated_at = now(),
-			status = CASE WHEN world_instances.status = 'sleeping' THEN 'running' ELSE world_instances.status END
+			status = CASE WHEN world_instances.status = 'sleeping' THEN 'running' ELSE world_instances.status END,
+			runtime_epoch = CASE WHEN world_instances.status = 'sleeping'
+				THEN world_instances.runtime_epoch + 1 ELSE world_instances.runtime_epoch END,
+			runtime_owner_id = CASE WHEN world_instances.status = 'sleeping'
+				THEN NULL ELSE world_instances.runtime_owner_id END,
+			runtime_lease_expires_at = CASE WHEN world_instances.status = 'sleeping'
+				THEN NULL ELSE world_instances.runtime_lease_expires_at END
 		RETURNING id::text, runtime_epoch`, worldID, in.ScenePackageID, in.RoomKey).Scan(&instanceID, &epoch)
 	if err != nil { return EnterWorldResult{}, fmt.Errorf("resolve world instance: %w", err) }
 	if _, err := tx.ExecContext(ctx, `INSERT INTO world_instance_audio_state(instance_id) VALUES($1) ON CONFLICT (instance_id) DO NOTHING`, instanceID); err != nil { return EnterWorldResult{}, fmt.Errorf("initialize room audio state: %w", err) }
