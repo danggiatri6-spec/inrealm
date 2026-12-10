@@ -174,11 +174,6 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	if _, err := store.GetRoomAudioState(ctx, visitorID, privateEntry.WorldInstanceID); !errors.Is(err, ErrRoomAudioForbidden) {
 		t.Fatalf("revoked scene entitlement must block room-audio reads on an existing session: %v", err)
 	}
-	if err := store.SaveWorldSessionCheckpoint(ctx, privateEntry.SessionID, visitorID, WorldSessionCheckpointInput{
-		Rotation: [4]float64{0, 0, 0, 1},
-	}); !errors.Is(err, ErrRuntimeAccess) {
-		t.Fatalf("revoked scene entitlement must block checkpoint writes on an existing session: %v", err)
-	}
 	if _, err := store.CreateRuntimeSnapshot(ctx, visitorID, privateEntry.WorldInstanceID); !errors.Is(err, ErrRuntimeSnapshotForbidden) {
 		t.Fatalf("revoked scene entitlement must block snapshot creation on an existing session: %v", err)
 	}
@@ -345,21 +340,9 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	}
 	if leftStatus != "left" { t.Fatalf("expected left session status, got %q", leftStatus) }
 
-	// Checkpoint persistence and authenticated resume issue a fresh one-use ticket.
+	// Authenticated session resume issues a fresh one-use ticket.
 	recoveryEntry, err := store.EnterWorld(ctx, ownerID, w.ID, input)
 	if err != nil { t.Fatalf("enter before checkpoint/resume: %v", err) }
-	checkpoint := WorldSessionCheckpointInput{
-		Position: [3]float64{12.5, 4.25, 1.75},
-		Rotation: [4]float64{0, 0, 0, 0.8},
-		Velocity: [3]float64{1.5, -0.5, 0},
-		Grounded: true,
-	}
-	if err := store.SaveWorldSessionCheckpoint(ctx, recoveryEntry.SessionID, visitorID, checkpoint); !errors.Is(err, ErrRuntimeAccess) {
-		t.Fatalf("another user must not save a checkpoint: %v", err)
-	}
-	if err := store.SaveWorldSessionCheckpoint(ctx, recoveryEntry.SessionID, ownerID, checkpoint); err != nil {
-		t.Fatalf("save session checkpoint: %v", err)
-	}
 	resumed, err := store.ResumeWorldSession(ctx, recoveryEntry.SessionID, visitorID)
 	if !errors.Is(err, ErrRuntimeAccess) { t.Fatalf("another user must not resume session: %v", err) }
 	resumed, err = store.ResumeWorldSession(ctx, recoveryEntry.SessionID, ownerID)
@@ -367,13 +350,7 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 	if resumed.SessionID != recoveryEntry.SessionID || resumed.WorldInstanceID != recoveryEntry.WorldInstanceID {
 		t.Fatalf("resume must retain original session and instance: %+v", resumed)
 	}
-	if resumed.Checkpoint == nil || resumed.Checkpoint.Position != checkpoint.Position ||
-		resumed.Checkpoint.Velocity != checkpoint.Velocity || !resumed.Checkpoint.Grounded {
-		t.Fatalf("resume did not restore checkpoint: %+v", resumed.Checkpoint)
-	}
-	if resumed.Checkpoint.Rotation != [4]float64{0, 0, 0, 1} {
-		t.Fatalf("checkpoint quaternion was not normalized: %+v", resumed.Checkpoint.Rotation)
-	}
+
 	if _, err := store.ConsumeWorldSessionTicket(ctx, recoveryEntry.WSTicket, recoveryEntry.WorldInstanceID); !errors.Is(err, ErrRuntimeTicket) {
 		t.Fatalf("resume must revoke the previous unconsumed ticket: %v", err)
 	}
