@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -216,10 +217,18 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 	if err := json.Unmarshal([]byte(mirroredHeightOffsetsJSON), &mirroredHeightOffsets); err != nil {
 		t.Fatalf("decode default-layer terrain mirror: %v; offsets=%s", err, mirroredHeightOffsetsJSON)
 	}
-	if mirroredCount != 1 || len(mirroredHeightOffsets) != 4 ||
-		mirroredHeightOffsets[0] != -12 || mirroredHeightOffsets[1] != -12 ||
-		mirroredHeightOffsets[2] != -8 || mirroredHeightOffsets[3] != -8 {
-		t.Fatalf("legacy terrain was not mirrored into the default layer: count=%d offsets=%v", mirroredCount, mirroredHeightOffsets)
+	wantOffsets := []float64{-12, -12, -8, -8}
+	offsetsMatch := len(mirroredHeightOffsets) == len(wantOffsets)
+	if offsetsMatch {
+		for i := range wantOffsets {
+			if math.Abs(mirroredHeightOffsets[i]-wantOffsets[i]) > 1e-9 {
+				offsetsMatch = false
+				break
+			}
+		}
+	}
+	if mirroredCount != 1 || !offsetsMatch {
+		t.Fatalf("legacy terrain was not mirrored into the default layer: count=%d offsets=%v raw=%s", mirroredCount, mirroredHeightOffsets, mirroredHeightOffsetsJSON)
 	}
 
 	var eventCount int
