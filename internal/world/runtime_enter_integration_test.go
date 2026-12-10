@@ -342,7 +342,7 @@ func TestSQLStoreTwoUsersEnterSameWorldInstance(t *testing.T) {
 
 	// Authenticated session resume issues a fresh one-use ticket.
 	recoveryEntry, err := store.EnterWorld(ctx, ownerID, w.ID, input)
-	if err != nil { t.Fatalf("enter before checkpoint/resume: %v", err) }
+	if err != nil { t.Fatalf("enter before session resume: %v", err) }
 	resumed, err := store.ResumeWorldSession(ctx, recoveryEntry.SessionID, visitorID)
 	if !errors.Is(err, ErrRuntimeAccess) { t.Fatalf("another user must not resume session: %v", err) }
 	resumed, err = store.ResumeWorldSession(ctx, recoveryEntry.SessionID, ownerID)
