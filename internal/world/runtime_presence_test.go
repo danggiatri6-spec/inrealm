@@ -603,3 +603,58 @@ func TestAvatarStateRateLimitCapsAcceptedFramesAtTwentyHertz(t *testing.T) {
 		t.Fatal("avatar frame at the 50ms interval should be accepted")
 	}
 }
+
+
+func TestDurableTerrainEventUsesDispatcherOnly(t *testing.T) {
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	store := &testTicketStore{tickets: map[string]PresencePrincipal{
+		"ticket-a": {WorldInstanceID: instanceID, SessionID: "session-a", UserID: "user-a"},
+	}}
+	hub := NewPresenceHub()
+	hub.EnableDurableEventDispatch()
+	handler := RuntimeHandler{Store: store, Hub: hub}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", handler.realtime)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/v1/instances/" + instanceID + "/realtime"
+	header := http.Header{"Authorization": []string{"Bearer ticket-a"}}
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, header)
+	if err != nil {
+		if resp != nil { t.Fatalf("dial websocket: %v (HTTP %d)", err, resp.StatusCode) }
+		t.Fatalf("dial websocket: %v", err)
+	}
+	defer conn.Close()
+	if event := readPresence(t, conn); event.Type != "presence.joined" {
+		t.Fatalf("expected initial presence join, got %+v", event)
+	}
+
+	event := PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion,
+		Type: "terrain.layer.deleted",
+		WorldInstanceID: instanceID,
+		Sequence: 42,
+		Revision: 3,
+		Payload: json.RawMessage(`{"layer_id":"layer-1","resource_version":3,"fetch_required":true}`),
+		At: time.Now().UTC(),
+	}
+	hub.publish(event)
+	_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	var unexpected PresenceEvent
+	if err := conn.ReadJSON(&unexpected); err == nil {
+		t.Fatalf("request-handler fast path duplicated durable event: %+v", unexpected)
+	}
+
+	// The durable dispatcher is the sole publisher for persisted events.
+	hub.publishFromDispatcher(event)
+	got := readPresence(t, conn)
+	if got.Type != event.Type || got.Sequence != event.Sequence || got.WorldInstanceID != instanceID {
+		t.Fatalf("dispatcher event mismatch: got %+v want %+v", got, event)
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if err := conn.ReadJSON(&unexpected); err == nil {
+		t.Fatalf("durable event was delivered more than once: %+v", unexpected)
+	}
+}
