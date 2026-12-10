@@ -12,7 +12,6 @@ type LayerStore interface {
 	CreateLayer(ctx context.Context, userID, worldID string, input CreateLayerInput) (Layer, error)
 	GetWaterConfig(ctx context.Context, userID, worldID, layerID string) (WaterConfig, error)
 	PutWaterConfig(ctx context.Context, userID, worldID, layerID string, expectedVersion uint64, surfaceElevationM float64) (WaterConfig, error)
-	DeleteLayer(ctx context.Context, userID, worldID, layerID string, expectedVersion uint64) error
 }
 
 func (s SQLStore) ListLayers(ctx context.Context, userID, worldID string) ([]Layer, error) {
