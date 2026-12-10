@@ -35,11 +35,20 @@ type fakeLayerStore struct {
 	manifest TerrainManifest
 	manifestUserID string
 	manifestErr error
+	batchChunks []LayerChunk
+	batchUserID string
+	batchBounds [4]int32
+	batchErr error
 }
 
 func (f *fakeLayerStore) GetTerrainManifest(_ context.Context, userID, worldID string) (TerrainManifest, error) {
 	f.manifestUserID = userID
 	return f.manifest, f.manifestErr
+}
+func (f *fakeLayerStore) GetLayerChunks(_ context.Context, userID, worldID, layerID string, minX, maxX, minY, maxY int32) ([]LayerChunk, error) {
+	f.batchUserID = userID
+	f.batchBounds = [4]int32{minX, maxX, minY, maxY}
+	return f.batchChunks, f.batchErr
 }
 func (f *fakeLayerStore) ListLayers(_ context.Context, userID, worldID string) ([]Layer, error) {
 	f.createUserID = userID
@@ -192,4 +201,35 @@ func TestGetTerrainManifestRejectsOversizedSnapshot(t *testing.T) {
 	rec := httptest.NewRecorder()
 	layerTestHandler(store).ServeHTTP(rec, req)
 	if rec.Code != http.StatusRequestEntityTooLarge { t.Fatalf("expected 413, got %d: %s", rec.Code, rec.Body.String()) }
+}
+
+func TestGetLayerChunksUsesBoundedBatchAndAuthenticatedUser(t *testing.T) {
+	store := &fakeLayerStore{fakeStore: &fakeStore{}, batchChunks: []LayerChunk{{
+		WorldID: testWorldID, LayerID: testWorldID, ChunkX: -1, ChunkY: 2,
+		SamplesPerSide: 2, ChunkWorldSize: 10, SampleSpacing: 10,
+		HeightOffsets: []float64{0, 1, 2, 3}, Version: 7,
+	}}}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/worlds/"+testWorldID+"/terrain/layers/"+testWorldID+"/chunks?min_x=-2&max_x=1&min_y=0&max_y=3", nil)
+	rec := httptest.NewRecorder()
+	layerTestHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK { t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String()) }
+	if store.batchUserID != testUserID || store.batchBounds != [4]int32{-2, 1, 0, 3} {
+		t.Fatalf("unexpected batch read arguments: user=%q bounds=%v", store.batchUserID, store.batchBounds)
+	}
+	if !strings.Contains(rec.Body.String(), "\"version\":7") { t.Fatalf("batch response omitted chunk version: %s", rec.Body.String()) }
+}
+
+func TestGetLayerChunksRejectsOversizedRegionBeforeStorage(t *testing.T) {
+	store := &fakeLayerStore{fakeStore: &fakeStore{}}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/worlds/"+testWorldID+"/terrain/layers/"+testWorldID+"/chunks?min_x=0&max_x=8&min_y=0&max_y=1", nil)
+	rec := httptest.NewRecorder()
+	layerTestHandler(store).ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest { t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String()) }
+	if store.batchUserID != "" { t.Fatal("oversized region reached storage") }
+}
+
+func TestValidateLayerChunkBatchBounds(t *testing.T) {
+	if err := ValidateLayerChunkBatchBounds(-4, 3, -4, 3); err != nil { t.Fatalf("8x8 batch rejected: %v", err) }
+	if err := ValidateLayerChunkBatchBounds(0, 8, 0, 1); err == nil { t.Fatal("9x2 batch must be rejected") }
+	if err := ValidateLayerChunkBatchBounds(2, 1, 0, 0); err == nil { t.Fatal("reversed bounds must be rejected") }
 }
