@@ -47,6 +47,16 @@ func TestRuntimeDispatcherDoesNotReplayEventsAccumulatedWhileSleeping(t *testing
 		ScenePackageID: pkg.ID, RoomKey: "main", ProtocolVersion: runtimeProtocolVersion,
 	})
 	if err != nil { t.Fatalf("enter world: %v", err) }
+	if entry.RuntimeEpoch < 1 { t.Fatalf("new instance runtime epoch must be positive: %d", entry.RuntimeEpoch) }
+	// A second enter into an already-running instance joins the same runtime
+	// generation; only a sleeping -> running transition fences the old epoch.
+	joined, err := store.EnterWorld(ctx, userID, world.ID, EnterWorldInput{
+		ScenePackageID: pkg.ID, RoomKey: "main", ProtocolVersion: runtimeProtocolVersion,
+	})
+	if err != nil { t.Fatalf("join running instance: %v", err) }
+	if joined.RuntimeEpoch != entry.RuntimeEpoch {
+		t.Fatalf("joining a running instance must not change its epoch: got %d want %d", joined.RuntimeEpoch, entry.RuntimeEpoch)
+	}
 
 	// Accumulate an event, then sleep the instance before this node discovers it.
 	tx, err := db.BeginTx(ctx, nil)
@@ -94,6 +104,16 @@ func TestRuntimeDispatcherDoesNotReplayEventsAccumulatedWhileSleeping(t *testing
 	if err != nil { t.Fatalf("wake instance through EnterWorld: %v", err) }
 	if woken.WorldInstanceID != entry.WorldInstanceID {
 		t.Fatalf("wake created a different instance: got %s want %s", woken.WorldInstanceID, entry.WorldInstanceID)
+	}
+	if woken.RuntimeEpoch != entry.RuntimeEpoch+1 {
+		t.Fatalf("sleeping -> running must advance the runtime epoch: got %d want %d", woken.RuntimeEpoch, entry.RuntimeEpoch+1)
+	}
+	var ownerID, leaseExpiresAt any
+	if err := db.QueryRowContext(ctx, "SELECT runtime_owner_id, runtime_lease_expires_at FROM world_instances WHERE id=$1", entry.WorldInstanceID).Scan(&ownerID, &leaseExpiresAt); err != nil {
+		t.Fatalf("read runtime ownership after wake: %v", err)
+	}
+	if ownerID != nil || leaseExpiresAt != nil {
+		t.Fatalf("wake must clear stale runtime ownership: owner=%v lease=%v", ownerID, leaseExpiresAt)
 	}
 	if err := sleepingDispatcher.dispatchBatch(ctx, sleepingConn); err != nil {
 		t.Fatalf("dispatch retained sleeping event after wake: %v", err)
