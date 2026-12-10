@@ -212,15 +212,15 @@ func TestTerrainWritesAndRuntimeSnapshotsRemainSequenceConsistent(t *testing.T) 
 	if snapshotLayer == nil {
 		t.Fatalf("upper terrain layer %s missing from runtime snapshot: %+v", upperLayer.ID, finalPayload.TerrainLayers)
 	}
-	if snapshotLayer.ReferenceElevationM != 200 || snapshotLayer.Version != upperLayer.Version {
+	if snapshotLayer.ReferenceElevationM != 200 || uint64(snapshotLayer.Version) != upperLayer.Version {
 		t.Fatalf("unexpected upper layer metadata in snapshot: %+v", snapshotLayer)
 	}
-	if len(snapshotLayer.Chunks) != 1 || snapshotLayer.Chunks[0].Version != upperChunk.Version ||
+	if len(snapshotLayer.Chunks) != 1 || uint64(snapshotLayer.Chunks[0].Version) != upperChunk.Version ||
 		string(snapshotLayer.Chunks[0].HeightOffsets) != "[10, 10, 20, 20]" {
 		t.Fatalf("upper layer chunk missing or incorrect in snapshot: %+v", snapshotLayer.Chunks)
 	}
 	if snapshotLayer.WaterConfig.SurfaceElevationM != 205 ||
-		snapshotLayer.WaterConfig.WaterConfigVersion != waterConfig.WaterConfigVersion {
+		uint64(snapshotLayer.WaterConfig.WaterConfigVersion) != waterConfig.WaterConfigVersion {
 		t.Fatalf("upper layer water config missing or incorrect in snapshot: %+v", snapshotLayer.WaterConfig)
 	}
 	if len(snapshotLayer.WaterBodies) != 1 || snapshotLayer.WaterBodies[0].ID != waterBody.ID ||
