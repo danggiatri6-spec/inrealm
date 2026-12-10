@@ -121,12 +121,19 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 		SampleSpacing:  10,
 		Elevations:     []float64{-5, -5, -20, -20},
 	}
-	first, err := store.PutChunk(ctx, ownerID, created.ID, -1, 2, input)
+	initialLayerRecorder := &recordingLayerEventWriter{}
+	initialBridgeStore := SQLStore{DB: db, LayerEvents: initialLayerRecorder}
+	first, err := initialBridgeStore.PutChunk(ctx, ownerID, created.ID, -1, 2, input)
 	if err != nil {
 		t.Fatalf("owner put terrain chunk: %v", err)
 	}
 	if first.Version != 1 {
 		t.Fatalf("first chunk version = %d, want 1", first.Version)
+	}
+	if !initialLayerRecorder.called || !initialLayerRecorder.published ||
+		initialLayerRecorder.eventType != "terrain.layer.chunk.updated" ||
+		initialLayerRecorder.version != 1 {
+		t.Fatalf("initial legacy write did not publish the default-layer invalidation: %+v", initialLayerRecorder)
 	}
 
 	readByEditor, err := store.GetChunk(ctx, editorID, created.ID, -1, 2)
