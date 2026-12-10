@@ -3,12 +3,15 @@ package world
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/danggiatri6-spec/inrealm/internal/platform"
+	"github.com/gorilla/websocket"
 )
 
 func TestRuntimeEventDispatcherNodesConsumeIndependently(t *testing.T) {
@@ -76,6 +79,36 @@ func TestRuntimeEventDispatcherNodesConsumeIndependently(t *testing.T) {
 	}
 	if err := tx.Commit(); err != nil { t.Fatalf("commit durable event: %v", err) }
 
+	connectLocalViewer := func(hub *PresenceHub, ticket, sessionID string) (*httptest.Server, *websocket.Conn) {
+		t.Helper()
+		ticketStore := &testTicketStore{tickets: map[string]PresencePrincipal{
+			ticket: {WorldInstanceID: entry.WorldInstanceID, SessionID: sessionID, UserID: userID},
+		}}
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", (RuntimeHandler{Store: ticketStore, Hub: hub}).realtime)
+		server := httptest.NewServer(mux)
+		wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/v1/instances/" + entry.WorldInstanceID + "/realtime"
+		header := http.Header{"Authorization": []string{"Bearer " + ticket}}
+		conn, response, dialErr := websocket.DefaultDialer.Dial(wsURL, header)
+		if dialErr != nil {
+			server.Close()
+			if response != nil { t.Fatalf("dial local Viewer websocket: %v (HTTP %d)", dialErr, response.StatusCode) }
+			t.Fatalf("dial local Viewer websocket: %v", dialErr)
+		}
+		joined := readPresence(t, conn)
+		if joined.Type != "presence.joined" || joined.SessionID != sessionID {
+			t.Fatalf("unexpected local Viewer join event: %+v", joined)
+		}
+		return server, conn
+	}
+	hubA, hubB := NewPresenceHub(), NewPresenceHub()
+	serverA, viewerA := connectLocalViewer(hubA, "ticket-node-a", "session-node-a")
+	defer serverA.Close()
+	defer viewerA.Close()
+	serverB, viewerB := connectLocalViewer(hubB, "ticket-node-b", "session-node-b")
+	defer serverB.Close()
+	defer viewerB.Close()
+
 	connA, err := db.Conn(ctx)
 	if err != nil { t.Fatalf("acquire node A dispatcher connection: %v", err) }
 	defer connA.Close()
@@ -83,10 +116,14 @@ func TestRuntimeEventDispatcherNodesConsumeIndependently(t *testing.T) {
 	if err != nil { t.Fatalf("acquire node B dispatcher connection: %v", err) }
 	defer connB.Close()
 
-	dispatcherA := RuntimeEventDispatcher{DB: db, Hub: NewPresenceHub(), NodeID: nodeA, BatchSize: 4096}
-	dispatcherB := RuntimeEventDispatcher{DB: db, Hub: NewPresenceHub(), NodeID: nodeB, BatchSize: 4096}
+	dispatcherA := RuntimeEventDispatcher{DB: db, Hub: hubA, NodeID: nodeA, BatchSize: 4096}
+	dispatcherB := RuntimeEventDispatcher{DB: db, Hub: hubB, NodeID: nodeB, BatchSize: 4096}
 	if err := dispatcherA.dispatchBatch(ctx, connA); err != nil {
 		t.Fatalf("dispatch node A batch: %v", err)
+	}
+	eventA := readPresence(t, viewerA)
+	if eventA.Type != "entity.updated" || eventA.Sequence != sequence || eventA.Revision != 7 {
+		t.Fatalf("node A Viewer did not receive the durable event: %+v", eventA)
 	}
 	var cursorA, cursorB int64
 	if err := db.QueryRowContext(ctx, `SELECT last_sequence FROM world_runtime_dispatch_cursors WHERE node_id=$1 AND instance_id=$2`, nodeA, entry.WorldInstanceID).Scan(&cursorA); err != nil {
@@ -101,6 +138,10 @@ func TestRuntimeEventDispatcherNodesConsumeIndependently(t *testing.T) {
 
 	if err := dispatcherB.dispatchBatch(ctx, connB); err != nil {
 		t.Fatalf("dispatch node B batch: %v", err)
+	}
+	eventB := readPresence(t, viewerB)
+	if eventB.Type != "entity.updated" || eventB.Sequence != sequence || eventB.Revision != 7 {
+		t.Fatalf("node B Viewer did not receive the durable event: %+v", eventB)
 	}
 	if err := db.QueryRowContext(ctx, `SELECT last_sequence FROM world_runtime_dispatch_cursors WHERE node_id=$1 AND instance_id=$2`, nodeA, entry.WorldInstanceID).Scan(&cursorA); err != nil {
 		t.Fatalf("read node A cursor after node B dispatch: %v", err)
