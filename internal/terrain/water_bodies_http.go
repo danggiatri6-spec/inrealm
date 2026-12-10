@@ -69,6 +69,7 @@ func(h Handler)createWaterBody(w http.ResponseWriter,r *http.Request){
 	item,err:=store.CreateWaterBody(r.Context(),principal.UserID,worldID,layerID,input)
 	switch{case errors.Is(err,ErrNotFound):writeError(w,http.StatusNotFound,"not_found","terrain layer not found")
 	case errors.Is(err,ErrForbidden):writeError(w,http.StatusForbidden,"forbidden","water body edit access denied")
+	case errors.Is(err,ErrWaterBodyLimit):writeError(w,http.StatusConflict,"water_body_limit_reached","terrain layer has reached its maximum number of water bodies")
 	case err!=nil:writeError(w,http.StatusInternalServerError,"internal_error","could not create water body")
 	default:writeJSON(w,http.StatusCreated,item)}
 }
