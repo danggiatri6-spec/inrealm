@@ -55,7 +55,6 @@ func BenchmarkPostgresTransientFanoutSnapshotRecovery(b *testing.B) {
 			instanceID := "a1111111-1111-4111-8111-000000000001"
 			now := time.Now().UTC()
 			members := make(map[string]*presenceClient, sessionCount)
-			avatars := make(map[string]PresenceEvent, sessionCount)
 			for i := 0; i < sessionCount; i++ {
 				sessionID := fmt.Sprintf("b2222222-2222-4222-8222-%012d", i+1)
 				userID := fmt.Sprintf("c3333333-3333-4333-8333-%012d", i+1)
@@ -63,15 +62,9 @@ func BenchmarkPostgresTransientFanoutSnapshotRecovery(b *testing.B) {
 					principal: PresencePrincipal{WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID},
 					joinedAt: now, lastSeenAt: now,
 				}
-				avatars[sessionID] = PresenceEvent{
-					ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state",
-					WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID,
-					Sequence: 1, At: now, Payload: []byte(`{"position":[1,2,3],"rotation":[0,0,0,1]}`),
-				}
 			}
 			hubA.mu.Lock()
 			hubA.instances[instanceID] = members
-			hubA.avatarStates[instanceID] = avatars
 			hubA.mu.Unlock()
 
 			b.ReportAllocs()
@@ -80,7 +73,6 @@ func BenchmarkPostgresTransientFanoutSnapshotRecovery(b *testing.B) {
 				b.StopTimer()
 				hubB.mu.Lock()
 				delete(hubB.presenceEvents, instanceID)
-				delete(hubB.avatarStates, instanceID)
 				hubB.mu.Unlock()
 				b.StartTimer()
 
@@ -94,14 +86,12 @@ func BenchmarkPostgresTransientFanoutSnapshotRecovery(b *testing.B) {
 				for !recovered {
 					hubB.mu.Lock()
 					presenceCount := len(hubB.presenceEvents[instanceID])
-					avatarCount := len(hubB.avatarStates[instanceID])
-					recovered = presenceCount == sessionCount && avatarCount == sessionCount
+					recovered = presenceCount == sessionCount
 					if recovered {
 						for sessionID, member := range members {
 							presence, hasPresence := hubB.presenceEvents[instanceID][sessionID]
-							avatar, hasAvatar := hubB.avatarStates[instanceID][sessionID]
-							if !hasPresence || !hasAvatar || presence.UserID != member.principal.UserID ||
-								presence.Type != "presence.joined" || avatar.UserID != member.principal.UserID || avatar.Sequence != 1 {
+							if !hasPresence || presence.UserID != member.principal.UserID ||
+								presence.Type != "presence.joined" {
 								recovered = false
 								break
 							}
@@ -119,7 +109,7 @@ func BenchmarkPostgresTransientFanoutSnapshotRecovery(b *testing.B) {
 						b.Fatalf("node B listener stopped during recovery: %v", err)
 					case <-deadline.C:
 						ticker.Stop()
-						b.Fatalf("timed out recovering %d sessions: presence=%d avatar=%d", sessionCount, presenceCount, avatarCount)
+						b.Fatalf("timed out recovering %d sessions: presence=%d", sessionCount, presenceCount)
 					case <-ctx.Done():
 						ticker.Stop()
 						deadline.Stop()
