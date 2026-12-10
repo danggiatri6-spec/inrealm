@@ -360,7 +360,7 @@ func TestRemotePresenceHeartbeatRenewsAndExpiresLease(t *testing.T) {
 	presence, exists = hub.presenceEvents[instanceID][sessionID]
 	hub.mu.Unlock()
 	if !exists || presence.Type != "presence.left" {
-		t.Fatalf("stale remote presence was not expired: presence=%+v exists=%v avatar=%v", presence, exists, hasAvatar)
+		t.Fatalf("stale remote presence was not expired: presence=%+v exists=%v", presence, exists)
 	}
 }
 
