@@ -264,6 +264,13 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 	chunkResponse,err:=serverA.Client().Do(chunkRequest);if err!=nil{t.Fatalf("write layer chunk: %v",err)}
 	chunkBody,_:=io.ReadAll(chunkResponse.Body);_ = chunkResponse.Body.Close()
 	if chunkResponse.StatusCode!=http.StatusOK{t.Fatalf("layer chunk status=%d body=%s",chunkResponse.StatusCode,chunkBody)}
+	chunkUpdateRequest,err:=http.NewRequest(http.MethodPut,
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID+"/chunks/5/-2",
+		strings.NewReader(`{"expected_version":1,"samples_per_side":2,"chunk_world_size":10,"sample_spacing":10,"height_offsets":[15,15,25,25]}`))
+	if err!=nil{t.Fatalf("create layer chunk update request: %v",err)}
+	chunkUpdateResponse,err:=serverA.Client().Do(chunkUpdateRequest);if err!=nil{t.Fatalf("update layer chunk: %v",err)}
+	chunkUpdateBody,_:=io.ReadAll(chunkUpdateResponse.Body);_ = chunkUpdateResponse.Body.Close()
+	if chunkUpdateResponse.StatusCode!=http.StatusOK{t.Fatalf("layer chunk update status=%d body=%s",chunkUpdateResponse.StatusCode,chunkUpdateBody)}
 
 	waterRequest,err:=http.NewRequest(http.MethodPut,
 		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID+"/water",
@@ -272,6 +279,13 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 	waterResponse,err:=serverA.Client().Do(waterRequest);if err!=nil{t.Fatalf("update water config: %v",err)}
 	waterBody,_:=io.ReadAll(waterResponse.Body);_ = waterResponse.Body.Close()
 	if waterResponse.StatusCode!=http.StatusOK{t.Fatalf("water config status=%d body=%s",waterResponse.StatusCode,waterBody)}
+	waterUpdateRequest,err:=http.NewRequest(http.MethodPut,
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID+"/water",
+		strings.NewReader(`{"expected_version":2,"surface_elevation_m":220}`))
+	if err!=nil{t.Fatalf("create water config update request: %v",err)}
+	waterUpdateResponse,err:=serverA.Client().Do(waterUpdateRequest);if err!=nil{t.Fatalf("update water config again: %v",err)}
+	waterUpdateBody,_:=io.ReadAll(waterUpdateResponse.Body);_ = waterUpdateResponse.Body.Close()
+	if waterUpdateResponse.StatusCode!=http.StatusOK{t.Fatalf("water config second update status=%d body=%s",waterUpdateResponse.StatusCode,waterUpdateBody)}
 
 	bodyRequest,err:=http.NewRequest(http.MethodPost,
 		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID+"/water-bodies",
@@ -280,13 +294,37 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 	bodyResponse,err:=serverA.Client().Do(bodyRequest);if err!=nil{t.Fatalf("create water body: %v",err)}
 	bodyResponseBody,_:=io.ReadAll(bodyResponse.Body);_ = bodyResponse.Body.Close()
 	if bodyResponse.StatusCode!=http.StatusCreated{t.Fatalf("water body status=%d body=%s",bodyResponse.StatusCode,bodyResponseBody)}
+	var createdBody terrain.WaterBody
+	if err:=json.Unmarshal(bodyResponseBody,&createdBody);err!=nil{t.Fatalf("decode created water body: %v",err)}
+	bodyUpdateRequest,err:=http.NewRequest(http.MethodPatch,
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID+"/water-bodies/"+createdBody.ID,
+		strings.NewReader(`{"expected_version":1,"water_type":"river","name":"Updated creek","geometry":{"type":"LineString","coordinates":[[0,0],[15,8]]}}`))
+	if err!=nil{t.Fatalf("create water body update request: %v",err)}
+	bodyUpdateResponse,err:=serverA.Client().Do(bodyUpdateRequest);if err!=nil{t.Fatalf("update water body: %v",err)}
+	bodyUpdateBody,_:=io.ReadAll(bodyUpdateResponse.Body);_ = bodyUpdateResponse.Body.Close()
+	if bodyUpdateResponse.StatusCode!=http.StatusOK{t.Fatalf("water body update status=%d body=%s",bodyUpdateResponse.StatusCode,bodyUpdateBody)}
+	bodyDeleteRequest,err:=http.NewRequest(http.MethodDelete,
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID+"/water-bodies/"+createdBody.ID,
+		strings.NewReader(`{"expected_version":2}`))
+	if err!=nil{t.Fatalf("create water body delete request: %v",err)}
+	bodyDeleteResponse,err:=serverA.Client().Do(bodyDeleteRequest);if err!=nil{t.Fatalf("delete water body: %v",err)}
+	bodyDeleteBody,_:=io.ReadAll(bodyDeleteResponse.Body);_ = bodyDeleteResponse.Body.Close()
+	if bodyDeleteResponse.StatusCode!=http.StatusOK{t.Fatalf("water body delete status=%d body=%s",bodyDeleteResponse.StatusCode,bodyDeleteBody)}
 
-	for _,eventType:=range []string{"terrain.layer.created","terrain.layer.chunk.updated","terrain.layer.water.updated","terrain.layer.water_body.created"}{
+	expectedEvents:=map[string]int{
+		"terrain.layer.created":1,
+		"terrain.layer.chunk.updated":2,
+		"terrain.layer.water.updated":2,
+		"terrain.layer.water_body.created":1,
+		"terrain.layer.water_body.updated":1,
+		"terrain.layer.water_body.deleted":1,
+	}
+	for eventType,want:=range expectedEvents{
 		var count int
 		if err:=db.QueryRowContext(ctx,`SELECT count(*) FROM world_instance_events WHERE instance_id=$1 AND event_type=$2`,entry.WorldInstanceID,eventType).Scan(&count);err!=nil{
 			t.Fatalf("count %s events: %v",eventType,err)
 		}
-		if count!=1{t.Fatalf("event %s count=%d, want 1",eventType,count)}
+		if count!=want{t.Fatalf("event %s count=%d, want %d",eventType,count,want)}
 	}
 }
 
