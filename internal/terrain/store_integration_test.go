@@ -97,6 +97,14 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 		t.Fatalf("add editor membership: %v", err)
 	}
 
+	var defaultLayerID string
+	if err := db.QueryRowContext(ctx, `
+		SELECT id::text FROM world_terrain_layers
+		WHERE world_id=$1 ORDER BY created_at,id LIMIT 1
+	`, created.ID).Scan(&defaultLayerID); err != nil {
+		t.Fatalf("load default terrain layer: %v", err)
+	}
+
 	store := SQLStore{DB: db}
 	input := PutChunkInput{
 		SamplesPerSide: 2,
@@ -253,9 +261,13 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 	})
 	if err != nil { t.Fatalf("create river water body: %v",err) }
 	if river.Type!=WaterRiver || river.Version!=1 { t.Fatalf("unexpected created river: %+v",river) }
-	bodies, err := store.ListWaterBodies(ctx, editorID, created.ID, upper.ID)
+	bodies, nextCursor, err := store.ListWaterBodies(ctx, editorID, created.ID, upper.ID, "", 1)
 	if err != nil { t.Fatalf("list water bodies as editor: %v",err) }
-	if len(bodies)!=1 || bodies[0].ID!=river.ID { t.Fatalf("unexpected water body list: %+v",bodies) }
+	if len(bodies) != 1 || nextCursor == "" { t.Fatalf("first water body page should contain one item and a cursor: items=%+v cursor=%q", bodies, nextCursor) }
+	firstPageID := bodies[0].ID
+	secondPage, secondCursor, err := store.ListWaterBodies(ctx, editorID, created.ID, upper.ID, nextCursor, 1)
+	if err != nil { t.Fatalf("list second water body page: %v", err) }
+	if len(secondPage) != 0 || secondCursor != "" { t.Fatalf("unexpected second water body page before adding second body: items=%+v cursor=%q", secondPage, secondCursor) }
 	updatedRiver, err := store.UpdateWaterBody(ctx, editorID, created.ID, upper.ID, river.ID, UpdateWaterBodyInput{
 		ExpectedVersion:1,Type:WaterRiver,Name:"Updated creek",
 		Geometry:map[string]any{"type":"LineString","coordinates":[]any{[]any{0.0,0.0},[]any{15.0,6.0}}},
@@ -266,7 +278,7 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 		ExpectedVersion:1,Type:WaterRiver,Name:"Stale",Geometry:riverGeometry,
 	});err!=ErrVersionConflict { t.Fatalf("stale water body update error=%v, want ErrVersionConflict",err) }
 	if err:=store.DeleteWaterBody(ctx,ownerID,created.ID,upper.ID,river.ID,2);err!=nil { t.Fatalf("delete river water body: %v",err) }
-	bodies,err=store.ListWaterBodies(ctx,ownerID,created.ID,upper.ID)
+	bodies,_,err=store.ListWaterBodies(ctx,ownerID,created.ID,upper.ID,"",50)
 	if err!=nil { t.Fatalf("list water bodies after delete: %v",err) }
 	if len(bodies)!=0 { t.Fatalf("water body remained after delete: %+v",bodies) }
 
