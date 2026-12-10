@@ -96,8 +96,15 @@ func ValidateWaterBodyInput(input CreateWaterBodyInput) error {
 
 
 func ringArea(ring [][]float64) float64 {
+	// Translate to the first vertex before applying the shoelace formula to
+	// reduce cancellation for Scene-local coordinates far from the origin.
+	origin := ring[0]
 	area := 0.0
-	for i := 0; i < len(ring)-1; i++ { area += ring[i][0]*ring[i+1][1] - ring[i+1][0]*ring[i][1] }
+	for i := 1; i < len(ring)-1; i++ {
+		ax, ay := ring[i][0]-origin[0], ring[i][1]-origin[1]
+		bx, by := ring[i+1][0]-origin[0], ring[i+1][1]-origin[1]
+		area += ax*by - bx*ay
+	}
 	return area / 2
 }
 
@@ -120,7 +127,7 @@ func segmentsIntersect(a,b,c,d []float64) bool {
 }
 
 func validateSimpleRing(ring [][]float64) error {
-	if math.Abs(ringArea(ring)) <= 1e-12 { return errors.New("polygon rings must enclose a non-zero area") }
+	if ringArea(ring) == 0 { return errors.New("polygon rings must enclose a non-zero area") }
 	edges := len(ring)-1
 	for i:=0; i<edges; i++ {
 		if samePoint(ring[i],ring[i+1]) { return errors.New("polygon rings must not contain consecutive duplicate points") }
