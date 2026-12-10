@@ -132,6 +132,3 @@ func finite(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
-func finitePositive(v float64) bool {
-	return finite(v) && v > 0 && v < 1000000
-}
