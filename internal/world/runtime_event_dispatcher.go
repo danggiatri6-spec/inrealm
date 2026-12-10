@@ -152,6 +152,7 @@ func (d RuntimeEventDispatcher) dispatchBatch(ctx context.Context, conn *sql.Con
 			ORDER BY event.sequence
 			LIMIT LEAST(16, $2)
 		) e ON TRUE
+		JOIN world_instances i ON i.id = c.instance_id AND i.status = 'running'
 		WHERE c.node_id = $1
 		ORDER BY c.updated_at, c.instance_id, e.sequence
 		LIMIT $2
