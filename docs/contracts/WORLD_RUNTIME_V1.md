@@ -73,9 +73,9 @@ Server messages also carry server_seq, server_tick and runtime_epoch. IDs in the
 | entity.transform.commit | op_id, entity_id, base_revision, transform; permission + revision check, persist before broadcast |
 | entity.delete | op_id, entity_id, base_revision; writes tombstone |
 | entity.property.patch | op_id, entity_id, base_revision, allowlisted property patch |
-| replication.ack | server_seq; flow control/resume cursor, never authority |
+| session.ack | sequence; acknowledges the highest durably received server sequence, never authority |
 | room.audio.set | expected_revision, audio_url, playing, seek_ms, volume; requires world.audio.manage, persists before broadcast and rejects stale revisions |
-| client.ping | nonce; liveness only |
+| session.heartbeat | Liveness only; renews the authenticated session lease and refreshes online presence. WebSocket ping/pong frames provide transport-level liveness. |
 
 ### Server → client
 | Type | Purpose |
@@ -86,7 +86,9 @@ Server messages also carry server_seq, server_tick and runtime_epoch. IDs in the
 | presence.joined/left/heartbeat | User/session online status only; contains no Avatar transform or presentation frame |
 | entity.created/updated/deleted | Durable entity state/tombstone, revision and instance sequence |
 | entity.preview | Ephemeral collaborative transform preview with expiry |
-| command.accepted/rejected | Idempotent operation result or stable error/revision |
+| command.accepted/rejected | Idempotent operation result or stable error/revision; unsupported message types are rejected with `unsupported_message_type` |
+| session.ack.ack | Highest accepted durable event acknowledgement |
+| session.heartbeat.ack | Confirms session lease renewal |
 | replication.delta | Ordered events between sequence cursors |
 | runtime.resync_required | Snapshot required after gap/overflow/epoch change |
 | session.revoked | Session/access ended |
