@@ -26,6 +26,22 @@ func (failingLayerEventWriter) PersistTerrainLayerMutation(context.Context, *sql
 	return nil, errors.New("simulated layer event persistence failure")
 }
 
+type recordingLayerEventWriter struct {
+	called bool
+	layerID string
+	eventType string
+	version uint64
+	published bool
+}
+
+func (w *recordingLayerEventWriter) PersistTerrainLayerMutation(_ context.Context, _ *sql.Tx, _, _, layerID, eventType, _ string, version uint64, _, _ int32) (func(), error) {
+	w.called = true
+	w.layerID = layerID
+	w.eventType = eventType
+	w.version = version
+	return func() { w.published = true }, nil
+}
+
 func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
@@ -247,14 +263,49 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 	if err!=nil { t.Fatalf("list water bodies after delete: %v",err) }
 	if len(bodies)!=0 { t.Fatalf("water body remained after delete: %+v",bodies) }
 
+	// Advance the default Layer chunk independently of the legacy chunk.
+	// A subsequent legacy write must increment the Layer version instead of
+	// copying the lower legacy version over it.
+	var defaultLayerID string
+	if err := db.QueryRowContext(ctx, `
+		SELECT id::text FROM world_terrain_layers
+		WHERE world_id=$1 ORDER BY created_at,id LIMIT 1
+	`, created.ID).Scan(&defaultLayerID); err != nil {
+		t.Fatalf("load default terrain layer: %v", err)
+	}
+	advancedDefault, err := store.PutLayerChunk(ctx, ownerID, created.ID, defaultLayerID, -1, 2, PutLayerChunkInput{
+		ExpectedVersion: 1, SamplesPerSide: 2, ChunkWorldSize: 10, SampleSpacing: 10,
+		HeightOffsets: []float64{1, 1, 2, 2},
+	})
+	if err != nil { t.Fatalf("advance default layer chunk version: %v", err) }
+	if advancedDefault.Version != 2 { t.Fatalf("advanced default layer version=%d, want 2", advancedDefault.Version) }
+
 	input.ExpectedVersion = 1
 	input.Elevations = []float64{-10, -10, -30, -30}
-	updated, err := store.PutChunk(ctx, editorID, created.ID, -1, 2, input)
+	layerRecorder := &recordingLayerEventWriter{}
+	legacyBridgeStore := SQLStore{DB: db, LayerEvents: layerRecorder}
+	updated, err := legacyBridgeStore.PutChunkWithEvent(ctx, editorID, created.ID, -1, 2, input, nil)
 	if err != nil {
 		t.Fatalf("editor update terrain chunk: %v", err)
 	}
 	if updated.Version != 2 {
 		t.Fatalf("updated chunk version = %d, want 2", updated.Version)
+	}
+	if !layerRecorder.called || !layerRecorder.published {
+		t.Fatalf("legacy write did not persist and publish default-layer invalidation: %+v", layerRecorder)
+	}
+	if layerRecorder.layerID != defaultLayerID || layerRecorder.eventType != "terrain.layer.chunk.updated" || layerRecorder.version != 3 {
+		t.Fatalf("unexpected default-layer invalidation: %+v", layerRecorder)
+	}
+	var persistedLayerVersion uint64
+	if err := db.QueryRowContext(ctx, `
+		SELECT version FROM world_terrain_layer_chunks
+		WHERE world_id=$1 AND layer_id=$2 AND chunk_x=-1 AND chunk_y=2
+	`, created.ID, defaultLayerID).Scan(&persistedLayerVersion); err != nil {
+		t.Fatalf("read default-layer chunk version after legacy write: %v", err)
+	}
+	if persistedLayerVersion != 3 {
+		t.Fatalf("default-layer chunk version regressed or skipped: got %d, want 3", persistedLayerVersion)
 	}
 
 	if _, err := store.PutChunk(ctx, ownerID, created.ID, -1, 2, input); err != ErrVersionConflict {
