@@ -2,6 +2,7 @@ package world
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -68,6 +69,12 @@ func TestRuntimeDispatcherDoesNotReplayEventsAccumulatedWhileSleeping(t *testing
 		t.Fatalf("insert pre-sleep event: %v", err)
 	}
 	if err := tx.Commit(); err != nil { t.Fatalf("commit pre-sleep event: %v", err) }
+	if _, err := store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, oldSequence); err != nil {
+		t.Fatalf("acknowledge pre-sleep event: %v", err)
+	}
+	if err := store.SaveWorldSessionCheckpoint(ctx, entry.SessionID, userID, WorldSessionCheckpointInput{
+		Position: [3]float64{12, 34, 56}, Rotation: [4]float64{0, 0, 0, 1},
+	}); err != nil { t.Fatalf("save pre-sleep checkpoint: %v", err) }
 	if _, err := db.ExecContext(ctx, "UPDATE world_instances SET status='sleeping' WHERE id=$1", entry.WorldInstanceID); err != nil {
 		t.Fatalf("put instance to sleep: %v", err)
 	}
@@ -107,6 +114,23 @@ func TestRuntimeDispatcherDoesNotReplayEventsAccumulatedWhileSleeping(t *testing
 	}
 	if woken.RuntimeEpoch != entry.RuntimeEpoch+1 {
 		t.Fatalf("sleeping -> running must advance the runtime epoch: got %d want %d", woken.RuntimeEpoch, entry.RuntimeEpoch+1)
+	}
+	if woken.SessionID == entry.SessionID {
+		t.Fatal("wake must replace the previous runtime session generation")
+	}
+	if woken.LastAckServerSequence != 0 {
+		t.Fatalf("new runtime session must not inherit the previous session ACK: got %d want 0", woken.LastAckServerSequence)
+	}
+	if _, err := store.ConsumeWorldSessionTicket(ctx, entry.WSTicket, entry.WorldInstanceID); !errors.Is(err, ErrRuntimeTicket) {
+		t.Fatalf("pre-wake ticket must be rejected after epoch change: %v", err)
+	}
+	if _, err := store.ResumeWorldSession(ctx, entry.SessionID, userID); !errors.Is(err, ErrRuntimeAccess) {
+		t.Fatalf("pre-wake session must not resume after epoch change: %v", err)
+	}
+	resumed, err := store.ResumeWorldSession(ctx, woken.SessionID, userID)
+	if err != nil { t.Fatalf("resume new-epoch session: %v", err) }
+	if resumed.Checkpoint != nil {
+		t.Fatal("checkpoint from the previous runtime epoch must not be restored")
 	}
 	var ownerID, leaseExpiresAt any
 	if err := db.QueryRowContext(ctx, "SELECT runtime_owner_id, runtime_lease_expires_at FROM world_instances WHERE id=$1", entry.WorldInstanceID).Scan(&ownerID, &leaseExpiresAt); err != nil {
