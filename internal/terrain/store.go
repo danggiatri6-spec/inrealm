@@ -9,9 +9,9 @@ import (
 )
 
 var (
-	ErrNotFound  = errors.New("terrain chunk not found")
-	ErrForbidden = errors.New("terrain chunk access denied")
-	ErrVersionConflict = errors.New("terrain chunk version conflict")
+	ErrNotFound           = errors.New("terrain chunk not found")
+	ErrForbidden          = errors.New("terrain chunk access denied")
+	ErrVersionConflict    = errors.New("terrain chunk version conflict")
 	ErrLegacyLayerConflict = errors.New("legacy terrain write conflicts with a newer layer-aware edit")
 )
 
@@ -218,12 +218,7 @@ func (s SQLStore) PutChunkWithEvent(
 	if errors.Is(err, sql.ErrNoRows) {
 		var layerExists bool
 		if checkErr := tx.QueryRowContext(ctx, `
-			SELECT EXISTS (
-				SELECT 1 FROM world_terrain_layers
-				WHERE world_id = $1
-				ORDER BY created_at, id
-				LIMIT 1
-			)
+			SELECT EXISTS (SELECT 1 FROM world_terrain_layers WHERE world_id = $1)
 		`, worldID).Scan(&layerExists); checkErr != nil {
 			return Chunk{}, fmt.Errorf("check default terrain layer after bridge conflict: %w", checkErr)
 		}
