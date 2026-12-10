@@ -32,9 +32,16 @@ type fakeLayerStore struct {
 	createErr error
 	getWaterErr error
 	putWaterErr error
+	manifest TerrainManifest
+	manifestUserID string
+	manifestErr error
 }
 
-func (f *fakeLayerStore) GetTerrainManifest(_ context.Context, userID, worldID string) (TerrainManifest, error) {\n\tf.manifestUserID = userID\n\treturn f.manifest, f.manifestErr\n}\nfunc (f *fakeLayerStore) ListLayers(_ context.Context, userID, worldID string) ([]Layer, error) {
+func (f *fakeLayerStore) GetTerrainManifest(_ context.Context, userID, worldID string) (TerrainManifest, error) {
+\tf.manifestUserID = userID
+\treturn f.manifest, f.manifestErr
+}
+func (f *fakeLayerStore) ListLayers(_ context.Context, userID, worldID string) ([]Layer, error) {
 	f.createUserID = userID
 	return f.layers, f.listErr
 }
