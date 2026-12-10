@@ -1236,6 +1236,382 @@ paths:
           description: Caller cannot manage members
         "404":
           description: World or removable member not found
+  /api/v1/worlds/{worldID}/terrain/layers:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: List terrain layers visible to the authenticated principal
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Ordered terrain layers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TerrainLayer"
+        "401":
+          description: Authentication required
+        "403":
+          description: World is not visible to caller
+        "404":
+          description: World not found
+    post:
+      summary: Create a terrain layer (owner, admin or active-world editor)
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTerrainLayer"
+      responses:
+        "201":
+          description: Created terrain layer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TerrainLayer"
+        "400":
+          description: Invalid layer name or elevation range
+        "401":
+          description: Authentication required
+        "403":
+          description: Caller cannot edit terrain layers
+        "404":
+          description: World not found
+        "409":
+          description: World has reached the 32-layer limit
+  /api/v1/worlds/{worldID}/terrain/layers/{layerID}:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: layerID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      summary: Update layer metadata and elevation bounds using optimistic concurrency
+      description: expected_version must equal the current layer version. The update is rejected if the new height range would exclude any stored terrain sample.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateTerrainLayer"
+      responses:
+        "200":
+          description: Updated layer with incremented version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TerrainLayer"
+        "400":
+          description: Invalid layer metadata or expected version
+        "401":
+          description: Authentication required
+        "403":
+          description: Caller cannot edit terrain layers
+        "404":
+          description: Layer not found
+        "409":
+          description: Version conflict or new height range excludes existing samples
+  /api/v1/worlds/{worldID}/terrain/layers/{layerID}/chunks/{chunkX}/{chunkY}:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: layerID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: chunkX
+        required: true
+        schema:
+          type: integer
+          format: int32
+      - in: path
+        name: chunkY
+        required: true
+        schema:
+          type: integer
+          format: int32
+    get:
+      summary: Read one versioned terrain chunk from a layer
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Layer-relative height samples and current chunk version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TerrainLayerChunk"
+        "400":
+          description: Invalid path
+        "401":
+          description: Authentication required
+        "403":
+          description: Layer is not visible to caller
+        "404":
+          description: Layer or chunk not found
+    put:
+      summary: Create or update a layer terrain chunk
+      description: expected_version is 0 when creating and the current version when updating. Height offsets are row-major metres relative to the layer reference elevation and must remain inside that layer's configured min/max range.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutTerrainLayerChunk"
+      responses:
+        "200":
+          description: Saved chunk with incremented version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TerrainLayerChunk"
+        "400":
+          description: Invalid dimensions, spacing, sample count or height offset
+        "401":
+          description: Authentication required
+        "403":
+          description: Caller cannot edit terrain
+        "404":
+          description: Layer not found
+        "409":
+          description: Chunk version conflict
+  /api/v1/worlds/{worldID}/terrain/layers/{layerID}/water:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: layerID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Read the independent water surface elevation for a layer
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Water surface elevation in absolute Scene metres
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TerrainLayerWaterConfig"
+        "401":
+          description: Authentication required
+        "403":
+          description: Layer is not visible to caller
+        "404":
+          description: Layer water configuration not found
+    put:
+      summary: Create or update the layer water surface elevation
+      description: surface_elevation_m is an absolute Scene elevation, not a layer-relative offset. expected_version is 0 for initial creation or the current water_config_version for updates. Terrain at or above the surface is dry; terrain below it has positive derived water depth.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutTerrainLayerWaterConfig"
+      responses:
+        "200":
+          description: Saved water configuration with incremented version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TerrainLayerWaterConfig"
+        "400":
+          description: Invalid expected version or non-finite elevation
+        "401":
+          description: Authentication required
+        "403":
+          description: Caller cannot edit water configuration
+        "404":
+          description: Layer not found
+        "409":
+          description: Water configuration version conflict
+  /api/v1/worlds/{worldID}/terrain/layers/{layerID}/water-bodies:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: layerID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: List river, lake and ocean geometry assigned to a layer
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Water bodies in Scene-local XY coordinates
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TerrainWaterBody"
+        "401":
+          description: Authentication required
+        "403":
+          description: Layer is not visible to caller
+        "404":
+          description: Layer not found
+    post:
+      summary: Create a water body in a terrain layer
+      description: Rivers use LineString or MultiLineString geometry. Lakes and oceans use Polygon or MultiPolygon geometry. Coordinates are 2D Scene-local XY metre pairs.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTerrainWaterBody"
+      responses:
+        "201":
+          description: Created water body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TerrainWaterBody"
+        "400":
+          description: Invalid type or geometry
+        "401":
+          description: Authentication required
+        "403":
+          description: Caller cannot edit water bodies
+        "404":
+          description: Layer not found
+  /api/v1/worlds/{worldID}/terrain/layers/{layerID}/water-bodies/{bodyID}:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: layerID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: bodyID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      summary: Update a water body using optimistic concurrency
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateTerrainWaterBody"
+      responses:
+        "200":
+          description: Updated water body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TerrainWaterBody"
+        "400":
+          description: Invalid request or expected version
+        "401":
+          description: Authentication required
+        "403":
+          description: Caller cannot edit water bodies
+        "404":
+          description: Water body not found
+        "409":
+          description: Water body version conflict
+    delete:
+      summary: Delete a water body using optimistic concurrency
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeleteTerrainWaterBody"
+      responses:
+        "204":
+          description: Water body deleted
+        "400":
+          description: Invalid expected version
+        "401":
+          description: Authentication required
+        "403":
+          description: Caller cannot delete water bodies
+        "404":
+          description: Water body not found
+        "409":
+          description: Water body version conflict
   /api/v1/worlds/{worldID}/terrain/chunks/{chunkX}/{chunkY}:
     parameters:
       - in: path
@@ -1315,6 +1691,201 @@ components:
       name: X-InRealm-Dev-User-ID
       description: Local development only. Never enable on a public or shared network.
   schemas:
+    CreateTerrainLayer:
+      type: object
+      additionalProperties: false
+      required: [name, reference_elevation_m, min_height_offset_m, max_height_offset_m]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        reference_elevation_m:
+          type: number
+          description: Absolute elevation of this layer's local zero plane in Scene metres.
+        min_height_offset_m:
+          type: number
+          description: Minimum permitted terrain sample offset relative to reference_elevation_m.
+        max_height_offset_m:
+          type: number
+          description: Maximum permitted terrain sample offset relative to reference_elevation_m.
+    UpdateTerrainLayer:
+      allOf:
+        - $ref: "#/components/schemas/CreateTerrainLayer"
+        - type: object
+          required: [expected_version]
+          properties:
+            expected_version:
+              type: integer
+              format: int64
+              minimum: 1
+    TerrainLayer:
+      type: object
+      required: [id, world_id, name, reference_elevation_m, min_height_offset_m, max_height_offset_m, version]
+      properties:
+        id:
+          type: string
+          format: uuid
+        world_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        reference_elevation_m:
+          type: number
+        min_height_offset_m:
+          type: number
+        max_height_offset_m:
+          type: number
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+    PutTerrainLayerChunk:
+      type: object
+      additionalProperties: false
+      required: [expected_version, samples_per_side, chunk_world_size, sample_spacing, height_offsets]
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 0
+        samples_per_side:
+          type: integer
+          minimum: 2
+          maximum: 129
+        chunk_world_size:
+          type: number
+          exclusiveMinimum: 0
+          exclusiveMaximum: 1000000
+        sample_spacing:
+          type: number
+          exclusiveMinimum: 0
+          exclusiveMaximum: 1000000
+        height_offsets:
+          type: array
+          minItems: 4
+          maxItems: 16641
+          items:
+            type: number
+            description: Finite height offset in metres relative to the layer reference elevation.
+    TerrainLayerChunk:
+      type: object
+      required: [world_id, layer_id, chunk_x, chunk_y, samples_per_side, chunk_world_size, sample_spacing, height_offsets, version]
+      properties:
+        world_id:
+          type: string
+          format: uuid
+        layer_id:
+          type: string
+          format: uuid
+        chunk_x:
+          type: integer
+          format: int32
+        chunk_y:
+          type: integer
+          format: int32
+        samples_per_side:
+          type: integer
+        chunk_world_size:
+          type: number
+        sample_spacing:
+          type: number
+        height_offsets:
+          type: array
+          items:
+            type: number
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+    PutTerrainLayerWaterConfig:
+      type: object
+      additionalProperties: false
+      required: [expected_version, surface_elevation_m]
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 0
+        surface_elevation_m:
+          type: number
+          description: Absolute water surface elevation in Scene metres.
+    TerrainLayerWaterConfig:
+      type: object
+      required: [world_id, layer_id, surface_elevation_m, water_config_version]
+      properties:
+        world_id:
+          type: string
+          format: uuid
+        layer_id:
+          type: string
+          format: uuid
+        surface_elevation_m:
+          type: number
+        water_config_version:
+          type: integer
+          format: int64
+          minimum: 1
+    CreateTerrainWaterBody:
+      type: object
+      additionalProperties: false
+      required: [water_type, geometry]
+      properties:
+        water_type:
+          type: string
+          enum: [river, lake, ocean]
+        name:
+          type: string
+          maxLength: 120
+        geometry:
+          type: object
+          description: GeoJSON geometry in Scene-local XY metres; 2D coordinates only.
+          additionalProperties: true
+    UpdateTerrainWaterBody:
+      allOf:
+        - $ref: "#/components/schemas/CreateTerrainWaterBody"
+        - type: object
+          required: [expected_version]
+          properties:
+            expected_version:
+              type: integer
+              format: int64
+              minimum: 1
+    DeleteTerrainWaterBody:
+      type: object
+      additionalProperties: false
+      required: [expected_version]
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+    TerrainWaterBody:
+      type: object
+      required: [id, world_id, layer_id, water_type, name, geometry, version]
+      properties:
+        id:
+          type: string
+          format: uuid
+        world_id:
+          type: string
+          format: uuid
+        layer_id:
+          type: string
+          format: uuid
+        water_type:
+          type: string
+          enum: [river, lake, ocean]
+        name:
+          type: string
+        geometry:
+          type: object
+          additionalProperties: true
+        version:
+          type: integer
+          format: int64
+          minimum: 1
     PublishScenePackage:
       type: object
       additionalProperties: false
