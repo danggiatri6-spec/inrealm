@@ -121,14 +121,19 @@ contract above:
   chunk-version checks and layer-specific height-offset range validation.
 - Implemented in Go: GET/PUT per-layer Water Surface configuration with
   optimistic water-config version checks.
+- Implemented in Go: River/Lake/Ocean Water Body list/create/update/delete.
+  Rivers accept LineString/MultiLineString geometry; lakes and oceans accept
+  Polygon/MultiPolygon geometry. Coordinates are finite, bounded, 2D Scene-local
+  XY values; polygon rings must be closed.
 - Implemented in migrations: one default water-surface row for every existing
   and newly created Terrain Layer.
-- Still pending: PATCH Layer configuration, River/Lake/Ocean Water Body CRUD,
-  and transactional runtime invalidation events for layer/chunk/water mutations.
-- The legacy Terrain chunk write still persists its existing
-  `terrain.chunk.updated` event transactionally. Do not assume the new
-  layer-aware write endpoints publish an equivalent event until that work is
-  implemented and tested.
+- Implemented transactionally with durable runtime invalidation events:
+  `terrain.layer.created`, `terrain.layer.chunk.updated`,
+  `terrain.layer.water.updated`, and all three Water Body CRUD event types.
+  Events are committed with the mutation and published only after commit.
+- Still pending: PATCH Layer configuration and its `terrain.layer.updated`
+  event. The Viewer data client and native Terrain/Water adapters are also
+  separate pending work.
 
 ## Compatibility and acceptance gates
 
