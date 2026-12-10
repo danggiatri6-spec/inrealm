@@ -176,6 +176,24 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 	if defaultWater.SurfaceElevationM != 0 || defaultWater.WaterConfigVersion != 1 {
 		t.Fatalf("unexpected default layer water config: %+v", defaultWater)
 	}
+	// A newly-created layer must receive its own default water surface from the
+	// database trigger; changing another layer must not mutate this configuration.
+	lowerDefaultWater, err := store.GetWaterConfig(ctx, ownerID, created.ID, lower.ID)
+	if err != nil {
+		t.Fatalf("read lower layer default water config: %v", err)
+	}
+	if lowerDefaultWater.SurfaceElevationM != 0 || lowerDefaultWater.WaterConfigVersion != 1 {
+		t.Fatalf("unexpected lower layer default water config: %+v", lowerDefaultWater)
+	}
+	if _, err := store.GetWaterConfig(ctx, strangerID, created.ID, upper.ID); err != ErrForbidden {
+		t.Fatalf("private-world stranger water read error = %v, want ErrForbidden", err)
+	}
+	if _, err := store.PutWaterConfig(ctx, strangerID, created.ID, upper.ID, 1, 220); err != ErrForbidden {
+		t.Fatalf("private-world stranger water write error = %v, want ErrForbidden", err)
+	}
+	if _, err := store.PutWaterConfig(ctx, ownerID, created.ID, upper.ID, 0, 220); err != ErrVersionConflict {
+		t.Fatalf("zero-version water config insert over existing row error = %v, want ErrVersionConflict", err)
+	}
 	updatedWater, err := store.PutWaterConfig(ctx, editorID, created.ID, upper.ID, 1, 215)
 	if err != nil { t.Fatalf("update layer water config: %v", err) }
 	if updatedWater.SurfaceElevationM != 215 || updatedWater.WaterConfigVersion != 2 {
