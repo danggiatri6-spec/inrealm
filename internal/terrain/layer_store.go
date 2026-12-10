@@ -167,7 +167,9 @@ func (s SQLStore) PutWaterConfig(ctx context.Context, userID, worldID, layerID s
 		INSERT INTO world_terrain_layer_water (world_id, layer_id, surface_elevation_m, water_config_version, updated_by)
 		SELECT l.world_id, l.id, $4, 1, $3
 		FROM world_terrain_layers l JOIN worlds w ON w.id=l.world_id
-		WHERE l.world_id=$1 AND l.id=$2 AND $5=0 AND (
+		WHERE l.world_id=$1 AND l.id=$2
+		  AND ($5=0 OR EXISTS(SELECT 1 FROM world_terrain_layer_water current_water
+		    WHERE current_water.world_id=l.world_id AND current_water.layer_id=l.id)) AND (
 			w.owner_user_id=$3 OR EXISTS(SELECT 1 FROM world_memberships m
 			  WHERE m.world_id=w.id AND m.user_id=$3
 			    AND (m.membership_role IN ('owner','admin') OR
