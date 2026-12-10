@@ -8,9 +8,9 @@ CREATE TABLE IF NOT EXISTS world_terrain_layers (
     name TEXT NOT NULL DEFAULT 'Ground',
     reference_elevation_m DOUBLE PRECISION NOT NULL DEFAULT 0
         CHECK (reference_elevation_m > '-Infinity'::float8 AND reference_elevation_m < 'Infinity'::float8),
-    min_height_offset_m DOUBLE PRECISION NOT NULL DEFAULT -100
+    min_height_offset_m DOUBLE PRECISION NOT NULL DEFAULT -100000
         CHECK (min_height_offset_m > '-Infinity'::float8 AND min_height_offset_m < 'Infinity'::float8),
-    max_height_offset_m DOUBLE PRECISION NOT NULL DEFAULT 100
+    max_height_offset_m DOUBLE PRECISION NOT NULL DEFAULT 100000
         CHECK (max_height_offset_m > '-Infinity'::float8 AND max_height_offset_m < 'Infinity'::float8),
     version BIGINT NOT NULL DEFAULT 1 CHECK (version > 0),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
