@@ -12,4 +12,11 @@ SET legacy_source_version = COALESCE((
     WHERE c.world_id = lc.world_id
       AND c.chunk_x = lc.chunk_x
       AND c.chunk_y = lc.chunk_y
-), 0);
+), 0)
+WHERE lc.layer_id = (
+    SELECT l.id
+    FROM world_terrain_layers l
+    WHERE l.world_id = lc.world_id
+    ORDER BY l.created_at, l.id
+    LIMIT 1
+);
