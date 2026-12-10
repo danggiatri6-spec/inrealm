@@ -10,7 +10,7 @@ import (
 	"github.com/danggiatri6-spec/inrealm/internal/identity"
 )
 
-func (h Handler) registerLayerChunkRoutes(mux *http.ServeMux, auth identity.Authenticator) {
+func (h Handler) registerLayerChunkRoutes(mux *http.ServeMux, auth identity.Authenticator) {\n\th.registerLayerChunkBatchRoute(mux, auth)
 	mux.Handle("GET /api/v1/worlds/{worldID}/terrain/layers/{layerID}/chunks/{chunkX}/{chunkY}", auth.Middleware(http.HandlerFunc(h.getLayerChunk)))
 	mux.Handle("PUT /api/v1/worlds/{worldID}/terrain/layers/{layerID}/chunks/{chunkX}/{chunkY}", auth.Middleware(http.HandlerFunc(h.putLayerChunk)))
 	h.registerWaterBodyRoutes(mux, auth)
