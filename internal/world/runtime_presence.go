@@ -331,7 +331,7 @@ func (h *PresenceHub) touchLocalSession(sessionID string, at time.Time) {
 
 // expireRemotePresence removes remote members whose last transient heartbeat
 // is older than the WebSocket lease. A leave event is broadcast locally so
-// connected Viewers do not retain avatars from a crashed backend node.
+// connected Viewers do not retain stale online-session indicators.
 func (h *PresenceHub) expireRemotePresence(now time.Time) {
 	var expired []PresenceEvent
 	h.mu.Lock()
