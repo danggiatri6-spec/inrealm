@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 )
 
@@ -92,7 +91,7 @@ func (s SQLStore) PutLayerChunk(ctx context.Context,userID,worldID,layerID strin
 	err=tx.QueryRowContext(ctx,`INSERT INTO world_terrain_layer_chunks(
 		world_id,layer_id,chunk_x,chunk_y,samples_per_side,chunk_world_size,sample_spacing,
 		height_offsets,version,updated_by,updated_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,1,$9,now())
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8::jsonb,1,$9,now() WHERE $10=0
 		ON CONFLICT(world_id,layer_id,chunk_x,chunk_y) DO UPDATE SET
 			samples_per_side=EXCLUDED.samples_per_side,
 			chunk_world_size=EXCLUDED.chunk_world_size,
@@ -122,4 +121,3 @@ func validateLayerChunkPath(rChunkX,rChunkY string)(int32,int32,bool){
 	return int32(x),int32(y),true
 }
 
-var _ = math.MaxFloat64
