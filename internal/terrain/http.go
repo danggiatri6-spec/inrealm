@@ -30,6 +30,7 @@ func (h Handler) Register(mux *http.ServeMux, auth identity.Authenticator) {
 		auth.Middleware(http.HandlerFunc(h.getChunk)))
 	mux.Handle("PUT /api/v1/worlds/{worldID}/terrain/chunks/{chunkX}/{chunkY}",
 		auth.Middleware(http.HandlerFunc(h.putChunk)))
+	h.registerLayerRoutes(mux, auth)
 }
 
 func parseChunkPath(r *http.Request) (string, int32, int32, bool) {
