@@ -381,7 +381,10 @@ func (s SQLStore) GetLatestRuntimeSnapshot(ctx context.Context, sessionID, userI
 		}
 		snapshot.SnapshotPayload = json.RawMessage(canonicalStoredPayload)
 		sum := sha256.Sum256(snapshot.SnapshotPayload)
-		if hex.EncodeToString(sum[:]) != snapshot.PayloadSHA256 { continue }
+		if hex.EncodeToString(sum[:]) != snapshot.PayloadSHA256 ||
+			!runtimeSnapshotIntegrity(snapshot.SnapshotPayload, snapshot.SnapshotFormatVersion, snapshot.WorldInstanceID, snapshot.ThroughSequence) {
+			continue
+		}
 		// encoding/json compacts RawMessage when embedding it in the HTTP response.
 		// Publish a second digest over those exact wire bytes so clients can verify
 		// without reimplementing PostgreSQL jsonb canonicalization.
