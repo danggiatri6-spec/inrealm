@@ -60,6 +60,7 @@ func TestValidateWaterPolygonTopology(t *testing.T) {
 		{name:"valid polygon with interior ring",input:polygonInput([][][]float64{outer,hole})},
 		{name:"small non-zero area polygon",input:polygonInput([][][]float64{{{0,0},{0.0000001,0},{0.0000001,0.0000001},{0,0}}})},
 		{name:"self intersecting bow tie",wantErr:true,input:polygonInput([][][]float64{{{0,0},{10,10},{0,10},{10,0},{0,0}}})},
+		{name:"adjacent edges reverse over one another",wantErr:true,input:polygonInput([][][]float64{{{0,0},{2,0},{1,0},{1,2},{0,0}}})},
 		{name:"zero area ring",wantErr:true,input:polygonInput([][][]float64{{{0,0},{5,0},{10,0},{0,0}}})},
 		{name:"interior ring outside exterior",wantErr:true,input:polygonInput([][][]float64{outer,{{30,30},{30,35},{35,35},{35,30},{30,30}}})},
 		{name:"interior ring intersects exterior",wantErr:true,input:polygonInput([][][]float64{outer,{{-1,5},{5,5},{5,10},{-1,10},{-1,5}}})},
