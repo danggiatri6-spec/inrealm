@@ -234,18 +234,26 @@ func (s SQLStore) createRuntimeSnapshot(ctx context.Context, userID, instanceID 
 		       l.min_height_offset_m, l.max_height_offset_m, l.version,
 		       wc.surface_elevation_m, wc.water_config_version
 		FROM world_terrain_layers l
-		JOIN world_terrain_layer_water wc ON wc.world_id=l.world_id AND wc.layer_id=l.id
+		LEFT JOIN world_terrain_layer_water wc ON wc.world_id=l.world_id AND wc.layer_id=l.id
 		WHERE l.world_id=$1 ORDER BY l.created_at, l.id
 	`, worldID)
 	if err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("query snapshot terrain layers: %w", err) }
 	for layerRows.Next() {
 		var layer RuntimeSnapshotTerrainLayer
+		var waterSurface sql.NullFloat64
+		var waterVersion sql.NullInt64
 		if err := layerRows.Scan(&layer.ID, &layer.Name, &layer.ReferenceElevationM,
 			&layer.MinHeightOffsetM, &layer.MaxHeightOffsetM, &layer.Version,
-			&layer.WaterConfig.SurfaceElevationM, &layer.WaterConfig.WaterConfigVersion); err != nil {
+			&waterSurface, &waterVersion); err != nil {
 			layerRows.Close()
 			return RuntimeSnapshot{}, false, fmt.Errorf("scan snapshot terrain layer: %w", err)
 		}
+		if !waterSurface.Valid || !waterVersion.Valid || waterVersion.Int64 < 1 {
+			layerRows.Close()
+			return RuntimeSnapshot{}, false, fmt.Errorf("terrain layer %s is missing a valid water configuration", layer.ID)
+		}
+		layer.WaterConfig.SurfaceElevationM = waterSurface.Float64
+		layer.WaterConfig.WaterConfigVersion = waterVersion.Int64
 		layer.Chunks = make([]RuntimeSnapshotTerrainLayerChunk, 0)
 		layer.WaterBodies = make([]RuntimeSnapshotWaterBody, 0)
 		payload.TerrainLayers = append(payload.TerrainLayers, layer)
