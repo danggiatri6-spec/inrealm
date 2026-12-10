@@ -1578,6 +1578,23 @@ paths:
           format: uuid
     get:
       summary: List river, lake and ocean geometry assigned to a layer
+      parameters:
+        - in: query
+          name: after
+          required: false
+          description: UUID cursor returned as next_cursor by the previous page.
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: limit
+          required: false
+          description: Maximum number of items; defaults to 50 and is capped at 100. The server may return fewer items to keep the page payload within 4 MiB.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
       security:
         - bearerAuth: []
         - developmentUserHeader: []
@@ -1594,6 +1611,12 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/TerrainWaterBody"
+                  next_cursor:
+                    type: string
+                    format: uuid
+                    description: Present only when another page is available.
+        "400":
+          description: Invalid cursor or limit
         "401":
           description: Authentication required
         "403":
