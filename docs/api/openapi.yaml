@@ -979,6 +979,68 @@ paths:
           description: Invalid request or unsupported protocol
         "403":
           description: World or scene access denied
+  /api/v1/instances/{instanceID}/snapshots:
+    parameters:
+      - in: path
+        name: instanceID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Capture an authoritative runtime snapshot for a running instance
+      description: Requires an active, unexpired owner or admin session for the instance. The snapshot is captured under the instance row lock so its through_sequence and persisted runtime state are consistent with durable runtime mutations. Snapshot format version 2 includes legacy terrain_chunks plus the complete multi-layer terrain and water state.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "201":
+          description: Runtime snapshot captured and persisted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RuntimeSnapshot"
+        "400":
+          description: Invalid instance ID
+        "401":
+          description: Authentication required
+        "403":
+          description: Active owner or admin session required
+        "413":
+          description: Runtime state exceeds the 8 MiB snapshot limit
+        "503":
+          description: Runtime snapshot storage unavailable
+  /api/v1/world-sessions/{sessionID}/snapshot:
+    parameters:
+      - in: path
+        name: sessionID
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Retrieve the latest checksum-valid runtime snapshot for a world session
+      description: Requires the authenticated owner of an active, unexpired session in a running instance. The response includes the database payload checksum and a wire-payload checksum that clients can verify over the compact JSON payload bytes. Snapshot payload format version 2 preserves legacy terrain_chunks and adds terrain_layers with per-layer chunks and water state.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Latest checksum-valid runtime snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RuntimeSnapshot"
+        "400":
+          description: Invalid session ID
+        "401":
+          description: Authentication required
+        "403":
+          description: Session is not owned by caller or is no longer active
+        "404":
+          description: No runtime snapshot is available
+        "503":
+          description: Runtime snapshot storage unavailable
   /api/v1/world-sessions/{sessionID}/checkpoint:
     parameters:
       - in: path
@@ -1703,6 +1765,139 @@ components:
       name: X-InRealm-Dev-User-ID
       description: Local development only. Never enable on a public or shared network.
   schemas:
+    RuntimeSnapshot:
+      type: object
+      required: [id, world_instance_id, through_sequence, snapshot_format_version, snapshot_payload, payload_sha256, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        world_instance_id:
+          type: string
+          format: uuid
+        through_sequence:
+          type: integer
+          format: int64
+          minimum: 0
+        snapshot_format_version:
+          type: integer
+          enum: [2]
+          description: Persisted snapshot envelope version. Version 2 contains the multi-layer terrain and water payload.
+        snapshot_payload:
+          $ref: "#/components/schemas/RuntimeSnapshotPayloadV2"
+        payload_sha256:
+          type: string
+          pattern: "^[a-f0-9]{64}$"
+          description: SHA-256 of the PostgreSQL jsonb canonical text representation of snapshot_payload.
+        payload_sha256_wire:
+          type: string
+          pattern: "^[a-f0-9]{64}$"
+          description: SHA-256 of the compact JSON wire representation of snapshot_payload, provided for client-side verification.
+        created_at:
+          type: string
+          format: date-time
+    RuntimeSnapshotPayloadV2:
+      type: object
+      required: [format_version, world_id, world_instance_id, through_sequence, captured_at, entities, terrain_chunks, terrain_layers]
+      properties:
+        format_version:
+          type: integer
+          enum: [2]
+        world_id:
+          type: string
+          format: uuid
+        world_instance_id:
+          type: string
+          format: uuid
+        through_sequence:
+          type: integer
+          format: int64
+          minimum: 0
+        captured_at:
+          type: string
+          format: date-time
+        entities:
+          type: array
+          items:
+            type: object
+            description: Authoritative runtime entities captured by the existing entity model.
+            additionalProperties: true
+        room_audio:
+          type: object
+          nullable: true
+          description: Existing room audio state when configured.
+          additionalProperties: true
+        terrain_chunks:
+          type: array
+          description: Legacy single-layer terrain chunks retained for compatibility with existing clients.
+          items:
+            type: object
+            required: [chunk_x, chunk_y, samples_per_side, chunk_world_size, sample_spacing, elevations, version, updated_at]
+            properties:
+              chunk_x: { type: integer, format: int32 }
+              chunk_y: { type: integer, format: int32 }
+              samples_per_side: { type: integer, format: int32 }
+              chunk_world_size: { type: number }
+              sample_spacing: { type: number }
+              elevations:
+                type: array
+                items: { type: number }
+              version: { type: integer, format: int64 }
+              updated_at: { type: string, format: date-time }
+        terrain_layers:
+          type: array
+          description: Complete independent Terrain and Water state for each Scene layer.
+          items:
+            $ref: "#/components/schemas/RuntimeSnapshotTerrainLayerV2"
+    RuntimeSnapshotTerrainLayerV2:
+      type: object
+      required: [id, name, reference_elevation_m, min_height_offset_m, max_height_offset_m, version, water_config, chunks, water_bodies]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        reference_elevation_m: { type: number }
+        min_height_offset_m: { type: number }
+        max_height_offset_m: { type: number }
+        version: { type: integer, format: int64 }
+        water_config:
+          type: object
+          required: [surface_elevation_m, water_config_version]
+          properties:
+            surface_elevation_m: { type: number }
+            water_config_version: { type: integer, format: int64 }
+        chunks:
+          type: array
+          items:
+            type: object
+            required: [chunk_x, chunk_y, samples_per_side, chunk_world_size, sample_spacing, height_offsets, version, updated_at]
+            properties:
+              chunk_x: { type: integer, format: int32 }
+              chunk_y: { type: integer, format: int32 }
+              samples_per_side: { type: integer, format: int32 }
+              chunk_world_size: { type: number }
+              sample_spacing: { type: number }
+              height_offsets:
+                type: array
+                items: { type: number }
+              version: { type: integer, format: int64 }
+              updated_at: { type: string, format: date-time }
+        water_bodies:
+          type: array
+          items:
+            type: object
+            required: [id, water_type, name, geometry, version, updated_at]
+            properties:
+              id: { type: string, format: uuid }
+              water_type:
+                type: string
+                enum: [river, lake, ocean]
+              name: { type: string }
+              geometry:
+                type: object
+                description: Scene-local XY water-body geometry.
+                additionalProperties: true
+              version: { type: integer, format: int64 }
+              updated_at: { type: string, format: date-time }
     CreateTerrainLayer:
       type: object
       additionalProperties: false
