@@ -65,7 +65,7 @@ func (s SQLStore) AcknowledgeRuntimeEvents(ctx context.Context, sessionID, userI
 		FROM world_instances i
 		WHERE s.id = $1 AND s.user_id = $2 AND s.instance_id = i.id
 		  AND s.status = 'active' AND s.lease_expires_at > now()
-		  AND i.status = 'running' AND $3 <= i.last_event_sequence
+		  AND s.runtime_epoch = i.runtime_epoch AND i.status = 'running' AND $3 <= i.last_event_sequence
 		RETURNING s.last_ack_server_sequence
 	`, sessionID, userID, sequence).Scan(&acknowledged)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -74,7 +74,7 @@ func (s SQLStore) AcknowledgeRuntimeEvents(ctx context.Context, sessionID, userI
 		if checkErr := s.DB.QueryRowContext(ctx, `
 			SELECT EXISTS(SELECT 1 FROM world_sessions s JOIN world_instances i ON i.id=s.instance_id
 				WHERE s.id=$1 AND s.user_id=$2 AND s.status='active' AND s.lease_expires_at>now()
-				  AND i.status='running'), COALESCE((SELECT i.last_event_sequence FROM world_sessions s
+				  AND s.runtime_epoch=i.runtime_epoch AND i.status='running'), COALESCE((SELECT i.last_event_sequence FROM world_sessions s
 				JOIN world_instances i ON i.id=s.instance_id WHERE s.id=$1 AND s.user_id=$2),0)
 		`, sessionID, userID).Scan(&exists, &latest); checkErr != nil {
 			return 0, fmt.Errorf("check runtime acknowledgement: %w", checkErr)
@@ -100,7 +100,7 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 		SELECT i.id::text, i.last_event_sequence
 		FROM world_sessions s JOIN world_instances i ON i.id=s.instance_id
 		WHERE s.id=$1 AND s.user_id=$2 AND s.status='active'
-		  AND s.lease_expires_at>now() AND i.status='running'
+		  AND s.lease_expires_at>now() AND s.runtime_epoch=i.runtime_epoch AND i.status='running'
 	`, sessionID, userID).Scan(&result.WorldInstanceID, &result.LatestSequence)
 	if errors.Is(err, sql.ErrNoRows) { return RuntimeEventReplay{}, ErrRuntimeSessionExpired }
 	if err != nil { return RuntimeEventReplay{}, fmt.Errorf("load runtime replay bounds: %w", err) }
