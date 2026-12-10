@@ -271,6 +271,13 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 	chunkUpdateResponse,err:=serverA.Client().Do(chunkUpdateRequest);if err!=nil{t.Fatalf("update layer chunk: %v",err)}
 	chunkUpdateBody,_:=io.ReadAll(chunkUpdateResponse.Body);_ = chunkUpdateResponse.Body.Close()
 	if chunkUpdateResponse.StatusCode!=http.StatusOK{t.Fatalf("layer chunk update status=%d body=%s",chunkUpdateResponse.StatusCode,chunkUpdateBody)}
+	layerUpdateRequest,err:=http.NewRequest(http.MethodPatch,
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID,
+		strings.NewReader(`{"expected_version":1,"name":"Upper Revised","reference_elevation_m":210,"min_height_offset_m":-40,"max_height_offset_m":90}`))
+	if err!=nil{t.Fatalf("create layer update request: %v",err)}
+	layerUpdateResponse,err:=serverA.Client().Do(layerUpdateRequest);if err!=nil{t.Fatalf("update terrain layer: %v",err)}
+	layerUpdateBody,_:=io.ReadAll(layerUpdateResponse.Body);_ = layerUpdateResponse.Body.Close()
+	if layerUpdateResponse.StatusCode!=http.StatusOK{t.Fatalf("layer update status=%d body=%s",layerUpdateResponse.StatusCode,layerUpdateBody)}
 
 	waterRequest,err:=http.NewRequest(http.MethodPut,
 		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID+"/water",
@@ -313,6 +320,7 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 
 	expectedEvents:=map[string]int{
 		"terrain.layer.created":1,
+		"terrain.layer.updated":1,
 		"terrain.layer.chunk.updated":2,
 		"terrain.layer.water.updated":2,
 		"terrain.layer.water_body.created":1,
