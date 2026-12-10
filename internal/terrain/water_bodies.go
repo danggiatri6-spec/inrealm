@@ -24,7 +24,7 @@ type UpdateWaterBodyInput struct {
 }
 
 type WaterBodyStore interface {
-	ListWaterBodies(ctx context.Context,userID,worldID,layerID string)([]WaterBody,error)
+	ListWaterBodies(ctx context.Context,userID,worldID,layerID,afterID string,limit int)([]WaterBody,string,error)
 	CreateWaterBody(ctx context.Context,userID,worldID,layerID string,input CreateWaterBodyInput)(WaterBody,error)
 	UpdateWaterBody(ctx context.Context,userID,worldID,layerID,bodyID string,input UpdateWaterBodyInput)(WaterBody,error)
 	DeleteWaterBody(ctx context.Context,userID,worldID,layerID,bodyID string,expectedVersion uint64) error
@@ -206,16 +206,39 @@ func scanWaterBody(row interface{Scan(...any)error})(WaterBody,error){
 	return item,nil
 }
 
-func(s SQLStore)ListWaterBodies(ctx context.Context,userID,worldID,layerID string)([]WaterBody,error){
-	if _,err:=s.getLayerForUser(ctx,nil,userID,worldID,layerID,false);err!=nil{return nil,err}
-	rows,err:=s.DB.QueryContext(ctx,`SELECT id::text,world_id::text,layer_id::text,water_type,name,geometry::text,version
-		FROM world_water_bodies WHERE world_id=$1 AND layer_id=$2 ORDER BY water_type,name,id`,worldID,layerID)
-	if err!=nil{return nil,fmt.Errorf("list water bodies: %w",err)}
+func (s SQLStore) ListWaterBodies(ctx context.Context, userID, worldID, layerID, afterID string, limit int) ([]WaterBody, string, error) {
+	if limit < 1 || limit > 100 { return nil, "", errors.New("water body page limit must be between 1 and 100") }
+	if _, err := s.getLayerForUser(ctx, nil, userID, worldID, layerID, false); err != nil { return nil, "", err }
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id::text,world_id::text,layer_id::text,water_type,name,geometry::text,version
+		FROM world_water_bodies
+		WHERE world_id=$1 AND layer_id=$2 AND ($3='' OR id>$3::uuid)
+		ORDER BY id
+		LIMIT $4
+	`, worldID, layerID, afterID, limit+1)
+	if err != nil { return nil, "", fmt.Errorf("list water bodies: %w", err) }
 	defer rows.Close()
-	items:=make([]WaterBody,0)
-	for rows.Next(){item,err:=scanWaterBody(rows);if err!=nil{return nil,err};items=append(items,item)}
-	if err:=rows.Err();err!=nil{return nil,err}
-	return items,nil
+
+	const maxPageBytes = 4 << 20
+	items := make([]WaterBody, 0, limit)
+	pageBytes := 0
+	hasMore := false
+	for rows.Next() {
+		item, scanErr := scanWaterBody(rows)
+		if scanErr != nil { return nil, "", scanErr }
+		encoded, marshalErr := json.Marshal(item.Geometry)
+		if marshalErr != nil { return nil, "", fmt.Errorf("measure water body geometry: %w", marshalErr) }
+		if len(items) >= limit || (len(items) > 0 && pageBytes+len(encoded) > maxPageBytes) {
+			hasMore = true
+			break
+		}
+		items = append(items, item)
+		pageBytes += len(encoded)
+	}
+	if err := rows.Err(); err != nil { return nil, "", err }
+	nextCursor := ""
+	if hasMore && len(items) > 0 { nextCursor = items[len(items)-1].ID }
+	return items, nextCursor, nil
 }
 
 func(s SQLStore)CreateWaterBody(ctx context.Context,userID,worldID,layerID string,input CreateWaterBodyInput)(WaterBody,error){
