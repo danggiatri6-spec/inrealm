@@ -23,6 +23,10 @@ type UpdateWaterBodyInput struct {
 	Geometry map[string]any `json:"geometry"`
 }
 
+const maxWaterBodiesPerLayer = 10000
+
+var ErrWaterBodyLimit = errors.New("terrain layer has reached its water body limit")
+
 type WaterBodyStore interface {
 	ListWaterBodies(ctx context.Context,userID,worldID,layerID,afterID string,limit int)([]WaterBody,string,error)
 	CreateWaterBody(ctx context.Context,userID,worldID,layerID string,input CreateWaterBodyInput)(WaterBody,error)
@@ -247,6 +251,16 @@ func(s SQLStore)CreateWaterBody(ctx context.Context,userID,worldID,layerID strin
 	geometry,err:=json.Marshal(input.Geometry);if err!=nil{return WaterBody{},err}
 	tx,err:=s.DB.BeginTx(ctx,nil);if err!=nil{return WaterBody{},err};defer tx.Rollback()
 	if _,err:=s.getLayerForUser(ctx,tx,userID,worldID,layerID,true);err!=nil{return WaterBody{},err}
+	// Serialize creates for this layer so concurrent requests cannot pass the
+	// per-layer cap using the same stale COUNT result.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, worldID, layerID); err != nil {
+		return WaterBody{}, fmt.Errorf("lock water body quota: %w", err)
+	}
+	var existingCount int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM world_water_bodies WHERE world_id=$1 AND layer_id=$2`, worldID, layerID).Scan(&existingCount); err != nil {
+		return WaterBody{}, fmt.Errorf("count layer water bodies: %w", err)
+	}
+	if existingCount >= maxWaterBodiesPerLayer { return WaterBody{}, ErrWaterBodyLimit }
 	item,err:=scanWaterBody(tx.QueryRowContext(ctx,`INSERT INTO world_water_bodies(world_id,layer_id,water_type,name,geometry,updated_by)
 		VALUES($1,$2,$3,$4,$5::jsonb,$6)
 		RETURNING id::text,world_id::text,layer_id::text,water_type,name,geometry::text,version`,
