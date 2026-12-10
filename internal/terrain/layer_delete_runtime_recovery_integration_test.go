@@ -195,10 +195,21 @@ func TestDeleteTerrainLayerRuntimeSnapshotAndReplay(t *testing.T) {
 	if retainedDeletionCount != 1 {
 		t.Fatalf("sleeping deletion event was not retained; count=%d", retainedDeletionCount)
 	}
-	if _, err := db.ExecContext(ctx, "UPDATE world_instances SET status='running' WHERE id=$1", sleepingEntry.WorldInstanceID); err != nil {
-		t.Fatalf("wake runtime instance: %v", err)
+	wokenEntry, err := worldStore.EnterWorld(ctx, ownerID, createdWorld.ID, world.EnterWorldInput{
+		ScenePackageID: pkg.ID, RoomKey: "sleeping", ProtocolVersion: 1,
+	})
+	if err != nil {
+		t.Fatalf("wake runtime instance through normal World Enter: %v", err)
 	}
-	sleepingReplay, err := worldStore.ReplayRuntimeEvents(ctx, sleepingEntry.SessionID, ownerID, sleepingBefore.ThroughSequence, 20)
+	if wokenEntry.WorldInstanceID != sleepingEntry.WorldInstanceID {
+		t.Fatalf("wake created a different runtime instance: old=%s new=%s",
+			sleepingEntry.WorldInstanceID, wokenEntry.WorldInstanceID)
+	}
+	if wokenEntry.SessionID != sleepingEntry.SessionID {
+		t.Fatalf("wake did not reuse the resumable user session: old=%s new=%s",
+			sleepingEntry.SessionID, wokenEntry.SessionID)
+	}
+	sleepingReplay, err := worldStore.ReplayRuntimeEvents(ctx, wokenEntry.SessionID, ownerID, sleepingBefore.ThroughSequence, 20)
 	if err != nil {
 		t.Fatalf("replay sleeping-room events after wake: %v", err)
 	}
