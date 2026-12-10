@@ -223,13 +223,15 @@ func scanWaterBody(row interface{Scan(...any)error})(WaterBody,error){
 func (s SQLStore) ListWaterBodies(ctx context.Context, userID, worldID, layerID, afterID string, limit int) ([]WaterBody, string, error) {
 	if limit < 1 || limit > 100 { return nil, "", errors.New("water body page limit must be between 1 and 100") }
 	if _, err := s.getLayerForUser(ctx, nil, userID, worldID, layerID, false); err != nil { return nil, "", err }
+	var cursor any
+	if afterID != "" { cursor = afterID }
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT id::text,world_id::text,layer_id::text,water_type,name,geometry::text,version
 		FROM world_water_bodies
-		WHERE world_id=$1 AND layer_id=$2 AND ($3='' OR id>$3::uuid)
+		WHERE world_id=$1 AND layer_id=$2 AND ($3::uuid IS NULL OR id>$3::uuid)
 		ORDER BY id
 		LIMIT $4
-	`, worldID, layerID, afterID, limit+1)
+	`, worldID, layerID, cursor, limit+1)
 	if err != nil { return nil, "", fmt.Errorf("list water bodies: %w", err) }
 	defer rows.Close()
 
