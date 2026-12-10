@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	runtimeSnapshotFormatVersion = 1
+	runtimeSnapshotFormatVersion = 2
 	runtimeSnapshotMaxBytes      = 8 << 20
 )
 
@@ -36,15 +36,53 @@ type RuntimeSnapshotTerrainChunk struct {
 	UpdatedAt      time.Time       `json:"updated_at"`
 }
 
+type RuntimeSnapshotTerrainLayerChunk struct {
+	ChunkX int32 `json:"chunk_x"`
+	ChunkY int32 `json:"chunk_y"`
+	SamplesPerSide int16 `json:"samples_per_side"`
+	ChunkWorldSize float64 `json:"chunk_world_size"`
+	SampleSpacing float64 `json:"sample_spacing"`
+	HeightOffsets json.RawMessage `json:"height_offsets"`
+	Version int64 `json:"version"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type RuntimeSnapshotWaterConfig struct {
+	SurfaceElevationM float64 `json:"surface_elevation_m"`
+	WaterConfigVersion int64 `json:"water_config_version"`
+}
+
+type RuntimeSnapshotWaterBody struct {
+	ID string `json:"id"`
+	Type string `json:"water_type"`
+	Name string `json:"name"`
+	Geometry json.RawMessage `json:"geometry"`
+	Version int64 `json:"version"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type RuntimeSnapshotTerrainLayer struct {
+	ID string `json:"id"`
+	Name string `json:"name"`
+	ReferenceElevationM float64 `json:"reference_elevation_m"`
+	MinHeightOffsetM float64 `json:"min_height_offset_m"`
+	MaxHeightOffsetM float64 `json:"max_height_offset_m"`
+	Version int64 `json:"version"`
+	WaterConfig RuntimeSnapshotWaterConfig `json:"water_config"`
+	Chunks []RuntimeSnapshotTerrainLayerChunk `json:"chunks"`
+	WaterBodies []RuntimeSnapshotWaterBody `json:"water_bodies"`
+}
+
 type RuntimeSnapshotPayload struct {
-	FormatVersion  int                           `json:"format_version"`
-	WorldID        string                        `json:"world_id"`
-	WorldInstanceID string                       `json:"world_instance_id"`
-	ThroughSequence int64                        `json:"through_sequence"`
-	CapturedAt     time.Time                     `json:"captured_at"`
-	Entities       []Entity                      `json:"entities"`
-	RoomAudio      *RoomAudioState               `json:"room_audio,omitempty"`
-	TerrainChunks  []RuntimeSnapshotTerrainChunk `json:"terrain_chunks"`
+	FormatVersion int `json:"format_version"`
+	WorldID string `json:"world_id"`
+	WorldInstanceID string `json:"world_instance_id"`
+	ThroughSequence int64 `json:"through_sequence"`
+	CapturedAt time.Time `json:"captured_at"`
+	Entities []Entity `json:"entities"`
+	RoomAudio *RoomAudioState `json:"room_audio,omitempty"`
+	TerrainChunks []RuntimeSnapshotTerrainChunk `json:"terrain_chunks"`
+	TerrainLayers []RuntimeSnapshotTerrainLayer `json:"terrain_layers"`
 }
 
 type RuntimeSnapshot struct {
@@ -133,6 +171,7 @@ func (s SQLStore) createRuntimeSnapshot(ctx context.Context, userID, instanceID 
 		CapturedAt: time.Now().UTC(),
 		Entities: make([]Entity, 0),
 		TerrainChunks: make([]RuntimeSnapshotTerrainChunk, 0),
+		TerrainLayers: make([]RuntimeSnapshotTerrainLayer, 0),
 	}
 
 	entityRows, err := tx.QueryContext(ctx, `SELECT `+entityReturning+`
@@ -187,6 +226,87 @@ func (s SQLStore) createRuntimeSnapshot(ctx context.Context, userID, instanceID 
 	}
 	if err := terrainRows.Err(); err != nil { terrainRows.Close(); return RuntimeSnapshot{}, false, fmt.Errorf("iterate snapshot terrain: %w", err) }
 	if err := terrainRows.Close(); err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("close snapshot terrain rows: %w", err) }
+
+	// Include the authoritative multi-layer terrain and water model in the same
+	// transaction as legacy terrain so bootstrap and recovery are complete.
+	layerRows, err := tx.QueryContext(ctx, `
+		SELECT l.id::text, l.name, l.reference_elevation_m,
+		       l.min_height_offset_m, l.max_height_offset_m, l.version,
+		       wc.surface_elevation_m, wc.water_config_version
+		FROM world_terrain_layers l
+		LEFT JOIN world_terrain_layer_water wc ON wc.world_id=l.world_id AND wc.layer_id=l.id
+		WHERE l.world_id=$1 ORDER BY l.created_at, l.id
+	`, worldID)
+	if err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("query snapshot terrain layers: %w", err) }
+	for layerRows.Next() {
+		var layer RuntimeSnapshotTerrainLayer
+		var waterSurface sql.NullFloat64
+		var waterVersion sql.NullInt64
+		if err := layerRows.Scan(&layer.ID, &layer.Name, &layer.ReferenceElevationM,
+			&layer.MinHeightOffsetM, &layer.MaxHeightOffsetM, &layer.Version,
+			&waterSurface, &waterVersion); err != nil {
+			layerRows.Close()
+			return RuntimeSnapshot{}, false, fmt.Errorf("scan snapshot terrain layer: %w", err)
+		}
+		if !waterSurface.Valid || !waterVersion.Valid || waterVersion.Int64 < 1 {
+			layerRows.Close()
+			return RuntimeSnapshot{}, false, fmt.Errorf("terrain layer %s is missing a valid water configuration", layer.ID)
+		}
+		layer.WaterConfig.SurfaceElevationM = waterSurface.Float64
+		layer.WaterConfig.WaterConfigVersion = waterVersion.Int64
+		layer.Chunks = make([]RuntimeSnapshotTerrainLayerChunk, 0)
+		layer.WaterBodies = make([]RuntimeSnapshotWaterBody, 0)
+		payload.TerrainLayers = append(payload.TerrainLayers, layer)
+	}
+	if err := layerRows.Err(); err != nil { layerRows.Close(); return RuntimeSnapshot{}, false, fmt.Errorf("iterate snapshot terrain layers: %w", err) }
+	if err := layerRows.Close(); err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("close snapshot terrain layer rows: %w", err) }
+
+	for i := range payload.TerrainLayers {
+		layer := &payload.TerrainLayers[i]
+		chunkRows, err := tx.QueryContext(ctx, `
+			SELECT chunk_x, chunk_y, samples_per_side, chunk_world_size,
+			       sample_spacing, height_offsets::text, version, updated_at
+			FROM world_terrain_layer_chunks WHERE world_id=$1 AND layer_id=$2
+			ORDER BY chunk_y, chunk_x
+		`, worldID, layer.ID)
+		if err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("query snapshot layer chunks: %w", err) }
+		for chunkRows.Next() {
+			var chunk RuntimeSnapshotTerrainLayerChunk
+			var offsets string
+			if err := chunkRows.Scan(&chunk.ChunkX, &chunk.ChunkY, &chunk.SamplesPerSide,
+				&chunk.ChunkWorldSize, &chunk.SampleSpacing, &offsets, &chunk.Version, &chunk.UpdatedAt); err != nil {
+				chunkRows.Close()
+				return RuntimeSnapshot{}, false, fmt.Errorf("scan snapshot layer chunk: %w", err)
+			}
+			chunk.HeightOffsets = json.RawMessage(offsets)
+			terrainBytes += len(chunk.HeightOffsets) + 160
+			if terrainBytes > runtimeSnapshotMaxBytes { chunkRows.Close(); return RuntimeSnapshot{}, false, ErrRuntimeSnapshotTooLarge }
+			layer.Chunks = append(layer.Chunks, chunk)
+		}
+		if err := chunkRows.Err(); err != nil { chunkRows.Close(); return RuntimeSnapshot{}, false, fmt.Errorf("iterate snapshot layer chunks: %w", err) }
+		if err := chunkRows.Close(); err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("close snapshot layer chunk rows: %w", err) }
+
+		bodyRows, err := tx.QueryContext(ctx, `
+			SELECT id::text, water_type, name, geometry::text, version, updated_at
+			FROM world_water_bodies WHERE world_id=$1 AND layer_id=$2
+			ORDER BY water_type, name, id
+		`, worldID, layer.ID)
+		if err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("query snapshot water bodies: %w", err) }
+		for bodyRows.Next() {
+			var body RuntimeSnapshotWaterBody
+			var geometry string
+			if err := bodyRows.Scan(&body.ID, &body.Type, &body.Name, &geometry, &body.Version, &body.UpdatedAt); err != nil {
+				bodyRows.Close()
+				return RuntimeSnapshot{}, false, fmt.Errorf("scan snapshot water body: %w", err)
+			}
+			body.Geometry = json.RawMessage(geometry)
+			terrainBytes += len(body.Geometry) + 160
+			if terrainBytes > runtimeSnapshotMaxBytes { bodyRows.Close(); return RuntimeSnapshot{}, false, ErrRuntimeSnapshotTooLarge }
+			layer.WaterBodies = append(layer.WaterBodies, body)
+		}
+		if err := bodyRows.Err(); err != nil { bodyRows.Close(); return RuntimeSnapshot{}, false, fmt.Errorf("iterate snapshot water bodies: %w", err) }
+		if err := bodyRows.Close(); err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("close snapshot water body rows: %w", err) }
+	}
 
 	encoded, err := json.Marshal(payload)
 	if err != nil { return RuntimeSnapshot{}, false, fmt.Errorf("encode runtime snapshot: %w", err) }

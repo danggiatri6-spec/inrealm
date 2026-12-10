@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -91,10 +92,11 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 	hubB.EnableDurableEventDispatch()
 	auth := identity.Authenticator{Resolver: terrainIntegrationResolver{userID: ownerID}}
 
+	terrainReplication := TerrainReplication{DB: db, Hub: hubA}
 	muxA := http.NewServeMux()
 	terrain.Handler{
-		Store: terrain.SQLStore{DB: db},
-		Replicator: TerrainReplication{DB: db, Hub: hubA},
+		Store: terrain.SQLStore{DB: db, LayerEvents: terrainReplication},
+		Replicator: terrainReplication,
 	}.Register(muxA, auth)
 	RuntimeHandler{Store: worldStore, Hub: hubA}.Register(muxA, auth)
 	serverA := httptest.NewServer(muxA)
@@ -198,6 +200,37 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 		t.Fatalf("terrain version = %d, want 1", terrainVersion)
 	}
 
+	// Legacy Terrain HTTP writes must be mirrored transactionally into the
+	// new default-layer representation until layer-aware endpoints are enabled.
+	var mirroredCount int
+	var mirroredHeightOffsetsJSON string
+	if err := db.QueryRowContext(ctx, `
+		SELECT count(*), (array_agg(c.height_offsets::text))[1]
+		FROM world_terrain_layer_chunks c
+		JOIN world_terrain_layers l ON l.world_id = c.world_id AND l.id = c.layer_id
+		WHERE c.world_id = $1 AND c.chunk_x = -3 AND c.chunk_y = 4
+		  AND l.reference_elevation_m = 0
+	`, w.ID).Scan(&mirroredCount, &mirroredHeightOffsetsJSON); err != nil {
+		t.Fatalf("read default-layer terrain mirror: %v", err)
+	}
+	var mirroredHeightOffsets []float64
+	if err := json.Unmarshal([]byte(mirroredHeightOffsetsJSON), &mirroredHeightOffsets); err != nil {
+		t.Fatalf("decode default-layer terrain mirror: %v; offsets=%s", err, mirroredHeightOffsetsJSON)
+	}
+	wantOffsets := []float64{-12, -12, -8, -8}
+	offsetsMatch := len(mirroredHeightOffsets) == len(wantOffsets)
+	if offsetsMatch {
+		for i := range wantOffsets {
+			if math.Abs(mirroredHeightOffsets[i]-wantOffsets[i]) > 1e-9 {
+				offsetsMatch = false
+				break
+			}
+		}
+	}
+	if mirroredCount != 1 || !offsetsMatch {
+		t.Fatalf("legacy terrain was not mirrored into the default layer: count=%d offsets=%v raw=%s", mirroredCount, mirroredHeightOffsets, mirroredHeightOffsetsJSON)
+	}
+
 	var eventCount int
 	var payload string
 	if err := db.QueryRowContext(ctx, `SELECT count(*), (array_agg(payload::text))[1]
@@ -219,6 +252,96 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 	}
 	if event.ChunkX != -3 || event.ChunkY != 4 || event.TerrainVersion != 1 || !event.FetchRequired {
 		t.Fatalf("unexpected terrain invalidation payload: %+v", event)
+	}
+
+	// Exercise the layer-aware HTTP resources against the same running runtime.
+	layerRequest, err := http.NewRequest(http.MethodPost,
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers",
+		strings.NewReader(`{"name":"Upper","reference_elevation_m":200,"min_height_offset_m":-30,"max_height_offset_m":80}`))
+	if err != nil { t.Fatalf("create layer request: %v",err) }
+	layerResponse, err := serverA.Client().Do(layerRequest)
+	if err != nil { t.Fatalf("create layer request: %v",err) }
+	layerBody, _ := io.ReadAll(layerResponse.Body); _ = layerResponse.Body.Close()
+	if layerResponse.StatusCode != http.StatusCreated { t.Fatalf("create layer status=%d body=%s",layerResponse.StatusCode,layerBody) }
+	var layer terrain.Layer
+	if err:=json.Unmarshal(layerBody,&layer);err!=nil{t.Fatalf("decode created layer: %v",err)}
+
+	chunkRequest,err:=http.NewRequest(http.MethodPut,
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID+"/chunks/5/-2",
+		strings.NewReader(`{"expected_version":0,"samples_per_side":2,"chunk_world_size":10,"sample_spacing":10,"height_offsets":[10,10,20,20]}`))
+	if err!=nil{t.Fatalf("create layer chunk request: %v",err)}
+	chunkResponse,err:=serverA.Client().Do(chunkRequest);if err!=nil{t.Fatalf("write layer chunk: %v",err)}
+	chunkBody,_:=io.ReadAll(chunkResponse.Body);_ = chunkResponse.Body.Close()
+	if chunkResponse.StatusCode!=http.StatusOK{t.Fatalf("layer chunk status=%d body=%s",chunkResponse.StatusCode,chunkBody)}
+	chunkUpdateRequest,err:=http.NewRequest(http.MethodPut,
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID+"/chunks/5/-2",
+		strings.NewReader(`{"expected_version":1,"samples_per_side":2,"chunk_world_size":10,"sample_spacing":10,"height_offsets":[15,15,25,25]}`))
+	if err!=nil{t.Fatalf("create layer chunk update request: %v",err)}
+	chunkUpdateResponse,err:=serverA.Client().Do(chunkUpdateRequest);if err!=nil{t.Fatalf("update layer chunk: %v",err)}
+	chunkUpdateBody,_:=io.ReadAll(chunkUpdateResponse.Body);_ = chunkUpdateResponse.Body.Close()
+	if chunkUpdateResponse.StatusCode!=http.StatusOK{t.Fatalf("layer chunk update status=%d body=%s",chunkUpdateResponse.StatusCode,chunkUpdateBody)}
+	layerUpdateRequest,err:=http.NewRequest(http.MethodPatch,
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID,
+		strings.NewReader(`{"expected_version":1,"name":"Upper Revised","reference_elevation_m":210,"min_height_offset_m":-40,"max_height_offset_m":90}`))
+	if err!=nil{t.Fatalf("create layer update request: %v",err)}
+	layerUpdateResponse,err:=serverA.Client().Do(layerUpdateRequest);if err!=nil{t.Fatalf("update terrain layer: %v",err)}
+	layerUpdateBody,_:=io.ReadAll(layerUpdateResponse.Body);_ = layerUpdateResponse.Body.Close()
+	if layerUpdateResponse.StatusCode!=http.StatusOK{t.Fatalf("layer update status=%d body=%s",layerUpdateResponse.StatusCode,layerUpdateBody)}
+
+	waterRequest,err:=http.NewRequest(http.MethodPut,
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID+"/water",
+		strings.NewReader(`{"expected_version":1,"surface_elevation_m":215}`))
+	if err!=nil{t.Fatalf("create water config request: %v",err)}
+	waterResponse,err:=serverA.Client().Do(waterRequest);if err!=nil{t.Fatalf("update water config: %v",err)}
+	waterBody,_:=io.ReadAll(waterResponse.Body);_ = waterResponse.Body.Close()
+	if waterResponse.StatusCode!=http.StatusOK{t.Fatalf("water config status=%d body=%s",waterResponse.StatusCode,waterBody)}
+	waterUpdateRequest,err:=http.NewRequest(http.MethodPut,
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID+"/water",
+		strings.NewReader(`{"expected_version":2,"surface_elevation_m":220}`))
+	if err!=nil{t.Fatalf("create water config update request: %v",err)}
+	waterUpdateResponse,err:=serverA.Client().Do(waterUpdateRequest);if err!=nil{t.Fatalf("update water config again: %v",err)}
+	waterUpdateBody,_:=io.ReadAll(waterUpdateResponse.Body);_ = waterUpdateResponse.Body.Close()
+	if waterUpdateResponse.StatusCode!=http.StatusOK{t.Fatalf("water config second update status=%d body=%s",waterUpdateResponse.StatusCode,waterUpdateBody)}
+
+	bodyRequest,err:=http.NewRequest(http.MethodPost,
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID+"/water-bodies",
+		strings.NewReader(`{"water_type":"river","name":"Creek","geometry":{"type":"LineString","coordinates":[[0,0],[10,5]]}}`))
+	if err!=nil{t.Fatalf("create water body request: %v",err)}
+	bodyResponse,err:=serverA.Client().Do(bodyRequest);if err!=nil{t.Fatalf("create water body: %v",err)}
+	bodyResponseBody,_:=io.ReadAll(bodyResponse.Body);_ = bodyResponse.Body.Close()
+	if bodyResponse.StatusCode!=http.StatusCreated{t.Fatalf("water body status=%d body=%s",bodyResponse.StatusCode,bodyResponseBody)}
+	var createdBody terrain.WaterBody
+	if err:=json.Unmarshal(bodyResponseBody,&createdBody);err!=nil{t.Fatalf("decode created water body: %v",err)}
+	bodyUpdateRequest,err:=http.NewRequest(http.MethodPatch,
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID+"/water-bodies/"+createdBody.ID,
+		strings.NewReader(`{"expected_version":1,"water_type":"river","name":"Updated creek","geometry":{"type":"LineString","coordinates":[[0,0],[15,8]]}}`))
+	if err!=nil{t.Fatalf("create water body update request: %v",err)}
+	bodyUpdateResponse,err:=serverA.Client().Do(bodyUpdateRequest);if err!=nil{t.Fatalf("update water body: %v",err)}
+	bodyUpdateBody,_:=io.ReadAll(bodyUpdateResponse.Body);_ = bodyUpdateResponse.Body.Close()
+	if bodyUpdateResponse.StatusCode!=http.StatusOK{t.Fatalf("water body update status=%d body=%s",bodyUpdateResponse.StatusCode,bodyUpdateBody)}
+	bodyDeleteRequest,err:=http.NewRequest(http.MethodDelete,
+		serverA.URL+"/api/v1/worlds/"+w.ID+"/terrain/layers/"+layer.ID+"/water-bodies/"+createdBody.ID,
+		strings.NewReader(`{"expected_version":2}`))
+	if err!=nil{t.Fatalf("create water body delete request: %v",err)}
+	bodyDeleteResponse,err:=serverA.Client().Do(bodyDeleteRequest);if err!=nil{t.Fatalf("delete water body: %v",err)}
+	bodyDeleteBody,_:=io.ReadAll(bodyDeleteResponse.Body);_ = bodyDeleteResponse.Body.Close()
+	if bodyDeleteResponse.StatusCode!=http.StatusOK{t.Fatalf("water body delete status=%d body=%s",bodyDeleteResponse.StatusCode,bodyDeleteBody)}
+
+	expectedEvents:=map[string]int{
+		"terrain.layer.created":1,
+		"terrain.layer.updated":1,
+		"terrain.layer.chunk.updated":2,
+		"terrain.layer.water.updated":2,
+		"terrain.layer.water_body.created":1,
+		"terrain.layer.water_body.updated":1,
+		"terrain.layer.water_body.deleted":1,
+	}
+	for eventType,want:=range expectedEvents{
+		var count int
+		if err:=db.QueryRowContext(ctx,`SELECT count(*) FROM world_instance_events WHERE instance_id=$1 AND event_type=$2`,entry.WorldInstanceID,eventType).Scan(&count);err!=nil{
+			t.Fatalf("count %s events: %v",eventType,err)
+		}
+		if count!=want{t.Fatalf("event %s count=%d, want %d",eventType,count,want)}
 	}
 }
 
