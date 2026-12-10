@@ -27,10 +27,10 @@ func (failingLayerEventWriter) PersistTerrainLayerMutation(context.Context, *sql
 }
 
 type recordingLayerEventWriter struct {
-	called bool
-	layerID string
+	called    bool
+	layerID   string
 	eventType string
-	version uint64
+	version   uint64
 	published bool
 }
 
