@@ -30,3 +30,26 @@ func TestRuntimeEventRevision(t *testing.T) {
 		})
 	}
 }
+
+
+func TestTerrainLayerEventsUseDurableDispatch(t *testing.T) {
+	for _, eventType := range []string{
+		"terrain.layer.created",
+		"terrain.layer.updated",
+		"terrain.layer.chunk.updated",
+		"terrain.layer.water.updated",
+		"terrain.layer.water_body.created",
+		"terrain.layer.water_body.updated",
+		"terrain.layer.water_body.deleted",
+		"terrain.layer.deleted",
+	} {
+		t.Run(eventType, func(t *testing.T) {
+			if !isDurableRuntimeEvent(PresenceEvent{Type: eventType, Sequence: 1}) {
+				t.Fatalf("%s must be published only by the durable event dispatcher", eventType)
+			}
+		})
+	}
+	if isDurableRuntimeEvent(PresenceEvent{Type: "terrain.layer.deleted"}) {
+		t.Fatal("terrain layer event without a durable sequence must not be treated as durable")
+	}
+}
