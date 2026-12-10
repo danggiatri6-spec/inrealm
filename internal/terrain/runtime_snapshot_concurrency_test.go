@@ -3,8 +3,10 @@ package terrain
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -276,5 +278,51 @@ func TestTerrainWritesAndRuntimeSnapshotsRemainSequenceConsistent(t *testing.T) 
 	if len(snapshotLayer.WaterBodies) != 1 || snapshotLayer.WaterBodies[0].ID != waterBody.ID ||
 		snapshotLayer.WaterBodies[0].Type != string(WaterLake) {
 		t.Fatalf("upper layer water body missing or incorrect in snapshot: %+v", snapshotLayer.WaterBodies)
+	}
+
+	updatedBody, err := layerStore.UpdateWaterBody(ctx, userID, created.ID, upperLayer.ID, waterBody.ID, UpdateWaterBodyInput{
+		ExpectedVersion: waterBody.Version,
+		Type: WaterLake,
+		Name: "Snapshot lake updated",
+		Geometry: waterBody.Geometry,
+	})
+	if err != nil {
+		t.Fatalf("update snapshot water body: %v", err)
+	}
+	if updatedBody.Version != waterBody.Version+1 {
+		t.Fatalf("water body version after update = %d, want %d", updatedBody.Version, waterBody.Version+1)
+	}
+	_, err = layerStore.UpdateWaterBody(ctx, userID, created.ID, upperLayer.ID, waterBody.ID, UpdateWaterBodyInput{
+		ExpectedVersion: waterBody.Version,
+		Type: WaterLake,
+		Name: "Stale update",
+		Geometry: waterBody.Geometry,
+	})
+	if !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("stale water body update error = %v, want ErrVersionConflict", err)
+	}
+	if err := layerStore.DeleteWaterBody(ctx, userID, created.ID, upperLayer.ID, waterBody.ID, updatedBody.Version); err != nil {
+		t.Fatalf("delete snapshot water body: %v", err)
+	}
+	var deleteRevision int64
+	if err := db.QueryRowContext(ctx, `
+		SELECT (payload->>'resource_version')::bigint
+		FROM world_instance_events
+		WHERE instance_id=$1 AND event_type='terrain.layer.water_body.deleted'
+		  AND payload->>'resource_id'=$2
+		ORDER BY sequence DESC LIMIT 1
+	`, entry.WorldInstanceID, waterBody.ID).Scan(&deleteRevision); err != nil {
+		t.Fatalf("read water body deletion event: %v", err)
+	}
+	if deleteRevision != updatedBody.Version+1 {
+		t.Fatalf("water body deletion event revision = %d, want %d", deleteRevision, updatedBody.Version+1)
+	}
+
+	if _, err := db.ExecContext(ctx, `DELETE FROM world_terrain_layer_water WHERE world_id=$1 AND layer_id=$2`, created.ID, upperLayer.ID); err != nil {
+		t.Fatalf("remove water config for invariant test: %v", err)
+	}
+	_, err = worldStore.CreateRuntimeSnapshot(ctx, userID, entry.WorldInstanceID)
+	if err == nil || !strings.Contains(err.Error(), "missing a valid water configuration") {
+		t.Fatalf("snapshot without required layer water config error = %v, want explicit invariant failure", err)
 	}
 }
