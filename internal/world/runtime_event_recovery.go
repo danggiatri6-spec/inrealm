@@ -123,11 +123,12 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 		if oldest.Valid { result.OldestSequence = oldest.Int64 }
 		type recoverySnapshotCandidate struct {
 			sequence int64
+			formatVersion int
 			payload string
 			checksum string
 		}
 		snapshotRows, err := tx.QueryContext(ctx, `
-			SELECT through_sequence, snapshot_payload::text, payload_sha256
+			SELECT through_sequence, snapshot_format_version, snapshot_payload::text, payload_sha256
 			FROM world_instance_snapshots
 			WHERE instance_id=$1 AND through_sequence >= $2 AND through_sequence <= $3
 			ORDER BY through_sequence DESC
@@ -136,7 +137,7 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 		candidates := make([]recoverySnapshotCandidate, 0, 3)
 		for snapshotRows.Next() {
 			var candidate recoverySnapshotCandidate
-			if err := snapshotRows.Scan(&candidate.sequence, &candidate.payload, &candidate.checksum); err != nil {
+			if err := snapshotRows.Scan(&candidate.sequence, &candidate.formatVersion, &candidate.payload, &candidate.checksum); err != nil {
 				_ = snapshotRows.Close()
 				return RuntimeEventReplay{}, fmt.Errorf("scan runtime recovery snapshot: %w", err)
 			}
@@ -148,7 +149,10 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 			// A snapshot is advertised as usable only after verifying the same
 			// canonical JSONB bytes that the snapshot endpoint returns.
 			sum := sha256.Sum256([]byte(candidate.payload))
-			if hex.EncodeToString(sum[:]) != candidate.checksum { continue }
+			if hex.EncodeToString(sum[:]) != candidate.checksum ||
+				!runtimeSnapshotIntegrity([]byte(candidate.payload), candidate.formatVersion, result.WorldInstanceID, candidate.sequence) {
+				continue
+			}
 			var postSnapshotCount int64
 			if err := tx.QueryRowContext(ctx, `
 				SELECT COUNT(*) FROM world_instance_events
