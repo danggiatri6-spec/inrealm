@@ -1448,7 +1448,7 @@ paths:
           description: Layer water configuration not found
     put:
       summary: Create or update the layer water surface elevation
-      description: surface_elevation_m is an absolute Scene elevation, not a layer-relative offset. expected_version is 0 for initial creation or the current water_config_version for updates. Terrain at or above the surface is dry; terrain below it has positive derived water depth.
+      description: surface_elevation_m is an absolute Scene elevation, not a layer-relative offset. Every layer is provisioned with a default water configuration, so clients must GET the current water_config_version and submit that value as expected_version. Terrain at or above the surface is dry; terrain below it has positive derived water depth.
       security:
         - bearerAuth: []
         - developmentUserHeader: []
@@ -1600,8 +1600,20 @@ paths:
             schema:
               $ref: "#/components/schemas/DeleteTerrainWaterBody"
       responses:
-        "204":
+        "200":
           description: Water body deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted, id]
+                properties:
+                  deleted:
+                    type: boolean
+                    const: true
+                  id:
+                    type: string
+                    format: uuid
         "400":
           description: Invalid expected version
         "401":
