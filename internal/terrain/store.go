@@ -203,7 +203,7 @@ func (s SQLStore) PutChunkWithEvent(
 			updated_by = EXCLUDED.updated_by,
 			updated_at = now()
 	`, worldID, chunkX, chunkY, input.SamplesPerSide,
-		input.ChunkWorldSize, input.SampleSpacing, string(elevationsJSON), userID, chunk.Version)
+		input.ChunkWorldSize, input.SampleSpacing, string(elevationsJSON), chunk.Version, userID)
 	if err != nil {
 		return Chunk{}, fmt.Errorf("mirror legacy terrain chunk into default layer: %w", err)
 	}
