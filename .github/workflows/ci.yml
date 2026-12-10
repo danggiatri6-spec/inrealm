@@ -34,6 +34,8 @@ jobs:
         with:
           go-version: '1.23'
           cache: true
+      - name: Validate OpenAPI contract YAML
+        run: ruby -e 'require "yaml"; YAML.load_file("docs/api/openapi.yaml")'
       - name: Format Go sources
         run: gofmt -w ./cmd ./internal
       - name: Verify Go module files are tidy
