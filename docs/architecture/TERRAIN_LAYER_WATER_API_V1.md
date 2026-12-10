@@ -111,6 +111,25 @@ Clients discard stale cache entries and ignore events older than the cached
 resource version. A missed event is recoverable by fetching the current
 versioned resource.
 
+## Current implementation status
+
+The first API implementation slice is intentionally narrower than the full
+contract above:
+
+- Implemented in Go: list/create Terrain Layers.
+- Implemented in Go: GET/PUT layer-aware Terrain chunks with optimistic
+  chunk-version checks and layer-specific height-offset range validation.
+- Implemented in Go: GET/PUT per-layer Water Surface configuration with
+  optimistic water-config version checks.
+- Implemented in migrations: one default water-surface row for every existing
+  and newly created Terrain Layer.
+- Still pending: PATCH Layer configuration, River/Lake/Ocean Water Body CRUD,
+  and transactional runtime invalidation events for layer/chunk/water mutations.
+- The legacy Terrain chunk write still persists its existing
+  `terrain.chunk.updated` event transactionally. Do not assume the new
+  layer-aware write endpoints publish an equivalent event until that work is
+  implemented and tested.
+
 ## Compatibility and acceptance gates
 
 1. Existing legacy terrain GET/PUT behavior remains unchanged for callers.
