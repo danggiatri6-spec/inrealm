@@ -447,7 +447,7 @@ func (h *PresenceHub) EnableDurableEventDispatch() {
 func isDurableRuntimeEvent(event PresenceEvent) bool {
 	if event.Sequence <= 0 { return false }
 	switch {
-	case strings.HasPrefix(event.Type, "entity."):
+	case strings.HasPrefix(event.Type, "entity."), strings.HasPrefix(event.Type, "terrain.layer."):
 		return true
 	case event.Type == "room.audio.state", event.Type == "terrain.chunk.updated":
 		return true
