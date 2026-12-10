@@ -71,9 +71,10 @@ func (s SQLStore) RuntimeEventRetentionWatermarks(ctx context.Context) ([]Runtim
 
 	rows, err := s.DB.QueryContext(ctx, `
 		WITH active_session_acks AS (
-			SELECT instance_id, MIN(last_ack_server_sequence) AS sequence
-			FROM world_sessions
-			WHERE status IN ('active','suspended') AND lease_expires_at > now()
+			SELECT s.instance_id, MIN(s.last_ack_server_sequence) AS sequence
+			FROM world_sessions s
+			JOIN world_instances i ON i.id=s.instance_id AND i.runtime_epoch=s.runtime_epoch
+			WHERE s.status IN ('active','suspended') AND s.lease_expires_at > now()
 			GROUP BY instance_id
 		),
 		dispatcher_cursors AS (
@@ -174,8 +175,9 @@ func (s SQLStore) PruneRuntimeEvents(ctx context.Context, instanceID string) (in
 	var activeAck, dispatcherCursor int64
 	err = tx.QueryRowContext(ctx, `
 		SELECT
-			COALESCE((SELECT MIN(last_ack_server_sequence) FROM world_sessions
-				WHERE instance_id=$1 AND status IN ('active','suspended') AND lease_expires_at>now()),$2),
+			COALESCE((SELECT MIN(s.last_ack_server_sequence) FROM world_sessions s
+				JOIN world_instances i ON i.id=s.instance_id AND i.runtime_epoch=s.runtime_epoch
+				WHERE s.instance_id=$1 AND s.status IN ('active','suspended') AND s.lease_expires_at>now()),$2),
 			COALESCE((SELECT MIN(last_sequence) FROM world_runtime_dispatch_cursors WHERE instance_id=$1),0)
 	`, instanceID, latest).Scan(&activeAck, &dispatcherCursor)
 	if err != nil { return 0, 0, fmt.Errorf("calculate locked runtime event retention barriers: %w", err) }
