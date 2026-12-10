@@ -133,7 +133,17 @@ func segmentsIntersect(a,b,c,d []float64) bool {
 func validateSimpleRing(ring [][]float64) error {
 	if ringArea(ring) == 0 { return errors.New("polygon rings must enclose a non-zero area") }
 	edges := len(ring)-1
-	for i:=0; i<edges; i++ {
+	for i := 0; i < edges; i++ {
+		prev := ring[(i+edges-1)%edges]
+		curr := ring[i]
+		next := ring[(i+1)%edges]
+		if orientation(prev, curr, next) == 0 {
+			ax, ay := prev[0]-curr[0], prev[1]-curr[1]
+			bx, by := next[0]-curr[0], next[1]-curr[1]
+			if ax*bx+ay*by > 0 {
+				return errors.New("polygon rings must not reverse over an adjacent edge")
+			}
+		}
 		if samePoint(ring[i],ring[i+1]) { return errors.New("polygon rings must not contain consecutive duplicate points") }
 		for j:=i+1; j<edges; j++ {
 			if j==i+1 || (i==0 && j==edges-1) { continue }
