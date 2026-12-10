@@ -83,8 +83,8 @@ func TestRuntimeEventDispatcherNodesConsumeIndependently(t *testing.T) {
 	if err != nil { t.Fatalf("acquire node B dispatcher connection: %v", err) }
 	defer connB.Close()
 
-	dispatcherA := RuntimeEventDispatcher{DB: db, Hub: NewPresenceHub(), NodeID: nodeA, BatchSize: 32}
-	dispatcherB := RuntimeEventDispatcher{DB: db, Hub: NewPresenceHub(), NodeID: nodeB, BatchSize: 32}
+	dispatcherA := RuntimeEventDispatcher{DB: db, Hub: NewPresenceHub(), NodeID: nodeA, BatchSize: 4096}
+	dispatcherB := RuntimeEventDispatcher{DB: db, Hub: NewPresenceHub(), NodeID: nodeB, BatchSize: 4096}
 	if err := dispatcherA.dispatchBatch(ctx, connA); err != nil {
 		t.Fatalf("dispatch node A batch: %v", err)
 	}
