@@ -177,19 +177,11 @@ func (d RuntimeEventDispatcher) dispatchBatch(ctx context.Context, conn *sql.Con
 			Payload: json.RawMessage(stored.Payload),
 			At: stored.CreatedAt,
 		}
-		var metadata struct {
-			Revision int64  `json:"revision"`
-			TerrainVersion uint64 `json:"terrain_version"`
+		revision, err := runtimeEventRevision(stored.Payload)
+		if err != nil {
+			return fmt.Errorf("decode durable runtime event %s/%d: %w", stored.InstanceID, stored.Sequence, err)
 		}
-		if len(stored.Payload) != 0 {
-			if err := json.Unmarshal(stored.Payload, &metadata); err != nil {
-				return fmt.Errorf("decode durable runtime event %s/%d: %w", stored.InstanceID, stored.Sequence, err)
-			}
-		}
-		event.Revision = metadata.Revision
-		if event.Revision == 0 && metadata.TerrainVersion > 0 {
-			event.Revision = int64(metadata.TerrainVersion)
-		}
+		event.Revision = revision
 
 		// Publish before advancing the cursor. A crash in between can cause a
 		// duplicate on retry, so consumers must deduplicate by instance+sequence.
@@ -272,4 +264,38 @@ func cleanupStaleRuntimeDispatchCursors(ctx context.Context, conn *sql.Conn, cur
 		}
 	}
 	return nil
+}
+
+ 
+// runtimeEventRevision normalizes the version fields used by durable event
+// payloads. Layer-aware terrain events use resource_version; legacy terrain
+// events use terrain_version and other runtime events may use revision.
+func runtimeEventRevision(payload []byte) (int64, error) {
+	if len(payload) == 0 {
+		return 0, nil
+	}
+	var metadata struct {
+		Revision        int64  `json:"revision"`
+		TerrainVersion  uint64 `json:"terrain_version"`
+		ResourceVersion uint64 `json:"resource_version"`
+	}
+	if err := json.Unmarshal(payload, &metadata); err != nil {
+		return 0, err
+	}
+	if metadata.Revision != 0 {
+		return metadata.Revision, nil
+	}
+	if metadata.ResourceVersion > 0 {
+		if metadata.ResourceVersion > uint64(^uint64(0)>>1) {
+			return 0, fmt.Errorf("resource_version exceeds signed 64-bit range")
+		}
+		return int64(metadata.ResourceVersion), nil
+	}
+	if metadata.TerrainVersion > 0 {
+		if metadata.TerrainVersion > uint64(^uint64(0)>>1) {
+			return 0, fmt.Errorf("terrain_version exceeds signed 64-bit range")
+		}
+		return int64(metadata.TerrainVersion), nil
+	}
+	return 0, nil
 }
