@@ -145,8 +145,12 @@ func (s SQLStore) GetWaterConfig(ctx context.Context, userID, worldID, layerID s
 func (s SQLStore) PutWaterConfig(ctx context.Context, userID, worldID, layerID string, expectedVersion uint64, surfaceElevationM float64) (WaterConfig, error) {
 	if !finite(surfaceElevationM) { return WaterConfig{}, errors.New("surface_elevation_m must be finite") }
 	if expectedVersion > uint64(1)<<63-1 { return WaterConfig{}, errors.New("expected_version must fit a signed 64-bit integer") }
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil { return WaterConfig{}, fmt.Errorf("begin water config transaction: %w", err) }
+	defer tx.Rollback()
+
 	var item WaterConfig
-	err := s.DB.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO world_terrain_layer_water (world_id, layer_id, surface_elevation_m, water_config_version, updated_by)
 		SELECT l.world_id, l.id, $4, 1, $3
 		FROM world_terrain_layers l JOIN worlds w ON w.id=l.world_id
@@ -166,7 +170,7 @@ func (s SQLStore) PutWaterConfig(ctx context.Context, userID, worldID, layerID s
 		&item.WorldID, &item.LayerID, &item.SurfaceElevationM, &item.WaterConfigVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists, allowed bool
-		if checkErr := s.DB.QueryRowContext(ctx, `
+		if checkErr := tx.QueryRowContext(ctx, `
 			SELECT EXISTS(SELECT 1 FROM world_terrain_layers WHERE world_id=$1 AND id=$2),
 			       EXISTS(SELECT 1 FROM world_terrain_layers l JOIN worlds w ON w.id=l.world_id
 			         WHERE l.world_id=$1 AND l.id=$2 AND (
@@ -183,5 +187,14 @@ func (s SQLStore) PutWaterConfig(ctx context.Context, userID, worldID, layerID s
 		return WaterConfig{}, ErrVersionConflict
 	}
 	if err != nil { return WaterConfig{}, fmt.Errorf("save terrain layer water config: %w", err) }
+
+	var afterCommit func()
+	if s.LayerEvents != nil {
+		afterCommit, err = s.LayerEvents.PersistTerrainLayerMutation(ctx, tx, userID, worldID, layerID,
+			"terrain.layer.water.updated", "", item.WaterConfigVersion, 0, 0)
+		if err != nil { return WaterConfig{}, fmt.Errorf("persist water config invalidation event: %w", err) }
+	}
+	if err := tx.Commit(); err != nil { return WaterConfig{}, fmt.Errorf("commit water config and event: %w", err) }
+	if afterCommit != nil { afterCommit() }
 	return item, nil
 }
