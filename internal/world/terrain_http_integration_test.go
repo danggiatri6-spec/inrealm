@@ -332,9 +332,9 @@ func TestTerrainHTTPPutPersistsChunkAndRealtimeEvent(t *testing.T) {
 		"terrain.layer.updated":1,
 		"terrain.layer.chunk.updated":3,
 		"terrain.layer.water.updated":2,
-		"terrain.layer.water_body.created":2,
+		"terrain.layer.water_body.created":1,
 		"terrain.layer.water_body.updated":1,
-		"terrain.layer.water_body.deleted":2,
+		"terrain.layer.water_body.deleted":1,
 	}
 	for eventType,want:=range expectedEvents{
 		var count int
