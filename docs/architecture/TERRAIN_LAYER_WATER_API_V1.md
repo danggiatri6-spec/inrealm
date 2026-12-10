@@ -116,7 +116,7 @@ versioned resource.
 The first API implementation slice is intentionally narrower than the full
 contract above:
 
-- Implemented in Go: list/create Terrain Layers.
+- Implemented in Go: list/create/update Terrain Layers, with optimistic layer-version checks and a guard that rejects range changes which would exclude existing samples.
 - Implemented in Go: GET/PUT layer-aware Terrain chunks with optimistic
   chunk-version checks and layer-specific height-offset range validation.
 - Implemented in Go: GET/PUT per-layer Water Surface configuration with
@@ -131,9 +131,7 @@ contract above:
   `terrain.layer.created`, `terrain.layer.chunk.updated`,
   `terrain.layer.water.updated`, and all three Water Body CRUD event types.
   Events are committed with the mutation and published only after commit.
-- Still pending: PATCH Layer configuration and its `terrain.layer.updated`
-  event. The Viewer data client and native Terrain/Water adapters are also
-  separate pending work.
+- Still pending: the Viewer data client and native Terrain/Water adapters.
 
 ## Compatibility and acceptance gates
 
