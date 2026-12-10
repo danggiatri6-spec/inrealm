@@ -18,6 +18,9 @@ type LayerDeleteStore interface {
 // default-layer check stable. The deletion event is committed atomically with
 // the cascade so clients invalidate cached layer resources during replay.
 func (s SQLStore) DeleteLayer(ctx context.Context, userID, worldID, layerID string, expectedVersion uint64) error {
+	if s.LayerEvents == nil {
+		return errors.New("terrain layer event writer is required for deletion")
+	}
 	if expectedVersion == 0 || expectedVersion > uint64(1)<<63-1 {
 		return errors.New("expected_version must be a positive signed 64-bit integer")
 	}
