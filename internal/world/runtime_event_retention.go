@@ -36,7 +36,7 @@ func (s SQLStore) RuntimeEventRetentionWatermarks(ctx context.Context) ([]Runtim
 	// destructive prune path. A newest-but-corrupt snapshot is not a recovery
 	// barrier; fall back to the newest checksum-valid retained checkpoint.
 	snapshotRows, err := s.DB.QueryContext(ctx, `
-		SELECT instance_id::text, through_sequence, snapshot_payload::text, payload_sha256
+		SELECT instance_id::text, through_sequence, snapshot_format_version, snapshot_payload::text, payload_sha256
 		FROM world_instance_snapshots
 		ORDER BY instance_id, through_sequence DESC
 	`)
@@ -47,7 +47,8 @@ func (s SQLStore) RuntimeEventRetentionWatermarks(ctx context.Context) ([]Runtim
 	for snapshotRows.Next() {
 		var instanceID, payload, checksum string
 		var sequence int64
-		if err := snapshotRows.Scan(&instanceID, &sequence, &payload, &checksum); err != nil {
+		var formatVersion int
+		if err := snapshotRows.Scan(&instanceID, &sequence, &formatVersion, &payload, &checksum); err != nil {
 			_ = snapshotRows.Close()
 			return nil, fmt.Errorf("scan runtime snapshot for retention watermark: %w", err)
 		}
@@ -55,7 +56,8 @@ func (s SQLStore) RuntimeEventRetentionWatermarks(ctx context.Context) ([]Runtim
 			continue
 		}
 		sum := sha256.Sum256([]byte(payload))
-		if hex.EncodeToString(sum[:]) == checksum {
+		if hex.EncodeToString(sum[:]) == checksum &&
+			runtimeSnapshotIntegrity([]byte(payload), formatVersion, instanceID, sequence) {
 			validSnapshots[instanceID] = sequence
 		}
 	}
@@ -145,7 +147,7 @@ func (s SQLStore) PruneRuntimeEvents(ctx context.Context, instanceID string) (in
 	// invalidate an older intact recovery point.
 	var snapshotSequence int64
 	snapshotRows, err := tx.QueryContext(ctx, `
-		SELECT through_sequence, snapshot_payload::text, payload_sha256
+		SELECT through_sequence, snapshot_format_version, snapshot_payload::text, payload_sha256
 		FROM world_instance_snapshots
 		WHERE instance_id=$1
 		ORDER BY through_sequence DESC
@@ -153,13 +155,15 @@ func (s SQLStore) PruneRuntimeEvents(ctx context.Context, instanceID string) (in
 	if err != nil { return 0, 0, fmt.Errorf("read runtime snapshots for retention: %w", err) }
 	for snapshotRows.Next() {
 		var sequence int64
+		var formatVersion int
 		var payload, checksum string
-		if err := snapshotRows.Scan(&sequence, &payload, &checksum); err != nil {
+		if err := snapshotRows.Scan(&sequence, &formatVersion, &payload, &checksum); err != nil {
 			_ = snapshotRows.Close()
 			return 0, 0, fmt.Errorf("scan runtime snapshot for retention: %w", err)
 		}
 		sum := sha256.Sum256([]byte(payload))
-		if hex.EncodeToString(sum[:]) == checksum {
+		if hex.EncodeToString(sum[:]) == checksum &&
+			runtimeSnapshotIntegrity([]byte(payload), formatVersion, instanceID, sequence) {
 			snapshotSequence = sequence
 			break
 		}
