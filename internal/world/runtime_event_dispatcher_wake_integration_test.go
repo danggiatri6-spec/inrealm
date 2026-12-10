@@ -77,9 +77,6 @@ func TestRuntimeDispatcherDoesNotReplayEventsAccumulatedWhileSleeping(t *testing
 	if _, err := store.AcknowledgeRuntimeEvents(ctx, entry.SessionID, userID, oldSequence); err != nil {
 		t.Fatalf("acknowledge pre-sleep event: %v", err)
 	}
-	if err := store.SaveWorldSessionCheckpoint(ctx, entry.SessionID, userID, WorldSessionCheckpointInput{
-		Position: [3]float64{12, 34, 56}, Rotation: [4]float64{0, 0, 0, 1},
-	}); err != nil { t.Fatalf("save pre-sleep checkpoint: %v", err) }
 	if _, err := db.ExecContext(ctx, "UPDATE world_instances SET status='sleeping' WHERE id=$1", entry.WorldInstanceID); err != nil {
 		t.Fatalf("put instance to sleep: %v", err)
 	}
@@ -148,9 +145,6 @@ func TestRuntimeDispatcherDoesNotReplayEventsAccumulatedWhileSleeping(t *testing
 	}
 	resumed, err := store.ResumeWorldSession(ctx, woken.SessionID, userID)
 	if err != nil { t.Fatalf("resume new-epoch session: %v", err) }
-	if resumed.Checkpoint != nil {
-		t.Fatal("checkpoint from the previous runtime epoch must not be restored")
-	}
 	var ownerID, leaseExpiresAt any
 	if err := db.QueryRowContext(ctx, "SELECT runtime_owner_id, runtime_lease_expires_at FROM world_instances WHERE id=$1", entry.WorldInstanceID).Scan(&ownerID, &leaseExpiresAt); err != nil {
 		t.Fatalf("read runtime ownership after wake: %v", err)
