@@ -264,8 +264,8 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 	if len(bodies)!=0 { t.Fatalf("water body remained after delete: %+v",bodies) }
 
 	// Advance the default Layer chunk independently of the legacy chunk.
-	// A subsequent legacy write must increment the Layer version instead of
-	// copying the lower legacy version over it.
+	// A subsequent legacy write must be rejected rather than overwrite this
+	// newer layer-aware edit with stale legacy data.
 	var defaultLayerID string
 	if err := db.QueryRowContext(ctx, `
 		SELECT id::text FROM world_terrain_layers
@@ -284,18 +284,21 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 	input.Elevations = []float64{-10, -10, -30, -30}
 	layerRecorder := &recordingLayerEventWriter{}
 	legacyBridgeStore := SQLStore{DB: db, LayerEvents: layerRecorder}
-	updated, err := legacyBridgeStore.PutChunkWithEvent(ctx, editorID, created.ID, -1, 2, input, nil)
-	if err != nil {
-		t.Fatalf("editor update terrain chunk: %v", err)
+	if _, err := legacyBridgeStore.PutChunkWithEvent(ctx, editorID, created.ID, -1, 2, input, nil); !errors.Is(err, ErrLegacyLayerConflict) {
+		t.Fatalf("legacy write over a newer layer-aware edit error=%v, want ErrLegacyLayerConflict", err)
 	}
-	if updated.Version != 2 {
-		t.Fatalf("updated chunk version = %d, want 2", updated.Version)
+	if layerRecorder.called || layerRecorder.published {
+		t.Fatalf("rejected legacy write must not persist or publish a layer event: %+v", layerRecorder)
 	}
-	if !layerRecorder.called || !layerRecorder.published {
-		t.Fatalf("legacy write did not persist and publish default-layer invalidation: %+v", layerRecorder)
+	var legacyVersion uint64
+	if err := db.QueryRowContext(ctx, `
+		SELECT version FROM world_terrain_chunks
+		WHERE world_id=$1 AND chunk_x=-1 AND chunk_y=2
+	`, created.ID).Scan(&legacyVersion); err != nil {
+		t.Fatalf("read legacy chunk version after rejected bridge write: %v", err)
 	}
-	if layerRecorder.layerID != defaultLayerID || layerRecorder.eventType != "terrain.layer.chunk.updated" || layerRecorder.version != 3 {
-		t.Fatalf("unexpected default-layer invalidation: %+v", layerRecorder)
+	if legacyVersion != 1 {
+		t.Fatalf("legacy chunk changed despite bridge conflict: version=%d, want 1", legacyVersion)
 	}
 	var persistedLayerVersion uint64
 	if err := db.QueryRowContext(ctx, `
@@ -304,8 +307,8 @@ func TestSQLStoreTerrainChunkPersistenceAndPermissions(t *testing.T) {
 	`, created.ID, defaultLayerID).Scan(&persistedLayerVersion); err != nil {
 		t.Fatalf("read default-layer chunk version after legacy write: %v", err)
 	}
-	if persistedLayerVersion != 3 {
-		t.Fatalf("default-layer chunk version regressed or skipped: got %d, want 3", persistedLayerVersion)
+	if persistedLayerVersion != 2 {
+		t.Fatalf("default-layer chunk changed despite rejected bridge write: got %d, want 2", persistedLayerVersion)
 	}
 
 	if _, err := store.PutChunk(ctx, ownerID, created.ID, -1, 2, input); err != ErrVersionConflict {
