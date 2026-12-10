@@ -3,7 +3,6 @@ package terrain
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -62,7 +61,7 @@ func TestDeleteTerrainLayerRuntimeSnapshotAndReplay(t *testing.T) {
 		t.Fatalf("publish scene package: %v", err)
 	}
 	entry, err := worldStore.EnterWorld(ctx, ownerID, createdWorld.ID, world.EnterWorldInput{
-		ScenePackageID: pkg.ID, RoomKey: "main", ProtocolVersion: world.RuntimeProtocolVersionForTest(),
+		ScenePackageID: pkg.ID, RoomKey: "main", ProtocolVersion: 1,
 	})
 	if err != nil {
 		t.Fatalf("enter runtime: %v", err)
@@ -167,4 +166,3 @@ func snapshotHasTerrainLayer(payload world.RuntimeSnapshotPayload, layerID strin
 	return false
 }
 
-var _ = fmt.Sprintf
