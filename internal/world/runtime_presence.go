@@ -428,7 +428,7 @@ func (h *PresenceHub) publishRemoteTransient(event PresenceEvent) {
 }
 
 // localSnapshotEvents returns a point-in-time copy of this process's connected
-// members and latest avatar frames. It is used only to answer another node's
+// session members. It is used only to answer another node's
 // targeted snapshot request; it never queries or mutates durable world state.
 func (h *PresenceHub) localSnapshotEvents(instanceID string) []PresenceEvent {
 	h.mu.Lock()
