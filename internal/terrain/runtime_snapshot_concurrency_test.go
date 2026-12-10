@@ -314,7 +314,7 @@ func TestTerrainWritesAndRuntimeSnapshotsRemainSequenceConsistent(t *testing.T) 
 	`, entry.WorldInstanceID, waterBody.ID).Scan(&deleteRevision); err != nil {
 		t.Fatalf("read water body deletion event: %v", err)
 	}
-	if deleteRevision != updatedBody.Version+1 {
+	if deleteRevision != int64(updatedBody.Version+1) {
 		t.Fatalf("water body deletion event revision = %d, want %d", deleteRevision, updatedBody.Version+1)
 	}
 
