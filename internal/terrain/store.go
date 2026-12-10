@@ -189,7 +189,7 @@ func (s SQLStore) PutChunkWithEvent(
 			world_id, layer_id, chunk_x, chunk_y, samples_per_side,
 			chunk_world_size, sample_spacing, height_offsets, version, updated_by, updated_at
 		)
-		SELECT $1, l.id, $3, $4, $5, $6, $7, $8::jsonb, $10, $9, now()
+		SELECT $1, l.id, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, now()
 		FROM world_terrain_layers l
 		WHERE l.world_id = $1
 		ORDER BY l.created_at, l.id
@@ -202,7 +202,7 @@ func (s SQLStore) PutChunkWithEvent(
 			version = EXCLUDED.version,
 			updated_by = EXCLUDED.updated_by,
 			updated_at = now()
-	`, worldID, userID, chunkX, chunkY, input.SamplesPerSide,
+	`, worldID, chunkX, chunkY, input.SamplesPerSide,
 		input.ChunkWorldSize, input.SampleSpacing, string(elevationsJSON), userID, chunk.Version)
 	if err != nil {
 		return Chunk{}, fmt.Errorf("mirror legacy terrain chunk into default layer: %w", err)
