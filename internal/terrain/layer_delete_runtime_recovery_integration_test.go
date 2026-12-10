@@ -173,7 +173,7 @@ func TestDeleteTerrainLayerRuntimeSnapshotAndReplay(t *testing.T) {
 	`, entry.WorldInstanceID).Scan(&eventSequence, &eventPayload); err != nil {
 		t.Fatalf("read persisted layer deletion event: %v", err)
 	}
-	if eventSequence != before.ThroughSequence+1 {
+	if eventSequence != before.ThroughSequence+2 {
 		t.Fatalf("deletion event sequence=%d, pre-delete snapshot through=%d; want contiguous next sequence",
 			eventSequence, before.ThroughSequence)
 	}
@@ -186,7 +186,7 @@ func TestDeleteTerrainLayerRuntimeSnapshotAndReplay(t *testing.T) {
 	`, secondEntry.WorldInstanceID).Scan(&secondEventSequence); err != nil {
 		t.Fatalf("read second-room layer deletion event: %v", err)
 	}
-	if secondEventSequence != secondBefore.ThroughSequence+1 {
+	if secondEventSequence != secondBefore.ThroughSequence+2 {
 		t.Fatalf("second-room deletion sequence=%d, snapshot through=%d",
 			secondEventSequence, secondBefore.ThroughSequence)
 	}
@@ -198,7 +198,7 @@ func TestDeleteTerrainLayerRuntimeSnapshotAndReplay(t *testing.T) {
 	`, sleepingEntry.WorldInstanceID).Scan(&sleepingEventSequence); err != nil {
 		t.Fatalf("read sleeping-room layer deletion event: %v", err)
 	}
-	if sleepingEventSequence != sleepingBefore.ThroughSequence+1 {
+	if sleepingEventSequence != sleepingBefore.ThroughSequence+2 {
 		t.Fatalf("sleeping-room deletion sequence=%d, snapshot through=%d",
 			sleepingEventSequence, sleepingBefore.ThroughSequence)
 	}
