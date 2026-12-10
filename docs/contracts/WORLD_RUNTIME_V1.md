@@ -20,7 +20,7 @@ Viewer sends intent, not trusted final state. SL UUID may be linked as a verifie
 - **World instance**: one shared running execution. Users entering the same (world_id, scene_package_id, room_key) resolve to the same instance; different room keys may create separate instances.
 - **World session**: one authenticated user's membership in an instance, with a renewable presence lease.
 - **Entity**: durable InRealm object with stable UUID and monotonic revision.
-- **Runtime epoch**: fencing generation incremented on runtime ownership change/restart.
+- **Runtime epoch**: fencing generation incremented when an instance starts a new runtime generation, including sleeping → running wake. Session leases, tickets, checkpoints and ACK state are valid only within their recorded epoch.
 
 Instance resolution is by world + scene package + room key, never by user ID. The default room key is "main". Creation/resolution must be transactional so two simultaneous enters cannot create two active instances for the same room.
 
@@ -50,9 +50,9 @@ Enter response (illustrative):
 
 Room audio is independent from SL voice/IM and from any SL audio transport. The backend stores only the room's shared playback state; it does not fetch, proxy, transcode or host the media URL. `audio_url` is empty for silence or an HTTPS media URL (maximum 2048 bytes, no credentials/userinfo). `seek_ms` is the playback position at `updated_at`; when `playing=true`, clients advance it using server time. `volume` is a normalized 0.0–1.0 value. The Viewer loads the media directly and must not send the URL to InRealm as an instruction to fetch it.
 
-Ticket is single-use, short-lived, scoped to user/session/instance/protocol; store only its hash and consume atomically. It is not an SL token. Never put bearer tokens in URLs or logs.
+Ticket is single-use, short-lived, scoped to user/session/instance/runtime epoch/protocol; store only its hash and consume atomically. Ticket consumption must match both the session epoch and current instance epoch. It is not an SL token. Never put bearer tokens in URLs or logs.
 
-Scene versions are immutable. Each instance pins one scene version including collision data. Publishing a new version does not silently mutate active instances. Lifecycle: starting → running → sleeping; stopping/failed are exceptional states. Runtime lease + epoch fence stale workers. Sleep only after sessions expire and durable edits commit; wake restores snapshot/events before admitting users.
+Scene versions are immutable. Each instance pins one scene version including collision data. Publishing a new version does not silently mutate active instances. Lifecycle: starting → running → sleeping; stopping/failed are exceptional states. Runtime lease + epoch fence stale workers. Sleep only after sessions expire and durable edits commit. A sleeping → running wake increments runtime_epoch in the instance upsert transaction, revokes live sessions and unconsumed tickets from older epochs, and issues a new session for the entering user. Old-epoch checkpoints are not restored. Durable instance snapshots and event sequence remain valid across epochs; do not reset the sequence or discard committed world state.
 
 ## 4. WebSocket protocol v1
 
@@ -128,7 +128,7 @@ id UUID PK; world_id FK; room_key; scene_version_id FK; status (starting/running
 id UUID PK; world_id FK; instance_id FK; user_id FK; status (active/suspended/left/revoked); joined_at/last_seen_at/lease_expires_at; last_client_input_seq; last_ack_server_sequence; client_build; protocol_version. Index active leases by instance and expiry.
 
 ### world_session_checkpoints
-session_id PK/FK; instance_id FK; position xyz; rotation quaternion xyzw; velocity xyz; grounded; scene_version_id; checkpointed_at. Recovery hint only: server validates against pinned collision before restore.
+session_id PK/FK; instance_id FK; runtime_epoch; position xyz; rotation quaternion xyzw; velocity xyz; grounded; scene_version_id; checkpointed_at. Recovery hint only: server validates against pinned collision before restore.
 
 ### world_entities
 id UUID PK; world_id FK; instance_id FK; owner_user_id FK nullable; asset_id nullable; entity_type; transform JSONB; components JSONB; permissions JSONB; revision BIGINT; created_at/updated_at/deleted_at. Index active entities by instance. Apply strict size/schema bounds.
@@ -141,7 +141,7 @@ id UUID PK; instance_id FK; through_sequence BIGINT; snapshot_format_version; sn
 
 ### supporting tables
 Existing external identity linking tables/repositories remain canonical; do not create a duplicate identity-link table. Verify the provider subject before linking.
-world_session_tickets: ticket_hash, session_id, instance_id, user_id, expires_at, consumed_at; consume atomically.
+world_session_tickets: ticket_hash, session_id, instance_id, user_id, runtime_epoch, expires_at, consumed_at; consume atomically. world_sessions also records runtime_epoch; a ticket is accepted only when both match world_instances.runtime_epoch. A wake revokes prior-generation active/suspended sessions.
 Existing world_memberships and authorization_grants remain role/capability foundations. Define explicit capabilities: world.enter, world.move, world.audio.manage, entity.create, entity.edit, entity.delete, scene.publish, world.admin.
 
 Presence/socket maps are in memory initially. Redis is optional until multiple gateway/runtime processes need shared leases/fanout. Do not persist every movement frame. Persist entity edits immediately; checkpoint player transforms periodically and on clean leave.
