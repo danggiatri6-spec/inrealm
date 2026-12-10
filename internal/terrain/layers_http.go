@@ -26,6 +26,7 @@ func (h Handler) registerLayerRoutes(mux *http.ServeMux, auth identity.Authentic
 	h.registerTerrainManifestRoute(mux, auth)
 	mux.Handle("GET /api/v1/worlds/{worldID}/terrain/layers", auth.Middleware(http.HandlerFunc(h.listLayers)))
 	mux.Handle("POST /api/v1/worlds/{worldID}/terrain/layers", auth.Middleware(http.HandlerFunc(h.createLayer)))
+	mux.Handle("DELETE /api/v1/worlds/{worldID}/terrain/layers/{layerID}", auth.Middleware(http.HandlerFunc(h.deleteLayer)))
 	h.registerLayerUpdateRoute(mux, auth)
 	mux.Handle("GET /api/v1/worlds/{worldID}/terrain/layers/{layerID}/water", auth.Middleware(http.HandlerFunc(h.getWaterConfig)))
 	mux.Handle("PUT /api/v1/worlds/{worldID}/terrain/layers/{layerID}/water", auth.Middleware(http.HandlerFunc(h.putWaterConfig)))
