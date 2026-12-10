@@ -89,21 +89,22 @@ func (s SQLStore) SaveWorldSessionCheckpoint(ctx context.Context, sessionID, use
 	if err := s.checkRuntimeSessionAccess(ctx, sessionID, userID); err != nil { return ErrRuntimeAccess }
 	result, err := s.DB.ExecContext(ctx, `
 		INSERT INTO world_session_checkpoints (
-			session_id, instance_id, scene_package_id,
+			session_id, instance_id, scene_package_id, runtime_epoch,
 			position_x, position_y, position_z,
 			rotation_x, rotation_y, rotation_z, rotation_w,
 			velocity_x, velocity_y, velocity_z, grounded, checkpointed_at
 		)
-		SELECT s.id, s.instance_id, i.scene_package_id,
+		SELECT s.id, s.instance_id, i.scene_package_id, i.runtime_epoch,
 			$3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now()
 		FROM world_sessions s
 		JOIN world_instances i ON i.id = s.instance_id AND i.world_id = s.world_id
 		WHERE s.id = $1 AND s.user_id = $2
 			AND s.status = 'active' AND s.lease_expires_at > now()
-			AND i.status = 'running'
+			AND s.runtime_epoch = i.runtime_epoch AND i.status = 'running'
 		ON CONFLICT (session_id) DO UPDATE SET
 			instance_id = EXCLUDED.instance_id,
 			scene_package_id = EXCLUDED.scene_package_id,
+			runtime_epoch = EXCLUDED.runtime_epoch,
 			position_x = EXCLUDED.position_x, position_y = EXCLUDED.position_y, position_z = EXCLUDED.position_z,
 			rotation_x = EXCLUDED.rotation_x, rotation_y = EXCLUDED.rotation_y,
 			rotation_z = EXCLUDED.rotation_z, rotation_w = EXCLUDED.rotation_w,
@@ -151,19 +152,21 @@ func (s SQLStore) ResumeWorldSession(ctx context.Context, sessionID, userID stri
 	var status string
 	var leaseValid bool
 	var instanceStatus string
+	var sessionEpoch int64
 	err = tx.QueryRowContext(ctx, `
-		SELECT s.instance_id::text, s.id::text, i.runtime_epoch, s.last_ack_server_sequence, s.status,
+		SELECT s.instance_id::text, s.id::text, i.runtime_epoch, s.runtime_epoch, s.last_ack_server_sequence, s.status,
 			(s.lease_expires_at > now()), i.status
 		FROM world_sessions s
 		JOIN world_instances i ON i.id=s.instance_id AND i.world_id=s.world_id
 		WHERE s.id=$1 AND s.user_id=$2
 		FOR UPDATE OF s`, sessionID, userID).Scan(
-		&result.WorldInstanceID, &result.SessionID, &result.RuntimeEpoch, &result.LastAckServerSequence, &status, &leaseValid, &instanceStatus)
+		&result.WorldInstanceID, &result.SessionID, &result.RuntimeEpoch, &sessionEpoch, &result.LastAckServerSequence, &status, &leaseValid, &instanceStatus)
 	if errors.Is(err, sql.ErrNoRows) { return ResumeWorldSessionResult{}, ErrRuntimeAccess }
 	if err != nil { return ResumeWorldSessionResult{}, fmt.Errorf("load world session for resume: %w", err) }
 	if status != "active" && status != "suspended" { return ResumeWorldSessionResult{}, ErrRuntimeAccess }
 	if !leaseValid { return ResumeWorldSessionResult{}, ErrRuntimeSessionExpired }
 	if instanceStatus != "running" { return ResumeWorldSessionResult{}, ErrRuntimeInstanceUnavailable }
+	if sessionEpoch != result.RuntimeEpoch { return ResumeWorldSessionResult{}, ErrRuntimeSessionExpired }
 
 	var rawTicket [32]byte
 	if _, err := rand.Read(rawTicket[:]); err != nil { return ResumeWorldSessionResult{}, fmt.Errorf("generate resume ticket: %w", err) }
@@ -195,9 +198,9 @@ func (s SQLStore) ResumeWorldSession(ctx context.Context, sessionID, userID stri
 		return ResumeWorldSessionResult{}, fmt.Errorf("read resumed session protocol: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO world_session_tickets(token_hash,session_id,user_id,world_id,instance_id,protocol_version,expires_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7)`,
-		hash[:], sessionID, userID, worldID, result.WorldInstanceID, protocolVersion, result.WSTicketExpiresAt); err != nil {
+		INSERT INTO world_session_tickets(token_hash,session_id,user_id,world_id,instance_id,runtime_epoch,protocol_version,expires_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+		hash[:], sessionID, userID, worldID, result.WorldInstanceID, result.RuntimeEpoch, protocolVersion, result.WSTicketExpiresAt); err != nil {
 		return ResumeWorldSessionResult{}, fmt.Errorf("issue resumed websocket ticket: %w", err)
 	}
 
@@ -205,8 +208,8 @@ func (s SQLStore) ResumeWorldSession(ctx context.Context, sessionID, userID stri
 	err = tx.QueryRowContext(ctx, `
 		SELECT position_x,position_y,position_z,rotation_x,rotation_y,rotation_z,rotation_w,
 			velocity_x,velocity_y,velocity_z,grounded,checkpointed_at
-		FROM world_session_checkpoints WHERE session_id=$1 AND instance_id=$2`,
-		sessionID, result.WorldInstanceID).Scan(
+		FROM world_session_checkpoints WHERE session_id=$1 AND instance_id=$2 AND runtime_epoch=$3`,
+		sessionID, result.WorldInstanceID, result.RuntimeEpoch).Scan(
 		&checkpoint.Position[0], &checkpoint.Position[1], &checkpoint.Position[2],
 		&checkpoint.Rotation[0], &checkpoint.Rotation[1], &checkpoint.Rotation[2], &checkpoint.Rotation[3],
 		&checkpoint.Velocity[0], &checkpoint.Velocity[1], &checkpoint.Velocity[2],
