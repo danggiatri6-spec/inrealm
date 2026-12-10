@@ -78,6 +78,23 @@ CREATE TABLE IF NOT EXISTS world_terrain_layer_chunks (
 CREATE INDEX IF NOT EXISTS world_terrain_layer_chunks_updated_at_idx
     ON world_terrain_layer_chunks(world_id, layer_id, updated_at);
 
+-- Backfill existing single-layer terrain into each world's default layer.
+-- Default layers use reference elevation 0 m, so legacy elevations remain valid offsets.
+INSERT INTO world_terrain_layer_chunks (
+    world_id, layer_id, chunk_x, chunk_y, samples_per_side,
+    chunk_world_size, sample_spacing, height_offsets, version, updated_by, updated_at
+)
+SELECT c.world_id, l.id, c.chunk_x, c.chunk_y, c.samples_per_side,
+       c.chunk_world_size, c.sample_spacing, c.elevations, c.version, c.updated_by, c.updated_at
+FROM world_terrain_chunks c
+JOIN LATERAL (
+    SELECT id FROM world_terrain_layers
+    WHERE world_id = c.world_id
+    ORDER BY created_at, id
+    LIMIT 1
+) l ON TRUE
+ON CONFLICT (world_id, layer_id, chunk_x, chunk_y) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS world_terrain_layer_water (
     world_id UUID NOT NULL,
     layer_id UUID NOT NULL,
