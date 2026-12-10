@@ -122,11 +122,13 @@ func (d RuntimeEventDispatcher) Run(ctx context.Context) error {
 }
 
 func (d RuntimeEventDispatcher) dispatchBatch(ctx context.Context, conn *sql.Conn) error {
-	// A world instance created after this process started has no cursor yet.
-	// Insert it at zero; existing instances were seeded to their high-water mark.
+	// An instance first observed while running may have accumulated durable events
+	// before this node discovered it (including while it was sleeping). Start at
+	// its current high-water mark so stale events are not rebroadcast to new sockets.
+	// Clients recover any missed state through their session ACK/replay path.
 	if _, err := conn.ExecContext(ctx, `
 		INSERT INTO world_runtime_dispatch_cursors(node_id, instance_id, last_sequence)
-		SELECT $1, id, 0 FROM world_instances WHERE status = 'running'
+		SELECT $1, id, last_event_sequence FROM world_instances WHERE status = 'running'
 		ON CONFLICT (node_id, instance_id) DO NOTHING
 	`, d.NodeID); err != nil {
 		return fmt.Errorf("discover runtime event instances: %w", err)
