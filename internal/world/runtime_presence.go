@@ -366,7 +366,7 @@ func (h *PresenceHub) disconnectSession(sessionID string) {
 // EnableDurableEventDispatch suppresses the request-handler fast path for events
 // already persisted in world_instance_events. The per-node dispatcher becomes
 // the sole publisher for those events, preventing duplicates and preserving the
-// database sequence order. Ephemeral presence and avatar frames remain local.
+// database sequence order. Ephemeral session presence remains local.
 func (h *PresenceHub) EnableDurableEventDispatch() {
 	h.mu.Lock()
 	h.durableDispatch = true
