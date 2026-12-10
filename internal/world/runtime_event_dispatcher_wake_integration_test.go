@@ -1,0 +1,107 @@
+package world
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/danggiatri6-spec/inrealm/internal/platform"
+)
+
+func TestRuntimeDispatcherDoesNotReplayEventsAccumulatedWhileSleeping(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL is not set; skipping PostgreSQL integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := platform.OpenDatabase(ctx, dsn)
+	if err != nil { t.Fatalf("open database: %v", err) }
+	defer db.Close()
+	if err := platform.Migrate(ctx, db); err != nil { t.Fatalf("migrate: %v", err) }
+
+	suffix := time.Now().UTC().Format("20060102150405")
+	var userID string
+	if err := db.QueryRowContext(ctx,
+		"INSERT INTO users(email,display_name) VALUES($1,$2) RETURNING id::text",
+		fmt.Sprintf("dispatcher-wake-%s@example.test", suffix), "Dispatcher Wake",
+	).Scan(&userID); err != nil { t.Fatalf("create user: %v", err) }
+	store := SQLStore{DB: db}
+	world, err := store.Create(ctx, userID, CreateInput{
+		Slug: "dispatcher-wake-" + suffix, Name: "Dispatcher Wake",
+		Type: TypeResident, Visibility: VisibilityPrivate,
+	})
+	if err != nil { t.Fatalf("create world: %v", err) }
+	active := StateActive
+	if _, err := store.Update(ctx, userID, world.ID, UpdateInput{State: &active}); err != nil { t.Fatalf("activate world: %v", err) }
+	pkg, err := store.PublishScenePackage(ctx, userID, world.ID, PublishScenePackageInput{
+		SceneID: "dispatcher-wake", Version: "1", Name: "Dispatcher Wake",
+		ManifestURL: "https://assets.example.test/dispatcher-wake/manifest.json",
+		ManifestSHA256: strings.Repeat("c", 64),
+	})
+	if err != nil { t.Fatalf("publish scene package: %v", err) }
+	entry, err := store.EnterWorld(ctx, userID, world.ID, EnterWorldInput{
+		ScenePackageID: pkg.ID, RoomKey: "main", ProtocolVersion: runtimeProtocolVersion,
+	})
+	if err != nil { t.Fatalf("enter world: %v", err) }
+
+	// Accumulate an event, then sleep the instance before this node discovers it.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil { t.Fatalf("begin pre-sleep event: %v", err) }
+	oldSequence, err := nextEntitySequence(ctx, tx, entry.WorldInstanceID)
+	if err != nil { _ = tx.Rollback(); t.Fatalf("allocate pre-sleep sequence: %v", err) }
+	if _, err := tx.ExecContext(ctx, "INSERT INTO world_instance_events(instance_id,sequence,event_type,payload) VALUES($1,$2,'test.before_sleep','{}'::jsonb)", entry.WorldInstanceID, oldSequence); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("insert pre-sleep event: %v", err)
+	}
+	if err := tx.Commit(); err != nil { t.Fatalf("commit pre-sleep event: %v", err) }
+	if _, err := db.ExecContext(ctx, "UPDATE world_instances SET status='sleeping' WHERE id=$1", entry.WorldInstanceID); err != nil {
+		t.Fatalf("put instance to sleep: %v", err)
+	}
+
+	// EnterWorld performs the production sleeping -> running transition and
+	// must preserve the durable event high-water mark.
+	woken, err := store.EnterWorld(ctx, userID, world.ID, EnterWorldInput{
+		ScenePackageID: pkg.ID, RoomKey: "main", ProtocolVersion: runtimeProtocolVersion,
+	})
+	if err != nil { t.Fatalf("wake instance through EnterWorld: %v", err) }
+	if woken.WorldInstanceID != entry.WorldInstanceID {
+		t.Fatalf("wake created a different instance: got %s want %s", woken.WorldInstanceID, entry.WorldInstanceID)
+	}
+
+	nodeID := "dispatcher-wake-" + suffix
+	defer func() { _, _ = db.ExecContext(context.Background(), "DELETE FROM world_runtime_dispatch_cursors WHERE node_id=$1", nodeID) }()
+	conn, err := db.Conn(ctx)
+	if err != nil { t.Fatalf("acquire dispatcher connection: %v", err) }
+	defer conn.Close()
+	dispatcher := RuntimeEventDispatcher{DB: db, Hub: NewPresenceHub(), NodeID: nodeID, BatchSize: 64}
+	if err := dispatcher.dispatchBatch(ctx, conn); err != nil { t.Fatalf("dispatch after wake: %v", err) }
+	var cursor int64
+	if err := db.QueryRowContext(ctx, "SELECT last_sequence FROM world_runtime_dispatch_cursors WHERE node_id=$1 AND instance_id=$2", nodeID, entry.WorldInstanceID).Scan(&cursor); err != nil {
+		t.Fatalf("read cursor after wake: %v", err)
+	}
+	if cursor != oldSequence {
+		t.Fatalf("newly discovered instance must seed at wake high-water and skip old events: cursor=%d want=%d", cursor, oldSequence)
+	}
+
+	// Events committed after wake still travel through the normal dispatcher.
+	newTx, err := db.BeginTx(ctx, nil)
+	if err != nil { t.Fatalf("begin post-wake event: %v", err) }
+	newSequence, err := nextEntitySequence(ctx, newTx, entry.WorldInstanceID)
+	if err != nil { _ = newTx.Rollback(); t.Fatalf("allocate post-wake sequence: %v", err) }
+	if _, err := newTx.ExecContext(ctx, "INSERT INTO world_instance_events(instance_id,sequence,event_type,payload) VALUES($1,$2,'test.after_wake','{}'::jsonb)", entry.WorldInstanceID, newSequence); err != nil {
+		_ = newTx.Rollback()
+		t.Fatalf("insert post-wake event: %v", err)
+	}
+	if err := newTx.Commit(); err != nil { t.Fatalf("commit post-wake event: %v", err) }
+	if err := dispatcher.dispatchBatch(ctx, conn); err != nil { t.Fatalf("dispatch post-wake event: %v", err) }
+	if err := db.QueryRowContext(ctx, "SELECT last_sequence FROM world_runtime_dispatch_cursors WHERE node_id=$1 AND instance_id=$2", nodeID, entry.WorldInstanceID).Scan(&cursor); err != nil {
+		t.Fatalf("read cursor after post-wake event: %v", err)
+	}
+	if cursor != newSequence {
+		t.Fatalf("dispatcher did not advance through the new post-wake event: cursor=%d want=%d", cursor, newSequence)
+	}
+}
