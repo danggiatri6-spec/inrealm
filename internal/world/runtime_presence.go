@@ -498,7 +498,7 @@ func (h *PresenceHub) localSnapshotEventsAllBatched(batchSize int, publish func(
 func (h *PresenceHub) localSnapshotEventsLocked(instanceID string) []PresenceEvent {
 	members := h.instances[instanceID]
 	events := make([]PresenceEvent, 0, len(members))
-	for sessionID, member := range members {
+	for _, member := range members {
 		lastSeen := member.lastSeenAt
 		if lastSeen.IsZero() { lastSeen = member.joinedAt }
 		events = append(events, PresenceEvent{ProtocolVersion:runtimeProtocolVersion, Type:"presence.joined", WorldInstanceID:instanceID, SessionID:member.principal.SessionID, UserID:member.principal.UserID, At:lastSeen})
