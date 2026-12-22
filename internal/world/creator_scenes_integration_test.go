@@ -186,6 +186,17 @@ func TestSQLCreatorAssetVersionsAreImmutableAndRevisionPinned(t *testing.T) {
 		VALUES($1,$2,1,$3,1,'models/oak-tree.glb','scene_model')
 	`, project.Project.ID, ownerID, assetID); err != nil { t.Fatalf("pin exact asset version to revision: %v", err) }
 
+	// Logical paths are package-relative POSIX paths. Reject traversal,
+	// absolute paths, and every backslash to avoid platform-specific aliases.
+	for _, invalidPath := range []string{"models\\evil.glb", "../escape.glb", "/absolute.glb"} {
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO creator_scene_revision_assets(project_id,owner_user_id,revision,asset_id,asset_version,logical_path)
+			VALUES($1,$2,1,$3,1,$4)
+		`, project.Project.ID, ownerID, assetID, invalidPath); err == nil {
+			t.Errorf("unsafe logical path %q unexpectedly accepted", invalidPath)
+		}
+	}
+
 	var pinnedVersion int64
 	if err := db.QueryRowContext(ctx, `
 		SELECT asset_version FROM creator_scene_revision_assets
