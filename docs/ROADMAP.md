@@ -35,6 +35,10 @@ A milestone is complete only when implementation, tests and documentation agree.
 - [x] Versioned Resident/Commercial capability profile evaluator with deny-by-default tests.
 - [x] PostgreSQL authorization evaluator for membership roles, lifecycle, public visibility and resource-scoped grants; grants cannot exceed product capabilities or transfer ownership.
 - [x] Persisted world subscriptions and per-scene entitlement grants with expiry, revocation and subscription-period checks.
+- [x] One-time Scene claim-key redemption: store only key digests, atomically claim once, grant purchase entitlement and list the authenticated user's claimed Scenes. Key issuance remains an internal verified-order fulfillment boundary; payment checkout is not implemented.
+- [x] Customer-owned Scene deployment records: connect a buyer-owned target World to a creator-owned immutable source Package, manage the deployment list, and resolve SL Grid/Region/XYZ to an isolated runtime room.
+- [x] Deployment-aware runtime activation: create runtime sessions in the customer Target World while loading the creator Source Package; enforce a composite deployment/package/target binding.
+- [x] Deployment-scoped visitor download grants: five-minute signed grants without requiring visitor purchase entitlements; online origin registry revalidates target visibility, deployment state and the deployment owner's source-package license.
 - [x] Authenticated scene access-decision API and owner-issued grant/revoke APIs.
 - [x] Generic transactional verified-event ledger foundation with event-ID idempotency, payload-reuse conflict detection, stale-event protection and atomic subscription/entitlement reconciliation (not connected to a payment provider).
 - [ ] Optional Second Life purchase/entitlement verification adapter, only after a supported and verifiable SL-side transaction signal is identified. No external payment processor is planned for the initial product.
@@ -79,6 +83,11 @@ A milestone is complete only when implementation, tests and documentation agree.
 M2, M3 and M4 are one required first-release vertical slice. Do not defer one of the three core capabilities to a later product release.
 
 ## M5 — Assets and creator workflows
+- [x] Authenticated Creator source-project API: create/list/read projects, append-only Save revisions, optimistic concurrency and independent Save As from an explicitly selected source revision.
+- [ ] Creator visual editor and browser workflow for source projects.
+- [ ] Creator asset library with stable asset IDs, immutable versions, ownership and permissions.
+- [ ] SL-compatible static house/furniture build pipeline with documented material, physics, linkset and Land Impact validation.
+- [ ] SL product packaging and authorized in-world delivery workflow.
 - [ ] Asset metadata, ownership and permissions.
 - [ ] Object storage, upload validation and content hashing.
 - [x] Scene/package references and versioned catalog metadata.
@@ -90,7 +99,10 @@ M2, M3 and M4 are one required first-release vertical slice. Do not defer one of
 
 ## M6 — Social and economy
 - [ ] Friends, groups and invitations.
-- [ ] Product catalog and commerce domain.
+- [ ] Product catalog, creator offers, order lifecycle and commerce domain.
+- [ ] Payment-provider checkout/webhook integration and verified purchase fulfillment that issues Scene claim keys.
+- [ ] Hybrid Viewer automatic activation/polling and cache promotion; SL Rezzer/pod ownership proof.
+- [ ] Deployment subscriptions, authoritative InRealm Prim metering, invoices and usage snapshots.
 - [ ] Ledger-based transactions and audit trail.
 - [ ] External payment integration after legal and operational review.
 

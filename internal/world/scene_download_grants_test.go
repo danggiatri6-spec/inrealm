@@ -209,3 +209,33 @@ func TestVerifySceneDownloadGrantWithRegistryRequiresActiveGrant(t *testing.T) {
 		t.Fatal("grant accepted without online registry")
 	}
 }
+
+
+func TestSceneDownloadGrantDeploymentScopeIsSignedAndValidated(t *testing.T) {
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil { t.Fatal(err) }
+	signer, err := NewSceneGrantSigner(privateKey)
+	if err != nil { t.Fatal(err) }
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	claims := SceneDownloadGrantClaims{
+		Issuer: sceneGrantIssuer, Audience: sceneGrantAudience, Subject: sceneTestUserID,
+		WorldID: sceneTestWorldID, PackageID: grantTestPackageID, SceneID: "forest",
+		Version: "1.0.0", ManifestSHA256: strings.Repeat("c", 64), Scope: sceneGrantScope,
+		TokenID: "deployment-grant-token-123456", DeploymentID: "423e4567-e89b-42d3-a456-426614174000",
+		TargetWorldID: "523e4567-e89b-42d3-a456-426614174000",
+		IssuedAt: now.Unix(), ExpiresAt: now.Add(sceneGrantTTL).Unix(),
+	}
+	token, err := signer.Sign(claims)
+	if err != nil { t.Fatal(err) }
+	verified, err := VerifySceneDownloadGrant(token, publicKey, now.Add(time.Second))
+	if err != nil { t.Fatalf("deployment grant failed verification: %v", err) }
+	if verified.DeploymentID != claims.DeploymentID || verified.TargetWorldID != claims.TargetWorldID {
+		t.Fatalf("deployment scope was not retained in signed claims: %#v", verified)
+	}
+	claims.TargetWorldID = ""
+	token, err = signer.Sign(claims)
+	if err != nil { t.Fatal(err) }
+	if _, err := VerifySceneDownloadGrant(token, publicKey, now.Add(time.Second)); err == nil {
+		t.Fatal("grant with only one deployment scope identifier must be rejected")
+	}
+}

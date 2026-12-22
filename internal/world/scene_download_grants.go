@@ -78,6 +78,8 @@ type SceneDownloadGrantClaims struct {
 	ManifestSHA256 string `json:"manifest_sha256"`
 	Scope string `json:"scope"`
 	TokenID string `json:"jti"`
+	DeploymentID string `json:"deployment_id,omitempty"`
+	TargetWorldID string `json:"target_world_id,omitempty"`
 	IssuedAt int64 `json:"iat"`
 	ExpiresAt int64 `json:"exp"`
 }
@@ -165,6 +167,8 @@ func VerifySceneDownloadGrant(token string, publicKey ed25519.PublicKey, now tim
 		claims.Scope != sceneGrantScope || claims.Subject == "" || claims.WorldID == "" ||
 		claims.PackageID == "" || claims.SceneID == "" || claims.Version == "" ||
 		!sha256Pattern.MatchString(claims.ManifestSHA256) || claims.TokenID == "" ||
+		((claims.DeploymentID == "") != (claims.TargetWorldID == "")) ||
+		(claims.DeploymentID != "" && (!uuidPattern.MatchString(claims.DeploymentID) || !uuidPattern.MatchString(claims.TargetWorldID))) ||
 		claims.IssuedAt > nowUnix+30 || claims.ExpiresAt <= nowUnix ||
 		claims.ExpiresAt <= claims.IssuedAt || claims.ExpiresAt-claims.IssuedAt > int64(sceneGrantTTL.Seconds()) {
 		return SceneDownloadGrantClaims{}, errors.New("scene download grant is expired or has invalid scope")
@@ -307,17 +311,24 @@ func (s SQLStore) GetScenePackageDownloadInfo(ctx context.Context, worldID, pack
 func (s SQLStore) RecordSceneDownloadGrant(ctx context.Context, claims SceneDownloadGrantClaims) error {
 	result, err := s.DB.ExecContext(ctx, `
 		INSERT INTO scene_download_grants
-			(token_id, user_id, world_id, scene_package_id, issued_at, expires_at)
-		SELECT $1, $2, $3, p.id, to_timestamp($4), to_timestamp($5)
+			(token_id, user_id, world_id, scene_package_id, issued_at, expires_at, deployment_id, target_world_id)
+		SELECT $1, $2, $3, p.id, to_timestamp($4), to_timestamp($5), NULLIF($10, '')::uuid, NULLIF($11, '')::uuid
 		FROM world_scene_packages p
 		JOIN worlds w ON w.id = p.world_id
 		WHERE p.id = $6 AND p.world_id = $3
 		  AND p.scene_id = $7 AND p.version = $8
 		  AND p.manifest_sha256 = $9 AND p.status = 'published'
 		  AND w.lifecycle_state = 'active'
+		  AND ((NULLIF($10, '') IS NULL AND NULLIF($11, '') IS NULL) OR EXISTS (
+		    SELECT 1 FROM scene_deployments d JOIN worlds target ON target.id=d.target_world_id AND target.lifecycle_state='active'
+		    WHERE d.id=NULLIF($10, '')::uuid AND d.target_world_id=NULLIF($11, '')::uuid
+		      AND d.source_world_id=p.world_id AND d.source_package_id=p.id AND d.status='active'
+		      AND (target.owner_user_id=$2 OR target.visibility='public' OR EXISTS (
+		        SELECT 1 FROM world_memberships m WHERE m.world_id=target.id AND m.user_id=$2))
+		  ))
 	`, claims.TokenID, claims.Subject, claims.WorldID, claims.IssuedAt,
 		claims.ExpiresAt, claims.PackageID, claims.SceneID, claims.Version,
-		claims.ManifestSHA256)
+		claims.ManifestSHA256, claims.DeploymentID, claims.TargetWorldID)
 	if err != nil {
 		return fmt.Errorf("record scene download grant: %w", err)
 	}
@@ -346,15 +357,27 @@ func (s SQLStore) IsSceneDownloadGrantActive(ctx context.Context, claims SceneDo
 			  AND g.expires_at > $7 AND p.scene_id = $8 AND p.version = $9
 			  AND p.manifest_sha256 = $10 AND p.status = 'published'
 			  AND w.lifecycle_state = 'active'
+			  AND g.deployment_id IS NOT DISTINCT FROM NULLIF($11, '')::uuid
+			  AND g.target_world_id IS NOT DISTINCT FROM NULLIF($12, '')::uuid
 		)
 	`, claims.TokenID, claims.Subject, claims.WorldID, claims.PackageID,
 		claims.IssuedAt, claims.ExpiresAt, now.UTC(), claims.SceneID,
-		claims.Version, claims.ManifestSHA256).Scan(&active)
+		claims.Version, claims.ManifestSHA256, claims.DeploymentID, claims.TargetWorldID).Scan(&active)
 	if err != nil {
 		return false, fmt.Errorf("check scene download grant registry: %w", err)
 	}
 	if !active {
 		return false, nil
+	}
+	if claims.DeploymentID != "" {
+		verified, info, err := s.sceneDeploymentGrantClaims(ctx, claims.Subject, claims.DeploymentID,
+			time.Unix(claims.IssuedAt, 0).UTC(), time.Unix(claims.ExpiresAt, 0).UTC(), claims.TokenID)
+		if errors.Is(err, ErrRuntimeAccess) || errors.Is(err, ErrNotFound) { return false, nil }
+		if err != nil { return false, fmt.Errorf("recheck deployment grant access: %w", err) }
+		return verified.DeploymentID == claims.DeploymentID && verified.TargetWorldID == claims.TargetWorldID &&
+			verified.ExpiresAt == claims.ExpiresAt && info.WorldID == claims.WorldID && info.ID == claims.PackageID &&
+			info.SceneID == claims.SceneID && info.Version == claims.Version &&
+			info.ManifestSHA256 == claims.ManifestSHA256, nil
 	}
 	if _, err := s.Get(ctx, claims.Subject, claims.WorldID); err != nil {
 		if errors.Is(err, ErrNotFound) {

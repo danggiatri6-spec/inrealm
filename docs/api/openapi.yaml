@@ -20,6 +20,347 @@ paths:
           description: PostgreSQL is ready
         "503":
           description: PostgreSQL is unavailable or not configured
+  /api/v1/me/scene-deployments:
+    get:
+      summary: List the authenticated user's customer-owned Scene deployments
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Customer deployments with separate target World and creator source Package identities
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SceneDeployment"
+    post:
+      summary: Deploy a licensed creator Scene Package into the customer's own World and SL location
+      description: The target World must be owned/administered by the caller. The source package must be published and owned by the caller, licensed to the caller, or explicitly world_access in a source World visible to the caller. The server generates a unique room key for this deployment.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [target_world_id, source_package_id, name, skybox_id, grid_id, region_id, region_handle, min_x, min_y, min_z, max_x, max_y, max_z]
+              properties:
+                target_world_id: { type: string, format: uuid }
+                source_package_id: { type: string, format: uuid }
+                name: { type: string, minLength: 1, maxLength: 120 }
+                skybox_id: { type: string, format: uuid }
+                grid_id: { type: string, pattern: "^[a-z0-9][a-z0-9._-]{0,31}$" }
+                region_id: { type: string, format: uuid }
+                region_handle: { type: integer, format: int64, minimum: 0 }
+                min_x: { type: number, minimum: 0, maximum: 256 }
+                min_y: { type: number, minimum: 0, maximum: 256 }
+                min_z: { type: number }
+                max_x: { type: number, minimum: 0, maximum: 256 }
+                max_y: { type: number, minimum: 0, maximum: 256 }
+                max_z: { type: number }
+      responses:
+        "201":
+          description: Customer-owned Scene deployment created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SceneDeployment"
+        "400":
+          description: Invalid Scene deployment or SL bounds
+        "403":
+          description: Caller cannot manage target World or has no active source-package license
+        "404":
+          description: Target World or published source Package not found
+        "409":
+          description: SL Skybox already registered
+  /api/v1/me/scene-deployments/{deploymentID}:
+    parameters:
+      - in: path
+        name: deploymentID
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      summary: Update the authenticated user's own Scene deployment location
+      description: Uses expected_revision optimistic concurrency. Coordinates, Grid/Region, Skybox identity, display name and active/suspended status can be changed; target World and source Package remain immutable.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_revision]
+              properties:
+                expected_revision: { type: integer, format: int64, minimum: 1 }
+                name: { type: string, minLength: 1, maxLength: 120 }
+                skybox_id: { type: string, format: uuid }
+                grid_id: { type: string, pattern: "^[a-z0-9][a-z0-9._-]{0,31}$" }
+                region_id: { type: string, format: uuid }
+                region_handle: { type: integer, format: int64, minimum: 0 }
+                min_x: { type: number, minimum: 0, maximum: 256 }
+                min_y: { type: number, minimum: 0, maximum: 256 }
+                min_z: { type: number }
+                max_x: { type: number, minimum: 0, maximum: 256 }
+                max_y: { type: number, minimum: 0, maximum: 256 }
+                max_z: { type: number }
+                status: { type: string, enum: [active, suspended] }
+      responses:
+        "200":
+          description: Updated deployment and incremented revision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SceneDeployment"
+        "400":
+          description: Invalid deployment update
+        "404":
+          description: Deployment not found or not owned by caller
+        "409":
+          description: Stale revision or SL Skybox conflict
+    delete:
+      summary: Delete the authenticated user's own Scene deployment
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "204":
+          description: Deployment deleted
+        "404":
+          description: Deployment not found or not owned by caller
+  /api/v1/scene-deployments/resolve:
+    get:
+      summary: Resolve an SL Grid/Region/XYZ position to an accessible customer Scene deployment
+      description: Uses target World visibility/membership and the deployer's active source-package license. Overlapping active deployment volumes fail closed.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      parameters:
+        - in: query
+          name: grid_id
+          required: true
+          schema: { type: string, pattern: "^[a-z0-9][a-z0-9._-]{0,31}$" }
+        - in: query
+          name: region_id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: region_handle
+          required: true
+          schema: { type: integer, format: int64, minimum: 0 }
+        - in: query
+          name: x
+          required: true
+          schema: { type: number }
+        - in: query
+          name: y
+          required: true
+          schema: { type: number }
+        - in: query
+          name: z
+          required: true
+          schema: { type: number }
+      responses:
+        "200":
+          description: Resolved customer deployment and target/source identifiers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SceneDeployment"
+        "400":
+          description: Invalid SL location
+        "404":
+          description: No accessible deployment contains this position
+        "409":
+          description: Multiple deployments overlap this position
+  /api/v1/scene-claims/redeem:
+    post:
+      summary: Redeem a one-time Scene purchase claim key
+      description: The authenticated user claims a published Scene Package. Keys are issued only by trusted server-side order fulfillment; no client payment state is accepted.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [key]
+              properties:
+                key: { type: string, minLength: 57, maxLength: 57 }
+      responses:
+        "201":
+          description: Scene entitlement created and claim key consumed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entitlement_id, world_id, scene_package_id, scene_id, version, name, starts_at, claimed_at]
+                properties:
+                  entitlement_id: { type: string, format: uuid }
+                  world_id: { type: string, format: uuid }
+                  scene_package_id: { type: string, format: uuid }
+                  scene_id: { type: string }
+                  version: { type: string }
+                  name: { type: string }
+                  starts_at: { type: string, format: date-time }
+                  expires_at: { type: string, format: date-time }
+                  claimed_at: { type: string, format: date-time }
+        "400":
+          description: Invalid key format or request
+        "409":
+          description: Key expired, revoked, already claimed, or package unavailable
+  /api/v1/me/scenes:
+    get:
+      summary: List the authenticated user's claimed Scene products
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Active purchase entitlements belonging to the authenticated user
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [entitlement_id, world_id, scene_package_id, scene_id, version, name, starts_at, claimed_at]
+                      properties:
+                        entitlement_id: { type: string, format: uuid }
+                        world_id: { type: string, format: uuid }
+                        scene_package_id: { type: string, format: uuid }
+                        scene_id: { type: string }
+                        version: { type: string }
+                        name: { type: string }
+                        starts_at: { type: string, format: date-time }
+                        expires_at: { type: string, format: date-time }
+                        claimed_at: { type: string, format: date-time }
+  /api/v1/creator/scenes:
+    get:
+      summary: List the authenticated Creator's editable scene projects
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Creator scene projects owned by the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/CreatorSceneProject" }
+    post:
+      summary: Create an editable Creator scene source project
+      description: Stores a versioned source document, not a published Runtime Scene Package. The document is an object with a required schema_version and is limited to 1 MiB.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateCreatorSceneProject" }
+      responses:
+        "201":
+          description: Project created with initial revision 1
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreatorSceneProjectDetail" }
+        "400":
+          description: Invalid project metadata or source document
+  /api/v1/creator/scenes/{projectID}:
+    parameters:
+      - in: path
+        name: projectID
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      summary: Read an owned Creator scene project and its current source revision
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "200":
+          description: Project metadata and current editable source document
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreatorSceneProjectDetail" }
+        "404":
+          description: Project not found or not owned by caller
+    put:
+      summary: Save a new immutable revision of an editable Creator scene
+      description: expected_revision provides optimistic concurrency. A stale save is rejected with 409 and never overwrites another revision.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SaveCreatorSceneProject" }
+      responses:
+        "200":
+          description: New source revision committed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreatorSceneProjectDetail" }
+        "400":
+          description: Invalid source document or expected revision
+        "404":
+          description: Project not found or not owned by caller
+        "409":
+          description: Stale expected revision
+  /api/v1/creator/scenes/{projectID}/save-as:
+    parameters:
+      - in: path
+        name: projectID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      summary: Create an independent Creator scene project from a selected source revision
+      description: Copies the selected immutable source snapshot into a new project with revision 1. Asset references inside the source document are reused; binary assets are not duplicated by this operation. The source project is unchanged.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SaveAsCreatorSceneProject" }
+      responses:
+        "201":
+          description: Independent project created from the selected source revision
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreatorSceneProjectDetail" }
+        "400":
+          description: Invalid project name or source revision
+        "404":
+          description: Source project not found or not owned by caller
+        "409":
+          description: Requested source revision is unavailable
   /api/v1/auth/oidc/{provider}/start:
     get:
       summary: Start OIDC authorization-code login using state, nonce and PKCE
@@ -1303,6 +1644,85 @@ paths:
           description: World not found
         "409":
           description: Terrain chunk version conflict; reload before editing
+  /api/v1/scene-deployments/{deploymentID}/enter:
+    parameters:
+      - in: path
+        name: deploymentID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      summary: Enter an authorized customer Scene deployment
+      description: Runtime tenancy is the customer Target World while immutable content is read from the creator Source Package. The caller must be able to access the target World; the deployment owner must retain a valid source-package license. Returns a target-world runtime session and a five-minute deployment-scoped visitor download grant. Does not grant membership in the creator World or a purchase entitlement.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                client_build: { type: string, maxLength: 100 }
+                protocol_version: { type: integer, default: 1 }
+      responses:
+        "201":
+          description: Runtime session and source-package download grant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deployment_id, target_world_id, source_world_id, source_package_id, room_key, runtime, download_grant]
+                properties:
+                  deployment_id: { type: string, format: uuid }
+                  target_world_id: { type: string, format: uuid }
+                  source_world_id: { type: string, format: uuid }
+                  source_package_id: { type: string, format: uuid }
+                  room_key: { type: string }
+                  runtime:
+                    type: object
+                    description: Standard EnterWorldResult containing the target-world instance, session, epoch and one-time WebSocket ticket.
+                  download_grant:
+                    type: object
+                    description: Five-minute Ed25519 capability scoped to this deployment, target World, source package version and manifest digest.
+        "400": { description: Invalid deployment ID or unsupported protocol }
+        "403": { description: Deployment, target World or source-package license is unavailable }
+        "503": { description: Scene grant signing or registry is unavailable }
+  /api/v1/scene-deployments/{deploymentID}/download-grants:
+    parameters:
+      - in: path
+        name: deploymentID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      summary: Refresh a visitor download grant for a customer Scene deployment
+      description: Requires current access to the target World and a still-valid deployment source license. The grant is separate from purchase entitlements and is revalidated at the private Scene Origin.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      responses:
+        "201":
+          description: Short-lived deployment-scoped source-package grant
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, token_type, audience, scope, expires_at, package_id, version, manifest_sha256]
+                properties:
+                  token: { type: string }
+                  token_type: { type: string, const: Bearer }
+                  audience: { type: string, const: inrealm-scene-origin }
+                  scope: { type: string, const: scene-package:read }
+                  expires_at: { type: string, format: date-time }
+                  package_id: { type: string, format: uuid }
+                  version: { type: string }
+                  manifest_sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+        "403": { description: Deployment or target World access denied }
+        "503": { description: Scene grant signing or registry is unavailable }
 components:
   securitySchemes:
     bearerAuth:
@@ -1315,6 +1735,73 @@ components:
       name: X-InRealm-Dev-User-ID
       description: Local development only. Never enable on a public or shared network.
   schemas:
+    CreatorSceneDocument:
+      type: object
+      additionalProperties: true
+      required: [schema_version]
+      maxProperties: 10000
+      properties:
+        schema_version:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: Creator source-document schema version; this is distinct from Runtime Scene Package versions.
+    CreateCreatorSceneProject:
+      type: object
+      additionalProperties: false
+      required: [name, document]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: string, maxLength: 1000 }
+        document:
+          allOf:
+            - { $ref: "#/components/schemas/CreatorSceneDocument" }
+          description: Editable scene source snapshot; maximum serialized size is 1 MiB.
+    SaveCreatorSceneProject:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, document]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 1 }
+        document: { $ref: "#/components/schemas/CreatorSceneDocument" }
+    SaveAsCreatorSceneProject:
+      type: object
+      additionalProperties: false
+      required: [name, source_revision]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: string, maxLength: 1000 }
+        source_revision: { type: integer, format: int64, minimum: 1 }
+    CreatorSceneProject:
+      type: object
+      required: [id, owner_user_id, name, description, current_revision, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        owner_user_id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string }
+        current_revision: { type: integer, format: int64 }
+        source_project_id: { type: string, format: uuid }
+        source_revision: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    CreatorSceneRevision:
+      type: object
+      required: [project_id, revision, schema_version, document, document_sha256, created_by, created_at]
+      properties:
+        project_id: { type: string, format: uuid }
+        revision: { type: integer, format: int64 }
+        schema_version: { type: string }
+        document: { $ref: "#/components/schemas/CreatorSceneDocument" }
+        document_sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+        created_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+    CreatorSceneProjectDetail:
+      type: object
+      required: [project, revision]
+      properties:
+        project: { $ref: "#/components/schemas/CreatorSceneProject" }
+        revision: { $ref: "#/components/schemas/CreatorSceneRevision" }
     PublishScenePackage:
       type: object
       additionalProperties: false
@@ -1463,6 +1950,31 @@ components:
         updated_at:
           type: string
           format: date-time
+    SceneDeployment:
+      type: object
+      required: [id, owner_user_id, target_world_id, source_world_id, source_package_id, name, skybox_id, room_key, grid_id, region_id, region_handle, min_x, min_y, min_z, max_x, max_y, max_z, status, revision, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        owner_user_id: { type: string, format: uuid }
+        target_world_id: { type: string, format: uuid, description: Customer-owned InRealm World used for runtime tenancy }
+        source_world_id: { type: string, format: uuid, description: Creator World that owns the immutable source package }
+        source_package_id: { type: string, format: uuid }
+        name: { type: string }
+        skybox_id: { type: string, format: uuid }
+        room_key: { type: string, description: Server-generated isolated room key }
+        grid_id: { type: string }
+        region_id: { type: string, format: uuid }
+        region_handle: { type: integer, format: int64 }
+        min_x: { type: number }
+        min_y: { type: number }
+        min_z: { type: number }
+        max_x: { type: number }
+        max_y: { type: number }
+        max_z: { type: number }
+        status: { type: string, enum: [active, suspended] }
+        revision: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     CreateWorld:
       type: object
       additionalProperties: false
