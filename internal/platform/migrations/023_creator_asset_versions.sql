@@ -49,7 +49,7 @@ CREATE TABLE creator_scene_revision_assets (
     logical_path TEXT NOT NULL CHECK (
         length(logical_path) BETWEEN 1 AND 512
         AND position(chr(92) IN logical_path) = 0
-        AND logical_path !~ '(^/|(^|/)\\.\\.?(/|$))'
+        AND logical_path !~ '(^/|(^|/)[.][.]?(/|$))'
     ),
     asset_role TEXT NOT NULL DEFAULT 'resource' CHECK (
         asset_role IN ('scene_model', 'texture', 'material', 'audio', 'animation', 'script', 'resource')
