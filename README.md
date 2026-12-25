@@ -112,6 +112,7 @@ Migrations are embedded in the binary and applied at startup. Do not use the sam
 - [Architecture](docs/ARCHITECTURE.md)
 - [Product backend requirements (migrated from Viewer planning)](docs/PRODUCT_BACKEND_REQUIREMENTS.md)
 - [Development roadmap](docs/ROADMAP.md)
+- [InRealm ecosystem, deployment billing and UVW bridge v1](docs/architecture/INREALM_ECOSYSTEM_AND_UVW_BRIDGE_V1.md)
 - [Private scene delivery v1 security contract](docs/SCENE_DELIVERY_V1.md)
 - [Private scene origin filesystem adapter](docs/PRIVATE_SCENE_ORIGIN_V1.md)
 - [Viewer HTTP/WebSocket integration protocol v1](docs/VIEWER_INTEGRATION_V1.md)

@@ -388,6 +388,115 @@ paths:
           description: External identity is already linked
         "503":
           description: Identity linking is not configured
+  /api/v1/skyboxes/resolve:
+    get:
+      summary: Resolve the registered Skybox volume containing an SL avatar position
+      description: Requires an InRealm bearer token. The exact grid, region UUID and region handle plus region-local XYZ position must match one active binding. World visibility/membership and scene-package entitlement are checked for the authenticated principal. Overlapping matches fail closed.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      parameters:
+        - in: query
+          name: grid_id
+          required: true
+          schema: { type: string, pattern: "^[a-z0-9][a-z0-9._-]{0,31}$" }
+        - in: query
+          name: region_id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: region_handle
+          required: true
+          schema: { type: integer, format: int64, minimum: 0 }
+        - in: query
+          name: x
+          required: true
+          schema: { type: number }
+        - in: query
+          name: y
+          required: true
+          schema: { type: number }
+        - in: query
+          name: z
+          required: true
+          schema: { type: number }
+      responses:
+        "200":
+          description: Accessible Skybox binding and InRealm destination
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SkyboxBinding" }
+        "400":
+          description: Invalid grid, region identity or coordinates
+        "404":
+          description: No accessible registered Skybox contains this position
+        "409":
+          description: Multiple active Skybox bindings overlap this position
+  /api/v1/worlds/{worldID}/skyboxes:
+    parameters:
+      - in: path
+        name: worldID
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      summary: Register a Skybox volume for a published InRealm scene package
+      description: Only the world owner or admin may register. The world must be active and the selected scene package must be published in the same world. SL coordinates are region-local metres; X/Y bounds are within 256m and max bounds are exclusive.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [skybox_id, scene_package_id, room_key, grid_id, region_id, region_handle, min_x, min_y, min_z, max_x, max_y, max_z]
+              properties:
+                skybox_id: { type: string, format: uuid }
+                scene_package_id: { type: string, format: uuid }
+                room_key: { type: string, minLength: 1, maxLength: 128 }
+                grid_id: { type: string, pattern: "^[a-z0-9][a-z0-9._-]{0,31}$" }
+                region_id: { type: string, format: uuid }
+                region_handle: { type: integer, format: int64, minimum: 0 }
+                min_x: { type: number, minimum: 0, maximum: 256 }
+                min_y: { type: number, minimum: 0, maximum: 256 }
+                min_z: { type: number }
+                max_x: { type: number, minimum: 0, maximum: 256 }
+                max_y: { type: number, minimum: 0, maximum: 256 }
+                max_z: { type: number }
+      responses:
+        "201":
+          description: Skybox binding registered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SkyboxBinding" }
+        "400":
+          description: Invalid Skybox identity or volume
+        "403":
+          description: Caller is not a world owner or admin
+        "404":
+          description: World or published scene package not found
+        "409":
+          description: This Skybox object is already registered on the grid
+    delete:
+      summary: Remove a Skybox binding
+      description: Only the world owner or admin may remove a binding. The world and scene package are not deleted.
+      security:
+        - bearerAuth: []
+        - developmentUserHeader: []
+      parameters:
+        - in: path
+          name: skyboxID
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204":
+          description: Skybox binding removed
+        "403":
+          description: Caller is not a world owner or admin
+        "404":
+          description: Binding not found
   /api/v1/worlds:
     post:
       summary: Create a world owned by the authenticated principal
@@ -1463,6 +1572,28 @@ components:
         updated_at:
           type: string
           format: date-time
+    SkyboxBinding:
+      type: object
+      required: [id, skybox_id, world_id, scene_package_id, room_key, grid_id, region_id, region_handle, min_x, min_y, min_z, max_x, max_y, max_z, revision, active, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        skybox_id: { type: string, format: uuid }
+        world_id: { type: string, format: uuid }
+        scene_package_id: { type: string, format: uuid }
+        room_key: { type: string }
+        grid_id: { type: string }
+        region_id: { type: string, format: uuid }
+        region_handle: { type: integer, format: int64 }
+        min_x: { type: number }
+        min_y: { type: number }
+        min_z: { type: number }
+        max_x: { type: number }
+        max_y: { type: number }
+        max_z: { type: number }
+        revision: { type: integer, format: int64 }
+        active: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     CreateWorld:
       type: object
       additionalProperties: false
