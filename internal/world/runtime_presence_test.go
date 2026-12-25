@@ -103,11 +103,11 @@ func TestTwoClientsReceiveEntityEditBroadcast(t *testing.T) {
 }
 
 
-func TestAvatarStateBroadcastValidationAndJoinSnapshot(t *testing.T) {
+
+func TestRealtimeRejectsAvatarStateAndDoesNotReplicateIt(t *testing.T) {
 	instanceID := "11111111-1111-4111-8111-111111111111"
 	store := &testTicketStore{tickets: map[string]PresencePrincipal{
 		"ticket-a": {WorldInstanceID: instanceID, SessionID: "session-a", UserID: "user-a"},
-		"ticket-b": {WorldInstanceID: instanceID, SessionID: "session-b", UserID: "user-b"},
 	}}
 	hub := NewPresenceHub()
 	handler := RuntimeHandler{Store: store, Hub: hub}
@@ -116,102 +116,57 @@ func TestAvatarStateBroadcastValidationAndJoinSnapshot(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/v1/instances/" + instanceID + "/realtime"
-	dial := func(ticket string) *websocket.Conn {
-		t.Helper()
-		header := http.Header{"Authorization": []string{"Bearer " + ticket}}
-		conn, resp, err := websocket.DefaultDialer.Dial(wsURL, header)
-		if err != nil {
-			if resp != nil { t.Fatalf("dial websocket: %v (HTTP %d)", err, resp.StatusCode) }
-			t.Fatalf("dial websocket: %v", err)
-		}
-		return conn
+	header := http.Header{"Authorization": []string{"Bearer ticket-a"}}
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, header)
+	if err != nil {
+		if resp != nil { t.Fatalf("dial websocket: %v (HTTP %d)", err, resp.StatusCode) }
+		t.Fatalf("dial websocket: %v", err)
+	}
+	defer conn.Close()
+	if event := readPresence(t, conn); event.Type != "presence.joined" {
+		t.Fatalf("expected session presence join, got %+v", event)
 	}
 
-	a := dial("ticket-a")
-	defer a.Close()
-	if event := readPresence(t, a); event.Type != "presence.joined" || event.UserID != "user-a" {
-		t.Fatalf("unexpected first join event: %+v", event)
+	avatarFrame := map[string]any{
+		"protocol_version": runtimeProtocolVersion,
+		"type": "avatar.state",
+		"sequence": 1,
+		"position": []float64{10, 20, 30},
+		"rotation": []float64{0, 0, 0, 1},
+		"motion_state": "walk",
+		"grounded": true,
 	}
-	initial := map[string]any{
-		"protocol_version": runtimeProtocolVersion, "type": "avatar.state", "sequence": 1,
-		"position": []float64{0, 0, 0}, "rotation": []float64{0, 0, 0, 1},
-		"motion_state": "idle", "grounded": true, "user_id": "spoofed-user",
+	if err := conn.WriteJSON(avatarFrame); err != nil { t.Fatalf("send obsolete avatar frame: %v", err) }
+	rejected := readPresence(t, conn)
+	if rejected.Type != "command.rejected" {
+		t.Fatalf("obsolete avatar state was not rejected: %+v", rejected)
 	}
-	if err := a.WriteJSON(initial); err != nil { t.Fatalf("send initial avatar state: %v", err) }
-	firstState := readPresence(t, a)
-	if firstState.Type != "avatar.state" || firstState.UserID != "user-a" || firstState.SessionID != "session-a" || firstState.Sequence != 1 {
-		t.Fatalf("server did not bind avatar state to authenticated ticket identity: %+v", firstState)
+	var payload map[string]string
+	if err := json.Unmarshal(rejected.Payload, &payload); err != nil { t.Fatalf("decode rejection: %v", err) }
+	if payload["code"] != "unsupported_message_type" {
+		t.Fatalf("unexpected rejection code: %+v", payload)
 	}
-
-	b := dial("ticket-b")
-	defer b.Close()
-	if event := readPresence(t, b); event.Type != "presence.joined" || event.UserID != "user-a" {
-		t.Fatalf("joining client did not receive existing presence: %+v", event)
+	events := hub.localSnapshotEvents(instanceID)
+	if len(events) != 1 || events[0].Type != "presence.joined" {
+		t.Fatalf("hub must retain session presence only, got %+v", events)
 	}
-	if event := readPresence(t, b); event.Type != "avatar.state" || event.UserID != "user-a" {
-		t.Fatalf("joining client did not receive existing avatar snapshot: %+v", event)
-	}
-	if event := readPresence(t, b); event.Type != "presence.joined" || event.UserID != "user-b" {
-		t.Fatalf("joining client did not receive its own presence: %+v", event)
-	}
-	if event := readPresence(t, a); event.Type != "presence.joined" || event.UserID != "user-b" {
-		t.Fatalf("existing client did not receive new presence: %+v", event)
-	}
-
-	// A teleport-sized update is rejected without consuming its sequence number.
-	teleport := map[string]any{
-		"protocol_version": runtimeProtocolVersion, "type": "avatar.state", "sequence": 2,
-		"position": []float64{5000, 0, 0}, "rotation": []float64{0, 0, 0, 1},
-		"motion_state": "run", "grounded": true,
-	}
-	if err := a.WriteJSON(teleport); err != nil { t.Fatalf("send invalid teleport: %v", err) }
-	time.Sleep(60 * time.Millisecond)
-	validMove := map[string]any{
-		"protocol_version": runtimeProtocolVersion, "type": "avatar.state", "sequence": 2,
-		"position": []float64{0.5, 0, 0}, "rotation": []float64{0, 0, 0, 1},
-		"motion_state": "walk", "grounded": true,
-	}
-	if err := a.WriteJSON(validMove); err != nil { t.Fatalf("send valid movement: %v", err) }
-	for name, conn := range map[string]*websocket.Conn{"client-a": a, "client-b": b} {
-		event := readPresence(t, conn)
-		if event.Type != "avatar.state" || event.UserID != "user-a" || event.SessionID != "session-a" || event.Sequence != 2 {
-			t.Fatalf("%s did not receive validated movement state: %+v", name, event)
-		}
-		var payload struct {
-			Position []float64 `json:"position"`
-			MotionState string `json:"motion_state"`
-		}
-		if err := json.Unmarshal(event.Payload, &payload); err != nil { t.Fatalf("%s received invalid state payload: %v", name, err) }
-		if len(payload.Position) != 3 || payload.Position[0] != 0.5 || payload.MotionState != "walk" {
-			t.Fatalf("%s received unexpected movement payload: %+v", name, payload)
-		}
-	}
- 
-	// Flight is a supported Viewer locomotion state and must be replicated too.
-	time.Sleep(60 * time.Millisecond)
-	flight := map[string]any{
-		"protocol_version": runtimeProtocolVersion, "type": "avatar.state", "sequence": 3,
-		"position": []float64{0.7, 0, 0.2}, "rotation": []float64{0, 0, 0, 1},
-		"motion_state": "fly", "grounded": false,
-	}
-	if err := a.WriteJSON(flight); err != nil { t.Fatalf("send flight state: %v", err) }
-	for name, conn := range map[string]*websocket.Conn{"client-a": a, "client-b": b} {
-		event := readPresence(t, conn)
-		if event.Type != "avatar.state" || event.SessionID != "session-a" || event.Sequence != 3 {
-			t.Fatalf("%s did not receive flight state: %+v", name, event)
-		}
-		var payload struct {
-			MotionState string `json:"motion_state"`
-			Grounded bool `json:"grounded"`
-		}
-		if err := json.Unmarshal(event.Payload, &payload); err != nil { t.Fatalf("%s received invalid flight payload: %v", name, err) }
-		if payload.MotionState != "fly" || payload.Grounded {
-			t.Fatalf("%s received incorrect flight state: %+v", name, payload)
-		}
-	}
-
 }
 
+func TestRuntimeTransientFanoutRejectsAvatarState(t *testing.T) {
+	event := PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion,
+		Type: "avatar.state",
+		WorldInstanceID: "11111111-1111-4111-8111-111111111111",
+		SessionID: "22222222-2222-4222-8222-222222222222",
+		UserID: "33333333-3333-4333-8333-333333333333",
+		Sequence: 1,
+		At: time.Now().UTC(),
+		Payload: json.RawMessage(`{"position":[1,2,3]}`),
+	}
+	if validRuntimeTransientEvent(event) {
+		t.Fatal("avatar.state must not be accepted by transient fanout")
+	}
+}
 
 func TestRealtimeHeartbeatRenewsSessionLease(t *testing.T) {
 	instanceID := "11111111-1111-4111-8111-111111111111"
@@ -423,16 +378,10 @@ func TestRemotePresenceSnapshotCannotResurrectAfterLeave(t *testing.T) {
 		WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID, At: leftAt,
 	})
 	// A delayed snapshot response captured before the leave must not recreate
-	// the remote member or its avatar after the newer leave tombstone.
+	// the remote member after the newer leave tombstone.
 	hub.publishRemoteTransient(PresenceEvent{
 		ProtocolVersion: runtimeProtocolVersion, Type: "presence.joined",
 		WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID, At: joinedAt.Add(time.Second),
-	})
-	hub.publishRemoteTransient(PresenceEvent{
-		ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state",
-		WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID,
-		Sequence: 9, At: joinedAt.Add(time.Second),
-		Payload: []byte(`{"position":[0,0,0]}`),
 	})
 
 	hub.mu.Lock()
@@ -441,41 +390,8 @@ func TestRemotePresenceSnapshotCannotResurrectAfterLeave(t *testing.T) {
 	if presence.Type != "presence.left" || !presence.At.Equal(leftAt) {
 		t.Fatalf("stale snapshot overwrote newer leave tombstone: %+v", presence)
 	}
-	if _, ok := hub.avatarStates[instanceID][sessionID]; ok {
-		t.Fatal("stale avatar snapshot resurrected a departed session")
-	}
 }
 
-func TestPresenceHubSnapshotContainsOnlyLocalMembersAndLatestAvatars(t *testing.T) {
-	hub := NewPresenceHub()
-	instanceID := "11111111-1111-4111-8111-111111111111"
-	principal := PresencePrincipal{WorldInstanceID: instanceID, SessionID: "session-local", UserID: "user-local"}
-	joinedAt := time.Now().UTC()
-	avatar := PresenceEvent{
-		ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state",
-		WorldInstanceID: instanceID, SessionID: principal.SessionID, UserID: principal.UserID,
-		Sequence: 4, At: joinedAt.Add(time.Second), Payload: []byte(`{"position":[1,2,3]}`),
-	}
-	// Seed the hub directly: this test inspects snapshot serialization, not
-	// WebSocket writes, so no live network connection is required.
-	hub.mu.Lock()
-	hub.instances[instanceID] = map[string]*presenceClient{
-		principal.SessionID: {principal: principal, joinedAt: joinedAt},
-	}
-	hub.avatarStates[instanceID] = map[string]PresenceEvent{principal.SessionID: avatar}
-	hub.mu.Unlock()
-
-	events := hub.localSnapshotEvents(instanceID)
-	if len(events) != 2 {
-		t.Fatalf("expected one local presence and one avatar state, got %d events: %+v", len(events), events)
-	}
-	if events[0].Type != "presence.joined" || events[0].SessionID != principal.SessionID || !events[0].At.Equal(joinedAt) {
-		t.Fatalf("unexpected local presence snapshot: %+v", events[0])
-	}
-	if events[1].Type != "avatar.state" || events[1].Sequence != avatar.Sequence {
-		t.Fatalf("unexpected local avatar snapshot: %+v", events[1])
-	}
-}
 
 func TestRemotePresenceHeartbeatRenewsAndExpiresLease(t *testing.T) {
 	hub := NewPresenceHub()
@@ -488,11 +404,6 @@ func TestRemotePresenceHeartbeatRenewsAndExpiresLease(t *testing.T) {
 		ProtocolVersion: runtimeProtocolVersion, Type: "presence.joined",
 		WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID, At: joinedAt,
 	})
-	hub.publishRemoteTransient(PresenceEvent{
-		ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state",
-		WorldInstanceID: instanceID, SessionID: sessionID, UserID: userID,
-		Sequence: 1, At: joinedAt, Payload: []byte(`{"position":[0,0,0]}`),
-	})
 	heartbeatAt := now.Add(-10 * time.Second)
 	hub.publishRemoteTransient(PresenceEvent{
 		ProtocolVersion: runtimeProtocolVersion, Type: "presence.heartbeat",
@@ -502,20 +413,18 @@ func TestRemotePresenceHeartbeatRenewsAndExpiresLease(t *testing.T) {
 
 	hub.mu.Lock()
 	presence, exists := hub.presenceEvents[instanceID][sessionID]
-	_, hasAvatar := hub.avatarStates[instanceID][sessionID]
 	hub.mu.Unlock()
-	if !exists || presence.Type != "presence.joined" || !presence.At.Equal(heartbeatAt) || !hasAvatar {
-		t.Fatalf("valid remote heartbeat did not renew presence lease: presence=%+v exists=%v avatar=%v", presence, exists, hasAvatar)
+	if !exists || presence.Type != "presence.joined" || !presence.At.Equal(heartbeatAt) {
+		t.Fatalf("valid remote heartbeat did not renew presence lease: presence=%+v exists=%v", presence, exists)
 	}
 
 	expiryTime := heartbeatAt.Add(remotePresenceLease + time.Second)
 	hub.expireRemotePresence(expiryTime)
 	hub.mu.Lock()
 	presence, exists = hub.presenceEvents[instanceID][sessionID]
-	_, hasAvatar = hub.avatarStates[instanceID][sessionID]
 	hub.mu.Unlock()
-	if !exists || presence.Type != "presence.left" || hasAvatar {
-		t.Fatalf("stale remote presence was not expired: presence=%+v exists=%v avatar=%v", presence, exists, hasAvatar)
+	if !exists || presence.Type != "presence.left" {
+		t.Fatalf("stale remote presence was not expired: presence=%+v exists=%v", presence, exists)
 	}
 }
 
@@ -580,26 +489,55 @@ func TestTwoClientsObserveSessionReconnect(t *testing.T) {
 	}
 }
 
-func TestAvatarStateRateLimitCapsAcceptedFramesAtTwentyHertz(t *testing.T) {
-	principal := PresencePrincipal{
-		WorldInstanceID: "11111111-1111-4111-8111-111111111111",
-		SessionID: "22222222-2222-4222-8222-222222222222",
-		UserID: "33333333-3333-4333-8333-333333333333",
+
+func TestDurableTerrainEventUsesDispatcherOnly(t *testing.T) {
+	instanceID := "11111111-1111-4111-8111-111111111111"
+	store := &testTicketStore{tickets: map[string]PresencePrincipal{
+		"ticket-a": {WorldInstanceID: instanceID, SessionID: "session-a", UserID: "user-a"},
+	}}
+	hub := NewPresenceHub()
+	hub.EnableDurableEventDispatch()
+	handler := RuntimeHandler{Store: store, Hub: hub}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/instances/{instanceID}/realtime", handler.realtime)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/v1/instances/" + instanceID + "/realtime"
+	header := http.Header{"Authorization": []string{"Bearer ticket-a"}}
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, header)
+	if err != nil {
+		if resp != nil { t.Fatalf("dial websocket: %v (HTTP %d)", err, resp.StatusCode) }
+		t.Fatalf("dial websocket: %v", err)
 	}
-	base := time.Now().UTC()
-	input := AvatarStateInput{
-		ProtocolVersion: runtimeProtocolVersion, Type: "avatar.state", Sequence: 1,
-		Position: [3]float64{0, 0, 0}, Rotation: [4]float64{0, 0, 0, 1},
-		MotionState: "idle", Grounded: true,
+	defer conn.Close()
+	if event := readPresence(t, conn); event.Type != "presence.joined" {
+		t.Fatalf("expected initial presence join, got %+v", event)
 	}
-	if _, ok := validateAvatarState(input, principal, 0, [3]float64{}, false, time.Time{}, base); !ok {
-		t.Fatal("first avatar frame should be accepted")
+
+	event := PresenceEvent{
+		ProtocolVersion: runtimeProtocolVersion,
+		Type: "terrain.layer.deleted",
+		WorldInstanceID: instanceID,
+		Sequence: 42,
+		Revision: 3,
+		Payload: json.RawMessage(`{"layer_id":"layer-1","resource_version":3,"fetch_required":true}`),
+		At: time.Now().UTC(),
 	}
-	input.Sequence = 2
-	if _, ok := validateAvatarState(input, principal, 1, [3]float64{}, true, base, base.Add(minAvatarStateInterval-time.Millisecond)); ok {
-		t.Fatal("avatar frame inside the 50ms interval should be rate-limited")
+	// The request-handler fast path is suppressed for durable events. The
+	// dispatcher then publishes the committed event exactly once.
+	hub.publish(event)
+	hub.publishFromDispatcher(event)
+	got := readPresence(t, conn)
+	if got.Type != event.Type || got.Sequence != event.Sequence || got.WorldInstanceID != instanceID {
+		t.Fatalf("dispatcher event mismatch: got %+v want %+v", got, event)
 	}
-	if _, ok := validateAvatarState(input, principal, 1, [3]float64{}, true, base, base.Add(minAvatarStateInterval)); !ok {
-		t.Fatal("avatar frame at the 50ms interval should be accepted")
+
+	// A read deadline is used only for the final assertion; after a websocket
+	// read timeout Gorilla considers the connection unusable.
+	_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	var unexpected PresenceEvent
+	if err := conn.ReadJSON(&unexpected); err == nil {
+		t.Fatalf("durable event was delivered more than once: %+v", unexpected)
 	}
 }

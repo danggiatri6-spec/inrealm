@@ -99,9 +99,19 @@ func (d RuntimeEventDispatcher) Run(ctx context.Context) error {
 
 	ticker := time.NewTicker(d.PollInterval)
 	defer ticker.Stop()
+	// A crashed node can leave cursor rows behind indefinitely if cleanup runs
+	// only during another node's startup. Recheck periodically so abandoned
+	// cursors stop pinning event retention without requiring a fleet restart.
+	nextCursorCleanup := time.Now().Add(10 * time.Minute)
 	for {
 		if err := d.dispatchBatch(ctx, conn); err != nil {
 			return err
+		}
+		if !time.Now().Before(nextCursorCleanup) {
+			if err := cleanupStaleRuntimeDispatchCursors(ctx, conn, d.NodeID); err != nil {
+				return fmt.Errorf("periodic cleanup stale runtime dispatcher cursors: %w", err)
+			}
+			nextCursorCleanup = time.Now().Add(10 * time.Minute)
 		}
 		select {
 		case <-ctx.Done():
@@ -112,11 +122,13 @@ func (d RuntimeEventDispatcher) Run(ctx context.Context) error {
 }
 
 func (d RuntimeEventDispatcher) dispatchBatch(ctx context.Context, conn *sql.Conn) error {
-	// A world instance created after this process started has no cursor yet.
-	// Insert it at zero; existing instances were seeded to their high-water mark.
+	// An instance first observed while running may have accumulated durable events
+	// before this node discovered it (including while it was sleeping). Start at
+	// its current high-water mark so stale events are not rebroadcast to new sockets.
+	// Clients recover any missed state through their session ACK/replay path.
 	if _, err := conn.ExecContext(ctx, `
 		INSERT INTO world_runtime_dispatch_cursors(node_id, instance_id, last_sequence)
-		SELECT $1, id, 0 FROM world_instances WHERE status = 'running'
+		SELECT $1, id, last_event_sequence FROM world_instances WHERE status = 'running'
 		ON CONFLICT (node_id, instance_id) DO NOTHING
 	`, d.NodeID); err != nil {
 		return fmt.Errorf("discover runtime event instances: %w", err)
@@ -140,6 +152,7 @@ func (d RuntimeEventDispatcher) dispatchBatch(ctx context.Context, conn *sql.Con
 			ORDER BY event.sequence
 			LIMIT LEAST(16, $2)
 		) e ON TRUE
+		JOIN world_instances i ON i.id = c.instance_id AND i.status = 'running'
 		WHERE c.node_id = $1
 		ORDER BY c.updated_at, c.instance_id, e.sequence
 		LIMIT $2
@@ -177,19 +190,11 @@ func (d RuntimeEventDispatcher) dispatchBatch(ctx context.Context, conn *sql.Con
 			Payload: json.RawMessage(stored.Payload),
 			At: stored.CreatedAt,
 		}
-		var metadata struct {
-			Revision int64  `json:"revision"`
-			TerrainVersion uint64 `json:"terrain_version"`
+		revision, err := runtimeEventRevision(stored.Payload)
+		if err != nil {
+			return fmt.Errorf("decode durable runtime event %s/%d: %w", stored.InstanceID, stored.Sequence, err)
 		}
-		if len(stored.Payload) != 0 {
-			if err := json.Unmarshal(stored.Payload, &metadata); err != nil {
-				return fmt.Errorf("decode durable runtime event %s/%d: %w", stored.InstanceID, stored.Sequence, err)
-			}
-		}
-		event.Revision = metadata.Revision
-		if event.Revision == 0 && metadata.TerrainVersion > 0 {
-			event.Revision = int64(metadata.TerrainVersion)
-		}
+		event.Revision = revision
 
 		// Publish before advancing the cursor. A crash in between can cause a
 		// duplicate on retry, so consumers must deduplicate by instance+sequence.
@@ -272,4 +277,38 @@ func cleanupStaleRuntimeDispatchCursors(ctx context.Context, conn *sql.Conn, cur
 		}
 	}
 	return nil
+}
+
+ 
+// runtimeEventRevision normalizes the version fields used by durable event
+// payloads. Layer-aware terrain events use resource_version; legacy terrain
+// events use terrain_version and other runtime events may use revision.
+func runtimeEventRevision(payload []byte) (int64, error) {
+	if len(payload) == 0 {
+		return 0, nil
+	}
+	var metadata struct {
+		Revision        int64  `json:"revision"`
+		TerrainVersion  uint64 `json:"terrain_version"`
+		ResourceVersion uint64 `json:"resource_version"`
+	}
+	if err := json.Unmarshal(payload, &metadata); err != nil {
+		return 0, err
+	}
+	if metadata.Revision != 0 {
+		return metadata.Revision, nil
+	}
+	if metadata.ResourceVersion > 0 {
+		if metadata.ResourceVersion > uint64(^uint64(0)>>1) {
+			return 0, fmt.Errorf("resource_version exceeds signed 64-bit range")
+		}
+		return int64(metadata.ResourceVersion), nil
+	}
+	if metadata.TerrainVersion > 0 {
+		if metadata.TerrainVersion > uint64(^uint64(0)>>1) {
+			return 0, fmt.Errorf("terrain_version exceeds signed 64-bit range")
+		}
+		return int64(metadata.TerrainVersion), nil
+	}
+	return 0, nil
 }

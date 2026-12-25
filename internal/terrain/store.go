@@ -9,13 +9,15 @@ import (
 )
 
 var (
-	ErrNotFound  = errors.New("terrain chunk not found")
-	ErrForbidden = errors.New("terrain chunk access denied")
-	ErrVersionConflict = errors.New("terrain chunk version conflict")
+	ErrNotFound           = errors.New("terrain chunk not found")
+	ErrForbidden          = errors.New("terrain chunk access denied")
+	ErrVersionConflict    = errors.New("terrain chunk version conflict")
+	ErrLegacyLayerConflict = errors.New("legacy terrain write conflicts with a newer layer-aware edit")
 )
 
 type SQLStore struct {
 	DB *sql.DB
+	LayerEvents LayerEventWriter
 }
 
 type rowScanner interface {
@@ -180,6 +182,69 @@ func (s SQLStore) PutChunkWithEvent(
 	if err != nil {
 		return Chunk{}, fmt.Errorf("save terrain chunk: %w", err)
 	}
+
+	// Keep the legacy Terrain endpoint and the new layer-aware model consistent.
+	// Until the Viewer/API migration is complete, legacy writes target the World's
+	// default layer (reference elevation 0 m) in the same transaction.
+	// The legacy table and layer-aware table have independent version domains.
+	// Never copy the legacy version into the layer row: a Viewer may have edited
+	// the default layer through the new API since the last legacy write.
+	var defaultLayerID string
+	var defaultLayerChunkVersion uint64
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO world_terrain_layer_chunks (
+			world_id, layer_id, chunk_x, chunk_y, samples_per_side,
+			chunk_world_size, sample_spacing, height_offsets, version, legacy_source_version, updated_by, updated_at
+		)
+		SELECT $1, l.id, $2, $3, $4, $5, $6, $7::jsonb, $8, $8, $9, now()
+		FROM world_terrain_layers l
+		WHERE l.world_id = $1
+		ORDER BY l.created_at, l.id
+		LIMIT 1
+		ON CONFLICT (world_id, layer_id, chunk_x, chunk_y) DO UPDATE SET
+			samples_per_side = EXCLUDED.samples_per_side,
+			chunk_world_size = EXCLUDED.chunk_world_size,
+			sample_spacing = EXCLUDED.sample_spacing,
+			height_offsets = EXCLUDED.height_offsets,
+			version = world_terrain_layer_chunks.version + 1,
+			legacy_source_version = EXCLUDED.legacy_source_version,
+			updated_by = EXCLUDED.updated_by,
+			updated_at = now()
+		WHERE world_terrain_layer_chunks.legacy_source_version = world_terrain_layer_chunks.version
+		RETURNING layer_id::text, version
+	`, worldID, chunkX, chunkY, input.SamplesPerSide,
+		input.ChunkWorldSize, input.SampleSpacing, string(elevationsJSON), chunk.Version, userID).
+		Scan(&defaultLayerID, &defaultLayerChunkVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		var layerExists bool
+		if checkErr := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT 1 FROM world_terrain_layers WHERE world_id = $1)
+		`, worldID).Scan(&layerExists); checkErr != nil {
+			return Chunk{}, fmt.Errorf("check default terrain layer after bridge conflict: %w", checkErr)
+		}
+		if !layerExists {
+			return Chunk{}, fmt.Errorf("default terrain layer is missing for world %s", worldID)
+		}
+		return Chunk{}, ErrLegacyLayerConflict
+	}
+	if err != nil {
+		return Chunk{}, fmt.Errorf("mirror legacy terrain chunk into default layer: %w", err)
+	}
+
+	// Keep layer-aware clients coherent even when a legacy SL endpoint performs
+	// the mutation. The invalidation event shares this transaction with both
+	// terrain representations and uses the layer-specific monotonic version.
+	var layerAfterCommit func()
+	if s.LayerEvents != nil {
+		layerAfterCommit, err = s.LayerEvents.PersistTerrainLayerMutation(
+			ctx, tx, userID, worldID, defaultLayerID,
+			"terrain.layer.chunk.updated", "", defaultLayerChunkVersion, chunkX, chunkY,
+		)
+		if err != nil {
+			return Chunk{}, fmt.Errorf("persist default-layer terrain invalidation event: %w", err)
+		}
+	}
+
 	var afterCommit func()
 	if writer != nil {
 		afterCommit, err = writer.PersistTerrainChunkUpdated(ctx, tx, userID, chunk.WorldID, chunk.ChunkX, chunk.ChunkY, chunk.Version, chunk.SamplesPerSide, chunk.ChunkWorldSize, chunk.SampleSpacing)
@@ -192,6 +257,9 @@ func (s SQLStore) PutChunkWithEvent(
 	}
 	if afterCommit != nil {
 		afterCommit()
+	}
+	if layerAfterCommit != nil {
+		layerAfterCommit()
 	}
 	return chunk, nil
 }

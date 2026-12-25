@@ -21,9 +21,8 @@ const (
 	runtimeTransientSnapshotBatchSize = 128
 )
 
-// RuntimeTransientFanout carries high-frequency presence and avatar frames
-// between backend processes. These messages are deliberately not persisted in
-// world_instance_events.
+// RuntimeTransientFanout carries ephemeral session presence between backend
+// processes. Avatar transforms and locomotion are outside the InRealm runtime.
 type RuntimeTransientFanout interface {
 	Publish(context.Context, PresenceEvent) error
 	Run(context.Context) error
@@ -179,19 +178,17 @@ func (f *PostgresRuntimeTransientFanout) NotificationQueueUsage(ctx context.Cont
 }
 
 func (f *PostgresRuntimeTransientFanout) Publish(ctx context.Context, event PresenceEvent) error {
-	return f.publishNotification(ctx, event, true)
+	return f.publishNotification(ctx, event)
 }
 
-// publishLocalSnapshot advertises only this process's connected members and
-// their latest avatar frames. It deliberately skips local echo: those clients
-// already own that state, and replaying their avatar frame would duplicate it.
+// publishLocalSnapshot advertises only this process's connected session members.
 func (f *PostgresRuntimeTransientFanout) publishLocalSnapshot(ctx context.Context) error {
 	if f == nil || f.Hub == nil {
 		return errors.New("runtime transient fanout is not configured")
 	}
 	return f.Hub.localSnapshotEventsAllBatched(runtimeTransientSnapshotBatchSize, func(events []PresenceEvent) error {
 		for _, event := range events {
-			if err := f.publishNotification(ctx, event, false); err != nil {
+			if err := f.publishNotification(ctx, event); err != nil {
 				return err
 			}
 		}
@@ -199,7 +196,7 @@ func (f *PostgresRuntimeTransientFanout) publishLocalSnapshot(ctx context.Contex
 	})
 }
 
-func (f *PostgresRuntimeTransientFanout) publishNotification(ctx context.Context, event PresenceEvent, localAvatarEcho bool) error {
+func (f *PostgresRuntimeTransientFanout) publishNotification(ctx context.Context, event PresenceEvent) error {
 	if f == nil || strings.TrimSpace(f.DSN) == "" || f.Hub == nil {
 		return errors.New("runtime transient fanout is not configured")
 	}
@@ -218,9 +215,6 @@ func (f *PostgresRuntimeTransientFanout) publishNotification(ctx context.Context
 	if _, err := f.pool.Exec(ctx, "SELECT pg_notify($1, $2)", runtimeTransientChannel, string(payload)); err != nil {
 		return fmt.Errorf("publish runtime transient event: %w", err)
 	}
-	// Presence join/leave is already broadcast by the local hub. Avatar state
-	// is delivered here because it bypasses the ordinary local broadcast path.
-	if localAvatarEcho && event.Type == "avatar.state" && event.TargetNodeID == "" { f.Hub.publishRemoteTransient(event) }
 	return nil
 }
 
@@ -231,8 +225,6 @@ func validRuntimeTransientEvent(event PresenceEvent) bool {
 	switch event.Type {
 	case "presence.joined", "presence.left", "presence.heartbeat", "presence.snapshot.request":
 		return event.SessionID != "" && event.UserID != ""
-	case "avatar.state":
-		return event.SessionID != "" && event.UserID != "" && event.Sequence > 0 && len(event.Payload) > 0
 	default:
 		return false
 	}

@@ -136,20 +136,27 @@ func (r TerrainReplication) PersistTerrainChunkUpdated(
 		return nil, fmt.Errorf("terrain event transaction is required")
 	}
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id::text FROM world_instances WHERE world_id = $1 AND status = 'running' ORDER BY id`,
+		`SELECT id::text, status FROM world_instances
+		 WHERE world_id = $1 AND status IN ('running', 'sleeping') ORDER BY id`,
 		worldID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list running world instances for terrain update: %w", err)
 	}
-	instanceIDs := make([]string, 0)
+	type targetInstance struct {
+		id string
+		running bool
+	}
+	instanceIDs := make([]targetInstance, 0)
 	for rows.Next() {
-		var instanceID string
-		if err := rows.Scan(&instanceID); err != nil {
+		var instance targetInstance
+		var status string
+		if err := rows.Scan(&instance.id, &status); err != nil {
 			_ = rows.Close()
-			return nil, fmt.Errorf("scan running world instance: %w", err)
+			return nil, fmt.Errorf("scan world instance for terrain update: %w", err)
 		}
-		instanceIDs = append(instanceIDs, instanceID)
+		instance.running = status == "running"
+		instanceIDs = append(instanceIDs, instance)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -176,32 +183,168 @@ func (r TerrainReplication) PersistTerrainChunkUpdated(
 	type pendingEvent struct {
 		instanceID string
 		sequence int64
+		publish bool
 	}
 	pending := make([]pendingEvent, 0, len(instanceIDs))
-	for _, instanceID := range instanceIDs {
-		sequence, err := nextEntitySequence(ctx, tx, instanceID)
+	for _, instance := range instanceIDs {
+		sequence, err := nextTerrainMutationSequence(ctx, tx, instance.id)
 		if err != nil {
 			if err == ErrRuntimeAccess {
 				continue
 			}
-			return nil, fmt.Errorf("allocate terrain event sequence for instance %s: %w", instanceID, err)
+			return nil, fmt.Errorf("allocate terrain event sequence for instance %s: %w", instance.id, err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO world_instance_events
 			(instance_id, sequence, event_type, actor_user_id, payload)
 			VALUES($1, $2, 'terrain.chunk.updated', $3, $4::jsonb)`,
-			instanceID, sequence, actorUserID, string(payload)); err != nil {
-			return nil, fmt.Errorf("persist terrain event for instance %s: %w", instanceID, err)
+			instance.id, sequence, actorUserID, string(payload)); err != nil {
+			return nil, fmt.Errorf("persist terrain event for instance %s: %w", instance.id, err)
 		}
-		pending = append(pending, pendingEvent{instanceID: instanceID, sequence: sequence})
+		pending = append(pending, pendingEvent{instanceID: instance.id, sequence: sequence, publish: instance.running})
 	}
 	return func() {
 		if r.Hub == nil {
 			return
 		}
 		for _, event := range pending {
+			if !event.publish {
+				continue
+			}
 			r.Hub.publish(PresenceEvent{
 				ProtocolVersion: runtimeProtocolVersion,
 				Type: "terrain.chunk.updated",
+				WorldInstanceID: event.instanceID,
+				Sequence: event.sequence,
+				Revision: int64(version),
+				Payload: json.RawMessage(payload),
+				At: time.Now().UTC(),
+			})
+		}
+	}, nil
+}
+
+
+// nextTerrainMutationSequence allocates a durable sequence for running and
+// sleeping instances. Sleeping instances retain their event log so a later
+// wake/re-entry can replay terrain changes made while no Viewer was connected.
+func nextTerrainMutationSequence(ctx context.Context, tx *sql.Tx, instanceID string) (int64, error) {
+	var sequence int64
+	err := tx.QueryRowContext(ctx, `
+		UPDATE world_instances
+		SET last_event_sequence = last_event_sequence + 1, updated_at = now()
+		WHERE id = $1 AND status IN ('running', 'sleeping')
+		RETURNING last_event_sequence
+	`, instanceID).Scan(&sequence)
+	if err == sql.ErrNoRows {
+		return 0, ErrRuntimeAccess
+	}
+	if err != nil {
+		return 0, fmt.Errorf("allocate terrain mutation sequence: %w", err)
+	}
+	return sequence, nil
+}
+
+// PersistTerrainLayerMutation stores a compact invalidation event in the same
+// transaction as a layer/chunk/water mutation. Events are persisted for both
+// running and sleeping instances. Only running instances receive an immediate
+// socket notification; sleeping instances replay the durable event on re-entry.
+// Clients fetch the versioned resource from the authenticated Terrain API.
+func (r TerrainReplication) PersistTerrainLayerMutation(
+	ctx context.Context,
+	tx *sql.Tx,
+	actorUserID, worldID, layerID, eventType, resourceID string,
+	version uint64,
+	chunkX, chunkY int32,
+) (func(), error) {
+	if tx == nil {
+		return nil, fmt.Errorf("terrain layer event transaction is required")
+	}
+	switch eventType {
+	case "terrain.layer.created", "terrain.layer.updated",
+		"terrain.layer.chunk.updated", "terrain.layer.water.updated",
+		"terrain.layer.water_body.created", "terrain.layer.water_body.updated",
+		"terrain.layer.water_body.deleted", "terrain.layer.deleted":
+	default:
+		return nil, fmt.Errorf("unsupported terrain layer event type %q", eventType)
+	}
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id::text, status FROM world_instances
+		 WHERE world_id=$1 AND status IN ('running','sleeping') ORDER BY id`,
+		worldID)
+	if err != nil {
+		return nil, fmt.Errorf("list running instances for terrain layer event: %w", err)
+	}
+	type targetInstance struct {
+		id string
+		running bool
+	}
+	instanceIDs := make([]targetInstance, 0)
+	for rows.Next() {
+		var instance targetInstance
+		var status string
+		if err := rows.Scan(&instance.id, &status); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan terrain mutation instance: %w", err)
+		}
+		instance.running = status == "running"
+		instanceIDs = append(instanceIDs, instance)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("iterate running instances for terrain layer event: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close running instances for terrain layer event: %w", err)
+	}
+
+	payload, err := json.Marshal(map[string]any{
+		"world_id": worldID,
+		"layer_id": layerID,
+		"resource_id": resourceID,
+		"resource_version": version,
+		"chunk_x": chunkX,
+		"chunk_y": chunkY,
+		"fetch_required": true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode terrain layer invalidation payload: %w", err)
+	}
+
+	type pendingEvent struct {
+		instanceID string
+		sequence int64
+		publish bool
+	}
+	pending := make([]pendingEvent, 0, len(instanceIDs))
+	for _, instance := range instanceIDs {
+		sequence, err := nextTerrainMutationSequence(ctx, tx, instance.id)
+		if err != nil {
+			if err == ErrRuntimeAccess {
+				continue
+			}
+			return nil, fmt.Errorf("allocate terrain layer event sequence for %s: %w", instance.id, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO world_instance_events
+			(instance_id, sequence, event_type, actor_user_id, payload)
+			VALUES($1,$2,$3,$4,$5::jsonb)`,
+			instance.id, sequence, eventType, actorUserID, string(payload)); err != nil {
+			return nil, fmt.Errorf("persist terrain layer event for %s: %w", instance.id, err)
+		}
+		pending = append(pending, pendingEvent{instanceID: instance.id, sequence: sequence, publish: instance.running})
+	}
+
+	return func() {
+		if r.Hub == nil {
+			return
+		}
+		for _, event := range pending {
+			if !event.publish {
+				continue
+			}
+			r.Hub.publish(PresenceEvent{
+				ProtocolVersion: runtimeProtocolVersion,
+				Type: eventType,
 				WorldInstanceID: event.instanceID,
 				Sequence: event.sequence,
 				Revision: int64(version),

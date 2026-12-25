@@ -30,6 +30,7 @@ func (h Handler) Register(mux *http.ServeMux, auth identity.Authenticator) {
 		auth.Middleware(http.HandlerFunc(h.getChunk)))
 	mux.Handle("PUT /api/v1/worlds/{worldID}/terrain/chunks/{chunkX}/{chunkY}",
 		auth.Middleware(http.HandlerFunc(h.putChunk)))
+	h.registerLayerRoutes(mux, auth)
 }
 
 func parseChunkPath(r *http.Request) (string, int32, int32, bool) {
@@ -120,6 +121,8 @@ func (h Handler) putChunk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden", "user cannot edit terrain in this world")
 	case errors.Is(err, ErrVersionConflict):
 		writeError(w, http.StatusConflict, "terrain_version_conflict", "terrain chunk has changed; reload it before editing")
+	case errors.Is(err, ErrLegacyLayerConflict):
+		writeError(w, http.StatusConflict, "terrain_layer_conflict", "the default layer has newer layer-aware edits; reload and reconcile before writing legacy terrain")
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not save terrain chunk")
 	default:

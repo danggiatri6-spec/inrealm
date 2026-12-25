@@ -65,7 +65,7 @@ func (s SQLStore) AcknowledgeRuntimeEvents(ctx context.Context, sessionID, userI
 		FROM world_instances i
 		WHERE s.id = $1 AND s.user_id = $2 AND s.instance_id = i.id
 		  AND s.status = 'active' AND s.lease_expires_at > now()
-		  AND i.status = 'running' AND $3 <= i.last_event_sequence
+		  AND s.runtime_epoch = i.runtime_epoch AND i.status = 'running' AND $3 <= i.last_event_sequence
 		RETURNING s.last_ack_server_sequence
 	`, sessionID, userID, sequence).Scan(&acknowledged)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -74,7 +74,7 @@ func (s SQLStore) AcknowledgeRuntimeEvents(ctx context.Context, sessionID, userI
 		if checkErr := s.DB.QueryRowContext(ctx, `
 			SELECT EXISTS(SELECT 1 FROM world_sessions s JOIN world_instances i ON i.id=s.instance_id
 				WHERE s.id=$1 AND s.user_id=$2 AND s.status='active' AND s.lease_expires_at>now()
-				  AND i.status='running'), COALESCE((SELECT i.last_event_sequence FROM world_sessions s
+				  AND s.runtime_epoch=i.runtime_epoch AND i.status='running'), COALESCE((SELECT i.last_event_sequence FROM world_sessions s
 				JOIN world_instances i ON i.id=s.instance_id WHERE s.id=$1 AND s.user_id=$2),0)
 		`, sessionID, userID).Scan(&exists, &latest); checkErr != nil {
 			return 0, fmt.Errorf("check runtime acknowledgement: %w", checkErr)
@@ -100,7 +100,7 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 		SELECT i.id::text, i.last_event_sequence
 		FROM world_sessions s JOIN world_instances i ON i.id=s.instance_id
 		WHERE s.id=$1 AND s.user_id=$2 AND s.status='active'
-		  AND s.lease_expires_at>now() AND i.status='running'
+		  AND s.lease_expires_at>now() AND s.runtime_epoch=i.runtime_epoch AND i.status='running'
 	`, sessionID, userID).Scan(&result.WorldInstanceID, &result.LatestSequence)
 	if errors.Is(err, sql.ErrNoRows) { return RuntimeEventReplay{}, ErrRuntimeSessionExpired }
 	if err != nil { return RuntimeEventReplay{}, fmt.Errorf("load runtime replay bounds: %w", err) }
@@ -123,11 +123,12 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 		if oldest.Valid { result.OldestSequence = oldest.Int64 }
 		type recoverySnapshotCandidate struct {
 			sequence int64
+			formatVersion int
 			payload string
 			checksum string
 		}
 		snapshotRows, err := tx.QueryContext(ctx, `
-			SELECT through_sequence, snapshot_payload::text, payload_sha256
+			SELECT through_sequence, snapshot_format_version, snapshot_payload::text, payload_sha256
 			FROM world_instance_snapshots
 			WHERE instance_id=$1 AND through_sequence >= $2 AND through_sequence <= $3
 			ORDER BY through_sequence DESC
@@ -136,7 +137,7 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 		candidates := make([]recoverySnapshotCandidate, 0, 3)
 		for snapshotRows.Next() {
 			var candidate recoverySnapshotCandidate
-			if err := snapshotRows.Scan(&candidate.sequence, &candidate.payload, &candidate.checksum); err != nil {
+			if err := snapshotRows.Scan(&candidate.sequence, &candidate.formatVersion, &candidate.payload, &candidate.checksum); err != nil {
 				_ = snapshotRows.Close()
 				return RuntimeEventReplay{}, fmt.Errorf("scan runtime recovery snapshot: %w", err)
 			}
@@ -148,7 +149,10 @@ func (s SQLStore) ReplayRuntimeEvents(ctx context.Context, sessionID, userID str
 			// A snapshot is advertised as usable only after verifying the same
 			// canonical JSONB bytes that the snapshot endpoint returns.
 			sum := sha256.Sum256([]byte(candidate.payload))
-			if hex.EncodeToString(sum[:]) != candidate.checksum { continue }
+			if hex.EncodeToString(sum[:]) != candidate.checksum ||
+				!runtimeSnapshotIntegrity([]byte(candidate.payload), candidate.formatVersion, result.WorldInstanceID, candidate.sequence) {
+				continue
+			}
 			var postSnapshotCount int64
 			if err := tx.QueryRowContext(ctx, `
 				SELECT COUNT(*) FROM world_instance_events
